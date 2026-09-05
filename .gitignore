@@ -1,0 +1,7 @@
+config/api_keys.json
+config/certs/
+memory/
+__pycache__/
+*.pyc
+.venv/
+venv/
