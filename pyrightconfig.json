@@ -9,8 +9,6 @@
     "build",
     "dist"
   ],
-  "venvPath": ".",
-  "venv": ".venv",
   "typeCheckingMode": "standard",
   "reportMissingModuleSource": "none"
 }
