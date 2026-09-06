@@ -26,7 +26,10 @@ import platform
 import sys
 import threading
 import time
+from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
+
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -157,12 +160,25 @@ def _noise(t: float) -> np.ndarray:
 
 
 class FlowMesh(QWidget):
-    """Widget quadrato centrato che disegna la mesh, con scia di movimento."""
+    """Widget quadrato centrato che disegna la mesh, con scia di movimento.
+
+    Due sorgenti di movimento, indipendenti:
+      - `energy`, che sale quando l'utente scrive e poi decade;
+      - `voice`, che segue l'ampiezza reale dell'audio mentre V.O.I.D. parla,
+        così la massa pulsa a tempo con la voce invece di agitarsi a caso.
+    """
 
     # Quanta energia aggiunge un tasto, e quanto decade a ogni frame.
     KEY_BUMP   = 0.22
     DECAY      = 0.965
     FRAME_MS   = 22          # ~45 fps: fluido, senza divorare la CPU
+
+    # Inviluppo vocale: quanti campioni al massimo si accodano prima di
+    # scartare i più vecchi. Oltre questa soglia l'immagine resterebbe
+    # indietro rispetto a ciò che si sente.
+    VOICE_MAX_LAG = 4
+    VOICE_GAIN    = 3.4      # il parlato ha RMS basso: va amplificato
+    VOICE_CURVE   = 0.65     # curva percettiva: rende visibili i passaggi piani
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -176,6 +192,11 @@ class FlowMesh(QWidget):
         self._floor = 0.0        # energia minima imposta dallo stato
         self._gain = 1.0         # luminosità complessiva (SLEEPING la abbassa)
         self._buffer: QImage | None = None
+
+        # deque è thread-safe per append/popleft: l'inviluppo arriva dal
+        # thread audio, viene consumato da quello Qt, senza lock.
+        self._voice_q: deque[float] = deque()
+        self._voice = 0.0
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -196,12 +217,36 @@ class FlowMesh(QWidget):
         self._floor = max(0.0, min(1.0, floor))
         self._gain = gain
 
+    def push_voice(self, levels: Sequence[float]) -> None:
+        """Inviluppo di ampiezza dell'audio che sta per essere riprodotto.
+
+        Chiamato dal thread audio con un valore RMS (0..1) per finestra di
+        ~21 ms, cioè circa uno per frame della UI.
+        """
+        q = self._voice_q
+        q.extend(levels)
+        while len(q) > self.VOICE_MAX_LAG:
+            q.popleft()
+
+    def silence_voice(self) -> None:
+        """Fine del turno: la voce si spegne e la massa torna a respirare."""
+        self._voice_q.clear()
+
     # ------------------------------------------------------------- ciclo
 
     def _tick(self) -> None:
         self._energy = max(self._floor, self._energy * self.DECAY)
+
+        # Un campione di inviluppo per frame: è così che il movimento
+        # resta agganciato al ritmo del parlato.
+        raw = self._voice_q.popleft() if self._voice_q else 0.0
+        target = min(1.0, (raw * self.VOICE_GAIN) ** self.VOICE_CURVE) if raw > 0 else 0.0
+        # Attacco rapido sulle sillabe, rilascio morbido sulle pause.
+        k = 0.55 if target > self._voice else 0.16
+        self._voice += (target - self._voice) * k
+
         e = self._energy
-        self._t += 0.012 + e * 0.022
+        self._t += 0.012 + e * 0.022 + self._voice * 0.030
         self._rot_y += 0.0022 + e * 0.010
         self.update()
 
@@ -244,10 +289,19 @@ class FlowMesh(QWidget):
         p.end()
 
     def _draw_mesh(self, p: QPainter, w: int, h: int) -> None:
-        radius = max(70.0, min(w, h) * 0.40)
-        cx, cy = w / 2.0, h / 2.0
         e = self._energy
-        amp = 0.22 + e * 0.16
+        v = self._voice
+
+        # La voce agisce su due fronti: la massa si dilata a ogni sillaba
+        # (respiro) e la superficie si increspa di più (increspatura).
+        #
+        # Il coefficiente 0.27 non è arbitrario: al massimo di respiro (1.13)
+        # e increspatura (fino a ~1.50 col rumore al picco) la massa arriva a
+        # ~0.46 del lato, quindi resta dentro il widget anche sulle sillabe
+        # più forti invece di venire tagliata ai bordi.
+        radius = max(58.0, min(w, h) * 0.27) * (1.0 + v * 0.13)
+        cx, cy = w / 2.0, h / 2.0
+        amp = 0.22 + e * 0.16 + v * 0.22
 
         # --- deformazione + rotazione + prospettiva, tutto vettorizzato ---
         rr = radius * (1.0 + _noise(self._t) * amp)
@@ -291,7 +345,7 @@ class FlowMesh(QWidget):
 
         # --- nodi, raggruppati in fasce di profondità ---
         # Cinque chiamate invece di 1500: stesso effetto, una frazione del costo.
-        glow = e * 0.18
+        glow = e * 0.18 + v * 0.25
         bands = np.clip((depth * 5.0).astype(int), 0, 4)
         for band in range(5):
             rows, cols = np.nonzero(bands == band)
@@ -638,10 +692,12 @@ class MainWindow(QMainWindow):
     _phone_sig      = pyqtSignal()
 
     # Etichette di stato: come Jarvis si presenta all'utente.
+    # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
+    # deve venire dall'inviluppo della voce, non da un'agitazione costante.
     STATES = {
         "LISTENING": ("IN ASCOLTO",   0.00, 1.00),
         "THINKING":  ("ELABORAZIONE", 0.28, 1.00),
-        "SPEAKING":  ("RISPOSTA",     0.45, 1.00),
+        "SPEAKING":  ("RISPOSTA",     0.08, 1.00),
         "SCANNING":  ("SCANSIONE",    0.70, 1.15),
         "SLEEPING":  ("SOSPESO",      0.00, 0.45),
     }
@@ -761,8 +817,11 @@ class MainWindow(QMainWindow):
         self._clock.setGeometry(0, int(h * 0.06), w, 30)
         self._mark.setGeometry(0, int(h * 0.06) + 34, w, 14)
 
-        side = int(min(w, h) * 0.52)
-        self._mesh.setGeometry((w - side) // 2, int(h * 0.44) - side // 2,
+        # Widget più largo del disegno: le sillabe forti hanno spazio per
+        # espandersi senza toccare i bordi. Centro un po' più in alto del
+        # mezzo, così il picco non arriva mai sotto al prompt.
+        side = int(min(w, h) * 0.62)
+        self._mesh.setGeometry((w - side) // 2, int(h * 0.42) - side // 2,
                                side, side)
 
         self._file_hint.setGeometry(0, int(h * 0.685), w, 16)
@@ -784,6 +843,9 @@ class MainWindow(QMainWindow):
         label, floor, gain = self.STATES.get(state, ("IN ASCOLTO", 0.0, 1.0))
         if self._muted and state == "LISTENING":
             label, floor = "MUTO", 0.0
+        if state != "SPEAKING":
+            # Fuori dal turno di risposta non deve restare coda di inviluppo.
+            self._mesh.silence_voice()
         self._mesh.set_mood(floor, gain)
         bright = state in ("SPEAKING", "SCANNING", "THINKING")
         self._status.setStyleSheet(
@@ -1058,6 +1120,20 @@ class JarvisUI:
 
     def show_camera_frame(self, img_bytes: bytes):
         self._win._camera_sig.emit(img_bytes)
+
+    def push_voice_envelope(self, levels: Sequence[float]) -> None:
+        """Ampiezza dell'audio in uscita, una voce ogni ~21 ms.
+
+        Chiamato dal thread di riproduzione subito prima di consegnare il
+        blocco alla scheda audio, così la massa pulsa in tempo con la voce.
+        Scrittura diretta su una deque: non passa dalla coda dei segnali Qt,
+        che aggiungerebbe latenza proprio dove serve la sincronia.
+        """
+        self._win._mesh.push_voice(levels)
+
+    def silence_voice(self) -> None:
+        """Turno finito: svuota l'inviluppo residuo."""
+        self._win._mesh.silence_voice()
 
     def start_camera_stream(self) -> None:
         self._win.start_camera_stream()

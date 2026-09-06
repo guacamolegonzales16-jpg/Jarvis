@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
 import sounddevice as sd
 from google import genai
 from google.genai import types
@@ -74,6 +75,7 @@ CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
+VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -1465,6 +1467,27 @@ class JarvisLive:
             traceback.print_exc()
             raise
 
+    def _send_voice_envelope(self, chunk: bytes) -> None:
+        """Misura l'ampiezza del blocco audio e la passa alla UI.
+
+        Un valore RMS ogni VIS_WINDOW campioni (~21 ms): la mesh ne consuma
+        uno per frame, quindi la massa si muove a tempo con la voce invece
+        di limitarsi ad agitarsi mentre Jarvis parla.
+        """
+        try:
+            samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
+            if samples.size == 0:
+                return
+            # Padding all'ultimo blocco per poter usare una reshape sola.
+            pad = (-samples.size) % VIS_WINDOW
+            if pad:
+                samples = np.concatenate([samples, np.zeros(pad, np.float32)])
+            windows = samples.reshape(-1, VIS_WINDOW)
+            rms = np.sqrt((windows * windows).mean(axis=1)) / 32768.0
+            self.ui.push_voice_envelope(rms.tolist())
+        except Exception as e:
+            print(f"[JARVIS] Inviluppo voce non calcolato: {e}")
+
     async def _play_audio(self):
         print("[JARVIS] 🔊 Play started")
 
@@ -1490,9 +1513,11 @@ class JarvisLive:
                         and self.audio_in_queue.empty()
                     ):
                         self.set_speaking(False)
+                        self.ui.silence_voice()
                         self._turn_done_event.clear()
                     continue
                 self.set_speaking(True)
+                self._send_voice_envelope(chunk)
                 try:
                     await asyncio.to_thread(stream.write, chunk)
                 except (RuntimeError, asyncio.CancelledError):
@@ -1502,6 +1527,7 @@ class JarvisLive:
             raise
         finally:
             self.set_speaking(False)
+            self.ui.silence_voice()
             stream.stop()
             stream.close()
 
