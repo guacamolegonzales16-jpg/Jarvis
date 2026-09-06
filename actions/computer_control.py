@@ -14,6 +14,7 @@ else:
 import time
 import random
 from pathlib import Path
+from typing import Any, cast
 
 try:
     import pyautogui
@@ -21,12 +22,14 @@ try:
     pyautogui.PAUSE    = 0.05
     _PYAUTOGUI = True
 except ImportError:
+    pyautogui = cast(Any, None)
     _PYAUTOGUI = False
 
 try:
     import pyperclip
     _PYPERCLIP = True
 except ImportError:
+    pyperclip = cast(Any, None)
     _PYPERCLIP = False
 
 def _base_dir() -> Path:

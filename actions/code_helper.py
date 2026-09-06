@@ -167,7 +167,7 @@ Description: {description}
 Code:"""
 
     response = model.generate_content(prompt)
-    code     = _clean_code(response.text)
+    code     = _clean_code(response.text or "")
     path     = _resolve_save_path(output_path, lang)
     _save_file(path, code)
     return code, path
@@ -190,7 +190,7 @@ Broken code:
 Fixed code:"""
 
     response = model.generate_content(prompt)
-    return _clean_code(response.text)
+    return _clean_code(response.text or "")
 
 
 def _run_file(path: Path, args: list, timeout: int) -> str:
@@ -322,7 +322,7 @@ Updated code:"""
 
     try:
         response = model.generate_content(prompt)
-        edited   = _clean_code(response.text)
+        edited   = _clean_code(response.text or "")
     except Exception as e:
         return f"Could not edit code: {e}"
 
@@ -354,7 +354,7 @@ Explanation:"""
 
     try:
         response = model.generate_content(prompt)
-        return response.text.strip()
+        return (response.text or "").strip()
     except Exception as e:
         return f"Could not explain code: {e}"
 
@@ -401,7 +401,7 @@ Optimized code:"""
 
     try:
         response  = model.generate_content(prompt)
-        optimized = _clean_code(response.text)
+        optimized = _clean_code(response.text or "")
     except Exception as e:
         return f"Could not optimize code: {e}"
 
@@ -451,8 +451,7 @@ def _screen_debug_action(description, file_path, player, speak=None) -> str:
 
         client = genai.Client(api_key=_get_api_key())
 
-        image_bytes  = screenshot_path.read_bytes()
-        image_base64 = _image_to_base64(screenshot_path)
+        image_bytes = screenshot_path.read_bytes()
 
         user_question = description or "What error or problem do you see on the screen? How can it be fixed?"
 
@@ -482,8 +481,8 @@ Be specific and actionable. If you see an error message, quote it exactly."""
             contents=contents,
         )
 
-        analysis = response.text.strip()
-        print(f"[Code] ✅ Screen analysis complete")
+        analysis = (response.text or "").strip()
+        print("[Code] ✅ Screen analysis complete")
 
         try:
             screenshot_path.unlink()

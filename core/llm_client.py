@@ -79,7 +79,7 @@ def ensure_ollama_running(timeout: int = 15) -> bool:
             else:
                 print(f"[LLM] Server at {url} returned non-200.  Is it running?")
             return ok
-        except Exception as e:
+        except Exception:
             print(
                 f"[LLM] Cannot reach OpenAI-compatible server at {url}.\n"
                 "      Make sure LM Studio / LocalAI / Jan is running and the server is started."
@@ -321,8 +321,11 @@ def call_llm(
     except requests.exceptions.Timeout:
         raise RuntimeError("Ollama request timed out after 120 s.")
     except requests.exceptions.HTTPError as e:
-        print(f"[LLM] HTTPError: {e.response.status_code} — {e.response.text[:200]}")
-        raise RuntimeError(f"Ollama HTTP error: {e.response.status_code}")
+        _r = e.response
+        _status = _r.status_code if _r is not None else "?"
+        _body = _r.text[:200] if _r is not None else ""
+        print(f"[LLM] HTTPError: {_status} — {_body}")
+        raise RuntimeError(f"Ollama HTTP error: {_status}")
     except Exception as e:
         print(f"[LLM] Unexpected error: {type(e).__name__}: {e}")
         raise RuntimeError(f"LLM call failed: {e}")
@@ -480,7 +483,8 @@ def _stream_openai(
     except requests.exceptions.Timeout:
         raise RuntimeError("OpenAI-compatible stream timed out.")
     except requests.exceptions.HTTPError as e:
-        raise RuntimeError(f"OpenAI-compatible HTTP error: {e.response.status_code}")
+        _status = e.response.status_code if e.response is not None else "?"
+        raise RuntimeError(f"OpenAI-compatible HTTP error: {_status}")
     except Exception as e:
         raise RuntimeError(f"OpenAI-compatible stream failed: {e}")
 
@@ -580,7 +584,8 @@ def call_llm_stream(
     except requests.exceptions.Timeout:
         raise RuntimeError("Ollama stream timed out.")
     except requests.exceptions.HTTPError as e:
-        raise RuntimeError(f"Ollama HTTP error: {e.response.status_code}")
+        _status = e.response.status_code if e.response is not None else "?"
+        raise RuntimeError(f"Ollama HTTP error: {_status}")
     except Exception as e:
         print(f"[LLM] Stream error: {type(e).__name__}: {e}")
         raise RuntimeError(f"LLM stream failed: {e}")

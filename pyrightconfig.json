@@ -1,0 +1,16 @@
+{
+  "include": ["."],
+  "exclude": [
+    "**/__pycache__",
+    "**/*.bak.py",
+    "**/*.bak*.py",
+    ".venv",
+    "venv",
+    "build",
+    "dist"
+  ],
+  "venvPath": ".",
+  "venv": ".venv",
+  "typeCheckingMode": "standard",
+  "reportMissingModuleSource": "none"
+}

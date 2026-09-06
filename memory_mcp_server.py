@@ -20,11 +20,25 @@ tool_call da Gemini la giri a client.call_tool(name, args). Quella parte
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from fastmcp import FastMCP
 
 from memory_db import MemoryDB
 
-DB_PATH = "mark_xlviii_memory.db"
+
+def _base_dir() -> Path:
+    """Cartella del progetto, anche quando impacchettato con PyInstaller."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent
+
+
+# Percorso ASSOLUTO: con un percorso relativo il database veniva creato
+# nella working directory del processo, quindi avviare Jarvis da una
+# cartella diversa faceva "sparire" tutti i ricordi.
+DB_PATH = str(_base_dir() / "mark_xlviii_memory.db")
 
 mcp = FastMCP("mark-xlviii-memory")
 db = MemoryDB(DB_PATH)

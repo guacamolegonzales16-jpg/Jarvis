@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import json
 import re
@@ -9,8 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
-
+from typing import Any, Optional, cast
 import numpy as np
 import sounddevice as sd
 
@@ -18,6 +16,7 @@ try:
     import cv2
     _CV2 = True
 except ImportError:
+    cv2 = cast(Any, None)
     _CV2 = False
 
 try:
@@ -25,12 +24,14 @@ try:
     import mss.tools
     _MSS = True
 except ImportError:
+    mss = cast(Any, None)
     _MSS = False
 
 try:
     import PIL.Image
     _PIL = True
 except ImportError:
+    PIL = cast(Any, None)
     _PIL = False
 
 from google import genai
@@ -99,7 +100,7 @@ def _compress(img_bytes: bytes, source_format: str = "PNG") -> tuple[bytes, str]
 
     try:
         img = PIL.Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        img.thumbnail((_IMG_MAX_W, _IMG_MAX_H), PIL.Image.BILINEAR)
+        img.thumbnail((_IMG_MAX_W, _IMG_MAX_H), PIL.Image.Resampling.BILINEAR)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=_JPEG_Q, optimize=False)
         return buf.getvalue(), "image/jpeg"
@@ -117,6 +118,9 @@ def _capture_screen() -> tuple[bytes, str]:
         target   = monitors[1] if len(monitors) > 1 else monitors[0]
         shot     = sct.grab(target)
         png      = mss.tools.to_png(shot.rgb, shot.size)
+
+    if png is None:
+        raise RuntimeError("mss.tools.to_png non ha restituito dati.")
 
     return _compress(png, "PNG")
 
@@ -196,7 +200,7 @@ def _capture_camera() -> tuple[bytes, str]:
     if _PIL:
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         img = PIL.Image.fromarray(rgb)
-        img.thumbnail((_IMG_MAX_W, _IMG_MAX_H), PIL.Image.BILINEAR)
+        img.thumbnail((_IMG_MAX_W, _IMG_MAX_H), PIL.Image.Resampling.BILINEAR)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=_JPEG_Q)
         return buf.getvalue(), "image/jpeg"
@@ -208,11 +212,11 @@ class _VisionSession:
     def __init__(self):
         self._loop:       Optional[asyncio.AbstractEventLoop] = None
         self._thread:     Optional[threading.Thread]          = None
-        self._session                                          = None
+        self._session: Optional[Any]                = None
         self._out_queue:  Optional[asyncio.Queue]             = None
         self._audio_in:   Optional[asyncio.Queue]             = None
         self._ready_evt:  threading.Event                     = threading.Event()
-        self._player                                           = None
+        self._player: Optional[Any]                 = None
         self._lock:       threading.Lock                       = threading.Lock()
 
     def start(self, player=None, timeout: float = 25.0) -> None:
@@ -259,8 +263,8 @@ class _VisionSession:
             http_options={"api_version": "v1beta"},
         )
         config = gtypes.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            output_audio_transcription={},
+            response_modalities=[gtypes.Modality.AUDIO],
+            output_audio_transcription=gtypes.AudioTranscriptionConfig(),
             system_instruction=_SYSTEM_PROMPT,
             speech_config=gtypes.SpeechConfig(
                 voice_config=gtypes.VoiceConfig(
@@ -301,22 +305,19 @@ class _VisionSession:
             self._ready_evt.set()  
 
     async def _send_loop(self) -> None:
+        assert self._out_queue is not None, "_out_queue non inizializzata"
         while True:
             image_bytes, mime_type, user_text = await self._out_queue.get()
             if not self._session:
                 print("[Vision] ⚠️  No session — dropping image")
                 continue
             try:
-                b64 = base64.b64encode(image_bytes).decode("ascii")
-                await self._session.send_client_content(
-                    turns={
-                        "parts": [
-                            {"inline_data": {"mime_type": mime_type, "data": b64}},
-                            {"text": user_text},
-                        ]
-                    },
-                    turn_complete=True,
+                # send_client_content e incompatibile con la sessione Live:
+                # per l'input real-time si usa solo send_realtime_input.
+                await self._session.send_realtime_input(
+                    video=gtypes.Blob(data=image_bytes, mime_type=mime_type)
                 )
+                await self._session.send_realtime_input(text=user_text)
                 print(f"[Vision] 📤 Sent {len(image_bytes):,} bytes — '{user_text[:60]}'")
             except Exception as e:
                 print(f"[Vision] ⚠️  Send error: {e}")
@@ -324,6 +325,8 @@ class _VisionSession:
 
     async def _recv_loop(self) -> None:
         transcript: list[str] = []
+        assert self._session is not None, "_session non inizializzata"
+        assert self._audio_in is not None, "_audio_in non inizializzata"
         try:
             async for response in self._session.receive():
                 if response.data:
@@ -346,11 +349,12 @@ class _VisionSession:
                             print(f"[Vision] 💬 {full}")
                     transcript = []
                     # Auto-close camera ~2s after JARVIS finishes speaking
-                    if self._player and hasattr(self._player, "stop_camera_stream"):
-                        async def _deferred_close():
+                    player = self._player
+                    if player is not None and hasattr(player, "stop_camera_stream"):
+                        async def _deferred_close(_p=player):
                             await asyncio.sleep(2.0)
                             try:
-                                self._player.stop_camera_stream()
+                                _p.stop_camera_stream()
                             except Exception:
                                 pass
                         asyncio.create_task(_deferred_close())
@@ -360,6 +364,7 @@ class _VisionSession:
             raise  
 
     async def _play_loop(self) -> None:
+        assert self._audio_in is not None, "_audio_in non inizializzata"
         stream = sd.RawOutputStream(
             samplerate=_RECEIVE_SAMPLE_RATE,
             channels=_CHANNELS,

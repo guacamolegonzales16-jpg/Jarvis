@@ -4,9 +4,11 @@ Zero subprocess calls on all platforms — uses ctypes/pynvml/psutil/wmi only.
 """
 import ctypes
 import platform
+import subprocess
 import time
 
 import psutil
+from typing import Any
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -21,7 +23,7 @@ _COOLDOWN   = 300
 _CPU_STREAK = 3
 
 # ── NVML DLL cache (Windows: nvml.dll, Linux: libnvidia-ml.so.1) ─────────────
-_nvml_lib: object = None
+_nvml_lib: Any = None
 _nvml_ok:  object = None   # None=untested  True=works  False=unavailable
 
 
@@ -81,10 +83,6 @@ def _get_gpu_usage() -> float:
 
     return _nvml_gpu()
 
-
-import subprocess
-import psutil
-import time
 
 def _get_cpu_temp() -> float:
     """Lettura diretta tramite PowerShell convertita al volo."""
@@ -208,16 +206,12 @@ class SystemMonitor:
         return " ".join(alerts) if alerts else None
 def get_detailed_diagnostics() -> str:
     """ Raccoglie i dati correnti del sistema e restituisce un report testuale per l'IA. """
-    import psutil
-    from actions.system_monitor import get_system_status # o la tua funzione di lettura temp
-
     # 1. Recupero dati CPU e RAM
     cpu_usage = psutil.cpu_percent()
     ram_usage = psutil.virtual_memory().percent
 
     # 2. Recupero Temperatura (usando la stessa logica di prima)
     try:
-        import subprocess
         cmd = "PowerShell -Command \"(Get-WmiObject -Namespace root/WMI -Class MsAcpi_ThermalZoneTemperature).CurrentTemperature\""
         proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         stdout, _ = proc.communicate()

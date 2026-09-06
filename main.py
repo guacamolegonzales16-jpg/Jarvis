@@ -24,6 +24,7 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Optional
 
 import sounddevice as sd
 from google import genai
@@ -52,12 +53,12 @@ from actions.computer_control  import computer_control
 from actions.game_updater      import game_updater
 from actions.proactive import ProactiveEngine
 from actions.system_monitor import SystemMonitor, get_system_status, get_detailed_diagnostics
+from memory_bridge import MemoryMCPBridge
 from actions.pc_control import (
     digita_testo, muovi_e_clicca, scorri_pagina, 
     regola_volume, controlla_musica, apri_sito_web, 
     ricerca_rapida, leggi_appunti, scrivi_appunti
 )
-from actions.pc_control import digita_testo
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -790,10 +791,10 @@ class JarvisLive:
 
     def __init__(self, ui: JarvisUI):
         self.ui             = ui
-        self.session              = None
-        self.audio_in_queue       = None
-        self.out_queue            = None
-        self._loop                = None
+        self.session: Any         = None
+        self.audio_in_queue       = asyncio.Queue()
+        self.out_queue            = asyncio.Queue(maxsize=200)
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
@@ -802,14 +803,16 @@ class JarvisLive:
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
+        self._scanning_active      = False   # True while the SCANNING HUD state is showing
         self._interrupted          = False   # True while draining audio after user interrupt
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
         self._turn_done_event: asyncio.Event | None = None
-        self._dashboard     = None
+        self._dashboard: Any = None
         self._briefing_sent    = False          # morning briefing fires once per process
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
+        self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
 
@@ -830,10 +833,7 @@ class JarvisLive:
         if not self._loop or not self.session:
             return
         asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
-                turns={"parts": [{"text": text}]},
-                turn_complete=True
-            ),
+            self.session.send_realtime_input(text=text),
             self._loop
         )
 
@@ -864,10 +864,7 @@ class JarvisLive:
         if not self._loop or not self.session:
             return
         asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
-                turns={"parts": [{"text": text}]},
-                turn_complete=True
-            ),
+            self.session.send_realtime_input(text=text),
             self._loop
         )
 
@@ -894,21 +891,51 @@ class JarvisLive:
         parts = [time_ctx]
         if mem_str:
             parts.append(mem_str)
+
+        # Tool di memoria persistente esposti via MCP (SQLite + FTS5).
+        mcp_declarations = self._memory_bridge.declarations
+        if mcp_declarations:
+            parts.append(
+                "[MEMORIA PERSISTENTE]\n"
+                "Hai una memoria a lungo termine che sopravvive al riavvio, accessibile con i tool "
+                f"{', '.join(sorted(self._memory_bridge.tool_names))}.\n"
+                "Usa memory_set quando l'utente condivide qualcosa che vale la pena ricordare fra una "
+                "conversazione e l'altra (nomi, preferenze, decisioni, progetti in corso). "
+                "Usa memory_search quando ti serve un dettaglio del passato e non ricordi la chiave "
+                "esatta. Salva in silenzio, senza annunciarlo ogni volta.\n\n"
+            )
+
         parts.append(sys_prompt)
 
+        function_declarations = [
+            types.FunctionDeclaration(**declaration) for declaration in TOOL_DECLARATIONS
+        ]
+        function_declarations.extend(mcp_declarations)
+
         return types.LiveConnectConfig(
-    response_modalities=["AUDIO"],
-    system_instruction="\n".join(parts),
-    tools=[{"function_declarations": TOOL_DECLARATIONS}],
-    session_resumption=types.SessionResumptionConfig(),
-    speech_config=types.SpeechConfig(
-        voice_config=types.VoiceConfig(
-            prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                voice_name="Charon"
-            )
+            response_modalities=[types.Modality.AUDIO],
+            system_instruction="\n".join(parts),
+            tools=[types.Tool(function_declarations=function_declarations)],
+            input_audio_transcription=types.AudioTranscriptionConfig(),
+            realtime_input_config=types.RealtimeInputConfig(
+                automatic_activity_detection=types.AutomaticActivityDetection(
+                    start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
+                    end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+                    prefix_padding_ms=300,
+                    silence_duration_ms=700,
+                ),
+                activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
+                turn_coverage=types.TurnCoverage.TURN_INCLUDES_ONLY_ACTIVITY,
+            ),
+            session_resumption=types.SessionResumptionConfig(),
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                        voice_name="Charon"
+                    )
+                )
+            ),
         )
-    )
-)
 
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
@@ -962,7 +989,11 @@ class JarvisLive:
         result = "Done."
 
         try:
-            if name == "open_app":
+            if self._memory_bridge.handles(name):
+                # memory_set / memory_get / memory_search / memory_delete
+                result = await self._memory_bridge.call(name, args)
+
+            elif name == "open_app":
                 r = await loop.run_in_executor(None, lambda: open_app(parameters=args, response=None, player=self.ui))
                 result = r or f"Opened {args.get('app_name')}."
 
@@ -1065,29 +1096,29 @@ class JarvisLive:
                 else:
                     self._vision_busy = True
                     self._vision_last_time = _now
-                    self.ui.set_state("SCANNING")   # <-- nuova riga
+                    self.ui.set_state("SCANNING")
                     self._scanning_active = True
-                    angle = args.get("angle", "screen").lower()
-                    user_text = args.get("text", "What do you see?")
-                if angle == "camera":
+                    angle = str(args.get("angle", "screen")).lower()
+                    user_text = str(args.get("text", "What do you see?"))
+                    if angle == "camera":
                         img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
                         self.ui.start_camera_stream()
                         self._vision_cam_active = True
                         print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
                         _stall = "camera"
-                else:
+                    else:
                         img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
                         print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
                         _stall = "screen"
-                        self._pending_vision = (img_b, mime_t, user_text, angle)
-                        result = (
-    f"[VISION_ACTIVE] {_stall.capitalize()} captured. "
-    f"Immediately say ONE short sentence in the user's language, in a tactical/analytical "
-    f"HUD tone — like a scan in progress, not a casual comment "
-    f"(e.g. 'Scansione {_stall} avviata, analisi in corso' / "
-    f"'Initiating {_stall} scan, stand by'). "
-    f"Do NOT describe or guess content — the actual image arrives in the NEXT message."
-)
+                    self._pending_vision = (img_b, mime_t, user_text, angle)
+                    result = (
+                        f"[VISION_ACTIVE] {_stall.capitalize()} captured. "
+                        f"Immediately say ONE short sentence in the user's language, in a tactical/analytical "
+                        f"HUD tone — like a scan in progress, not a casual comment "
+                        f"(e.g. 'Scansione {_stall} avviata, analisi in corso' / "
+                        f"'Initiating {_stall} scan, stand by'). "
+                        f"Do NOT describe or guess content — the actual image arrives in the NEXT message."
+                    )
             elif name == "homework_help":
                 import time as _t_mod
                 _now = _t_mod.monotonic()
@@ -1133,7 +1164,7 @@ class JarvisLive:
                         model="gemini-3.5-flash",
                         contents=question,
                         config=types.GenerateContentConfig(
-                            thinking_config=types.ThinkingConfig(thinking_level="high"),
+                            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.HIGH),
                         ),
                     )
                     return resp.text
@@ -1227,7 +1258,8 @@ class JarvisLive:
                 self.ui.write_log("SYS: Shutdown requested.")
                 self.speak("Goodbye, sir.")
                 def _shutdown():
-                    import time, os
+                    import os
+                    import time
                     time.sleep(1)
                     os._exit(0)
                 threading.Thread(target=_shutdown, daemon=True).start()
@@ -1238,7 +1270,15 @@ class JarvisLive:
         except Exception as e:
             result = f"Tool '{name}' failed: {e}"
             traceback.print_exc()
-            self.speak_error(name, e)
+            # Un errore durante una cattura vision lasciava _vision_busy=True per sempre,
+            # disattivando definitivamente screen_process/homework_help per la sessione.
+            if name in ("screen_process", "homework_help"):
+                self._pending_vision       = None
+                self._vision_busy          = False
+                self._vision_cam_active    = False
+                self._vision_close_pending = False
+                self._scanning_active      = False
+            self.speak_error(name, str(e))
 
         if not self.ui.muted and not getattr(self, "_scanning_active", False):
             self.ui.set_state("LISTENING")
@@ -1250,33 +1290,53 @@ class JarvisLive:
         )
 
     async def _send_realtime(self):
-     while True:
-        msg = await self.out_queue.get()
-        if msg.get("mime_type", "").startswith("text"):
-            await self.session.send_realtime_input(text=msg["data"])
-        else:
-            await self.session.send_realtime_input(
-                audio=types.Blob(data=msg["data"], mime_type=msg["mime_type"])
-            )
+        while True:
+            msg = await self.out_queue.get()
+            if msg.get("mime_type", "").startswith("text"):
+                await self.session.send_realtime_input(text=msg["data"])
+            else:
+                await self.session.send_realtime_input(
+                    audio=types.Blob(data=msg["data"], mime_type=msg["mime_type"])
+                )
+
+    def _enqueue_audio(self, msg: dict) -> None:
+        """Accoda un chunk audio scartando il piu vecchio se la coda e piena.
+
+        put_nowait() dentro call_soon_threadsafe sollevava QueueFull come
+        eccezione non gestita nell'event loop quando l'invio si ingolfava.
+        """
+        q = self.out_queue
+        while True:
+            try:
+                q.put_nowait(msg)
+                return
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
 
     async def _listen_audio(self):
         print("[JARVIS] 🎤 Mic started")
         loop = asyncio.get_event_loop()
         
         def callback(indata, frames, time_info, status):
+            if status:
+                print(f"[JARVIS] Audio status: {status}")
+
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
-            
+
             if not jarvis_speaking and not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
-                
+
                 if not data:
                     return
-                    
+
                 mime_type = f"audio/pcm;rate={SEND_SAMPLE_RATE}"
-                
+
                 loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
+                    self._enqueue_audio,
                     {"data": data, "mime_type": mime_type}
                 )
                 
@@ -1366,10 +1426,8 @@ class JarvisLive:
 
                             # Vision injection: model finished tool-response turn → now send the image
                             if self._pending_vision and self.session:
-                                import base64 as _b64
                                 img_b, mime_t, question, angle = self._pending_vision
                                 self._pending_vision = None
-                                b64 = _b64.b64encode(img_b).decode("ascii")
                                 print(f"[Vision] 📤 {len(img_b):,} bytes (angle={angle}) → main session")
                                 await self.session.send_realtime_input(
                                     video=types.Blob(data=img_b, mime_type=mime_t)
@@ -1395,7 +1453,7 @@ class JarvisLive:
                                 asyncio.create_task(_cam_close())
                     if response.tool_call:
                         fn_responses = []
-                        for fc in response.tool_call.function_calls:
+                        for fc in response.tool_call.function_calls or []:
                             print(f"[JARVIS] 📞 {fc.name}")
                             fr = await self._execute_tool(fc)
                             fn_responses.append(fr)
@@ -1643,6 +1701,10 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
+        # Il bridge va aperto PRIMA di _build_config(): le sue declaration
+        # devono finire nel config della sessione Live.
+        await self._memory_bridge.start()
+
         while True:
             try:
                 print("[JARVIS] Connecting...")
@@ -1655,10 +1717,10 @@ class JarvisLive:
                 )
 
                 async with client.aio.live.connect(
-    model="gemini-3.1-flash-live-preview",
-    config=config
-) as session, asyncio.TaskGroup() as tg:
-                
+                    model=LIVE_MODEL,
+                    config=config,
+                ) as session, asyncio.TaskGroup() as tg:
+
                     self.session          = session
                     self.audio_in_queue   = asyncio.Queue()
                     self.out_queue        = asyncio.Queue(maxsize=200)
@@ -1669,6 +1731,7 @@ class JarvisLive:
                     self._vision_cam_active    = False
                     self._vision_close_pending = False
                     self._vision_busy          = False
+                    self._scanning_active      = False
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
                     self._auto_step_count = 0
@@ -1688,8 +1751,6 @@ class JarvisLive:
                     tg.create_task(self._run_proactive_mode())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
-                        if self._dashboard:
-                         tg.create_task(self._relay_phone_audio())
                     tg.create_task(self._process_dashboard_commands())
                     # Morning briefing — fires once per process launch
                     if not self._briefing_sent:

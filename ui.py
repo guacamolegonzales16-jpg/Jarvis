@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import psutil
 
@@ -19,18 +20,18 @@ else:
     _WIN_HIDE: dict = {}
 
 from PyQt6.QtCore import (
-    QEasingCurve, QMimeData, QObject, QPoint, QPointF, QRectF, QSize, Qt,
-    QTimer, QUrl, pyqtSignal,
+    QEvent, QPoint, QPointF, QRectF, Qt,
+    QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QDragEnterEvent, QDropEvent, QFont, QFontDatabase,
-    QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
-    QRadialGradient, QShortcut,
+    QBrush, QColor, QDragEnterEvent, QDragLeaveEvent, QDropEvent, QEnterEvent,
+    QFont, QKeySequence, QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap,
+    QResizeEvent, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
+    QMainWindow, QPushButton, QSizePolicy, QSplitter,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 def _base_dir() -> Path:
@@ -81,7 +82,7 @@ def qcol(h: str, a: int = 255) -> QColor:
 
 
 # ── Windows GPU via NVML DLL (no subprocess, no console window) ──────────────
-_nvml_lib: object = None   # cached ctypes DLL
+_nvml_lib: Any = None   # cached ctypes DLL
 _nvml_ok:  object = None   # None=untested, True=works, False=unavailable
 
 
@@ -301,7 +302,7 @@ class HudCanvas(QWidget):
             import io
             img = Image.open(path).convert("RGBA")
             sz  = min(img.size)
-            img = img.resize((sz, sz), Image.LANCZOS)
+            img = img.resize((sz, sz), Image.Resampling.LANCZOS)
             mk  = Image.new("L", (sz, sz), 0)
             ImageDraw.Draw(mk).ellipse((2, 2, sz - 2, sz - 2), fill=255)
             img.putalpha(mk)
@@ -369,7 +370,7 @@ class HudCanvas(QWidget):
             self._blink_tick = 0
         self.update()
 
-    def paintEvent(self, _):
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), qcol(C.BG))
@@ -634,7 +635,7 @@ class MetricBar(QWidget):
         self.self_text = text
         self.update()
 
-    def paintEvent(self, _):
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
@@ -837,31 +838,33 @@ class FileDropZone(QWidget):
         self._dash_offset = (self._dash_offset + 0.8) % 20
         self._canvas.update()
 
-    def dragEnterEvent(self, e: QDragEnterEvent):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
+    def dragEnterEvent(self, a0: QDragEnterEvent | None) -> None:
+        mime = a0.mimeData() if a0 is not None else None
+        if a0 is not None and mime is not None and mime.hasUrls():
+            a0.acceptProposedAction()
             self._drag_over = True; self._canvas.update()
 
-    def dragLeaveEvent(self, e):
+    def dragLeaveEvent(self, a0: QDragLeaveEvent | None) -> None:
         self._drag_over = False; self._canvas.update()
 
-    def dropEvent(self, e: QDropEvent):
+    def dropEvent(self, a0: QDropEvent | None) -> None:
         self._drag_over = False
-        urls = e.mimeData().urls()
+        mime = a0.mimeData() if a0 is not None else None
+        urls = mime.urls() if mime is not None else []
         if urls:
             path = urls[0].toLocalFile()
             if Path(path).is_file():
                 self._set_file(path)
         self._canvas.update()
 
-    def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
             self._browse()
 
-    def enterEvent(self, e):
+    def enterEvent(self, event: QEnterEvent | None) -> None:
         self._hovering = True; self._canvas.update()
 
-    def leaveEvent(self, e):
+    def leaveEvent(self, a0: QEvent | None) -> None:
         self._hovering = False; self._canvas.update()
 
     def current_file(self) -> str | None:
@@ -896,7 +899,7 @@ class _DropCanvas(QWidget):
         super().__init__(zone)
         self._z = zone
 
-    def paintEvent(self, _):
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         z    = self._z
@@ -940,7 +943,7 @@ class _DropCanvas(QWidget):
                    "Images · Video · Audio · PDF · Docs · Code · Data")
 
     def _paint_drag_over(self, p, W, H):
-        cx, cy = W / 2, H / 2
+        cy = H / 2
         p.setFont(QFont("Courier New", 20))
         p.setPen(QPen(qcol(C.PRI), 1))
         p.drawText(QRectF(0, cy - 24, W, 32), Qt.AlignmentFlag.AlignCenter, "⬇")
@@ -949,7 +952,7 @@ class _DropCanvas(QWidget):
         p.drawText(QRectF(0, cy + 12, W, 16), Qt.AlignmentFlag.AlignCenter, "Release to load")
 
     def _paint_file(self, p, W, H):
-        path = Path(self._z._current_file)
+        path = Path(self._z._current_file or "")
         cat  = _file_category(path)
         icon, icon_col = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
         size_str = _fmt_size(path.stat().st_size)
@@ -986,12 +989,12 @@ class _DropCanvas(QWidget):
         p.setPen(QPen(qcol(C.RED, 180), 1))
         p.drawText(QRectF(W - 34, 0, 28, H), Qt.AlignmentFlag.AlignCenter, "✕")
 
-    def mousePressEvent(self, e):
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
         z = self._z
-        if z._current_file and e.pos().x() > self.width() - 34:
+        if a0 is not None and z._current_file and a0.pos().x() > self.width() - 34:
             z.clear_file()
         else:
-            z.mousePressEvent(e)
+            z.mousePressEvent(a0)
 
 
 class _CameraPreview(QWidget):
@@ -1330,13 +1333,13 @@ class RemoteKeyOverlay(QWidget):
             from io import BytesIO
             qr = _qrmod.QRCode(
                 box_size=5, border=2,
-                error_correction=_qrmod.constants.ERROR_CORRECT_M,
+                error_correction=_qrmod.constants.ERROR_CORRECT_M,  # pyright: ignore[reportAttributeAccessIssue]
             )
             qr.add_data(url)
             qr.make(fit=True)
             img = qr.make_image(fill_color="black", back_color="white")
             buf = BytesIO()
-            img.save(buf, format="PNG")
+            img.save(buf, format="PNG")  # pyright: ignore[reportCallIssue]
             px = QPixmap()
             px.loadFromData(buf.getvalue())
             self._qr_label.setPixmap(
@@ -1423,7 +1426,7 @@ class GridBackground(QWidget):
     pannelli laterali e footer, cosi' non sono piu' riquadri isolati ma
     galleggiano tutti sullo stesso tappeto, come nel riferimento video."""
 
-    def paintEvent(self, _):
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), qcol(C.BG))
         p.setPen(QPen(qcol(C.PRI_GHO), 1))
@@ -1450,7 +1453,10 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(_MIN_W, _MIN_H)
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
-        screen = QApplication.primaryScreen().availableGeometry()
+        _screen_obj = QApplication.primaryScreen()
+        if _screen_obj is None:
+            raise RuntimeError("Nessuno schermo disponibile.")
+        screen = _screen_obj.availableGeometry()
         self.move(
             (screen.width()  - _DEFAULT_W) // 2,
             (screen.height() - _DEFAULT_H) // 2,
@@ -1594,6 +1600,8 @@ class MainWindow(QMainWindow):
         """Slot — display camera preview overlay (main thread)."""
         self._cam_preview.show_frame(img_bytes)
         cw = self.centralWidget()
+        if cw is None:
+            return
         pw = _CameraPreview._W
         ph = self._cam_preview.height()
         self._cam_preview.setGeometry(
@@ -1752,7 +1760,7 @@ class MainWindow(QMainWindow):
             d.ellipse([cx-Rc, cy-Rc, cx+Rc, cy+Rc], fill=(*WHITE, 255))
 
             # ── downscale to target size ──────────────────────────────────
-            return img.resize((sz, sz), PIL.Image.LANCZOS)
+            return img.resize((sz, sz), PIL.Image.Resampling.LANCZOS)
 
         try:
             sizes  = [256, 128, 64, 48, 32, 16]
@@ -1906,7 +1914,7 @@ class MainWindow(QMainWindow):
                     try:
                         import PIL.Image
                         PIL.Image.open(ico_path).resize(
-                            (256, 256), PIL.Image.LANCZOS
+                            (256, 256), PIL.Image.Resampling.LANCZOS
                         ).save(png_path, format="PNG")
                     except Exception:
                         png_path = ico_path  # fallback to .ico
@@ -1935,9 +1943,11 @@ class MainWindow(QMainWindow):
         else:
             self.showFullScreen()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+        super().resizeEvent(a0)
         cw = self.centralWidget()
+        if cw is None:
+            return
         if self._overlay and self._overlay.isVisible():
             ow, oh = 460, 390
             self._overlay.setGeometry(
@@ -2522,6 +2532,8 @@ class MainWindow(QMainWindow):
         if self._remote_overlay:
             self._remote_overlay._do_close()
         cw  = self.centralWidget()
+        if cw is None:
+            return
         ow, oh = RemoteKeyOverlay._OW, RemoteKeyOverlay._OH
         ov  = RemoteKeyOverlay(url, key, auto_login_url=auto, manual_url=manual,
                                expiry_secs=600, parent=cw)
@@ -2593,8 +2605,10 @@ class MainWindow(QMainWindow):
             return False
 
     def _show_setup(self):
-        ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
+        if cw is None:
+            return
+        ov = SetupOverlay(cw)
         ow, oh = 460, 390
         ov.setGeometry(
             (cw.width()  - ow) // 2,
@@ -2629,7 +2643,8 @@ class _RootShim:
 
 class JarvisUI:
     def __init__(self, face_path: str, size=None):
-        self._app = QApplication.instance() or QApplication(sys.argv)
+        _existing = QApplication.instance()
+        self._app = _existing if isinstance(_existing, QApplication) else QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
         self._win.show()

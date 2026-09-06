@@ -18,6 +18,20 @@ def _get_api_key() -> str:
         return json.load(f)["gemini_api_key"]
 
 
+def _parts_text(response) -> str:
+    """Concatena il testo di una risposta Gemini senza assumere che
+    candidates/content/parts esistano (una risposta bloccata li ha a None)."""
+    out = []
+    for candidate in (getattr(response, "candidates", None) or []):
+        content = getattr(candidate, "content", None)
+        for part in (getattr(content, "parts", None) or []):
+            text = getattr(part, "text", None)
+            if text:
+                out.append(text)
+        break
+    return "".join(out)
+
+
 def _gemini_search(query: str) -> str:
     from google import genai
 
@@ -28,12 +42,7 @@ def _gemini_search(query: str) -> str:
         config={"tools": [{"google_search": {}}]},
     )
 
-    text = ""
-    for part in response.candidates[0].content.parts:
-        if hasattr(part, "text") and part.text:
-            text += part.text
-
-    text = text.strip()
+    text = _parts_text(response).strip()
     if not text:
         raise ValueError("Gemini returned an empty response.")
     return text
@@ -41,7 +50,7 @@ def _gemini_search(query: str) -> str:
 
 def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
     try:
-        from ddgs import DDGS
+        from ddgs import DDGS  # pyright: ignore[reportMissingImports]
     except ImportError:
         from duckduckgo_search import DDGS
 
@@ -59,7 +68,7 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
 def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     """DDG news search — returns actual articles, not website homepages."""
     try:
-        from ddgs import DDGS
+        from ddgs import DDGS  # pyright: ignore[reportMissingImports]
     except ImportError:
         from duckduckgo_search import DDGS
 
@@ -129,10 +138,7 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
         config={"tools": [{"google_search": {}}]},
     )
 
-    raw = ""
-    for part in response.candidates[0].content.parts:
-        if hasattr(part, "text") and part.text:
-            raw += part.text
+    raw = _parts_text(response)
 
     headlines = []
     for line in raw.strip().split("\n"):
@@ -172,7 +178,7 @@ def _news(query: str) -> str:
     gemini_query = f"latest news today: {query}" if query else "top world news today"
     ddg_query    = query if query else "world news today"
 
-    result_box  = [None]   # first valid result lands here
+    result_box: list[str | None] = [None]   # first valid result lands here
     lock        = threading.Lock()
     done_evt    = threading.Event()
     failures    = [0]
@@ -341,17 +347,19 @@ def _investigate(topic: str) -> str:
     )
 
     try:
+        from google.genai import types
+
         client = genai.Client(api_key=_get_api_key())
         resp = client.models.generate_content(
             model="gemini-3.5-flash",
             contents=synthesis_prompt,
-            config={"thinking_config": {"thinking_level": "high"}},
+            config=types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.HIGH
+                )
+            ),
         )
-        report_text = ""
-        for part in resp.candidates[0].content.parts:
-            if hasattr(part, "text") and part.text:
-                report_text += part.text
-        return report_text.strip() or combined
+        return _parts_text(resp).strip() or combined
     except Exception as e:
         print(f"[WebSearch] ⚠️ Investigation synthesis failed ({e}) — returning raw findings")
         return combined

@@ -275,7 +275,7 @@ def _resolve_browser(name: str) -> dict | None:
     if spec.get("special") == "opera_windows":
         exe = _find_opera_windows()
         if not exe:
-            print(f"[Browser] ⚠️  Opera executable not found on Windows.")
+            print("[Browser] ⚠️  Opera executable not found on Windows.")
         return {"engine": engine, "exe": exe, "channel": channel}
 
     for b in bins:
@@ -437,16 +437,17 @@ class _BrowserSession:
             if exe:
                 kwargs["executable_path"] = exe
             try:
-                self._context = await engine_obj.launch_persistent_context(profile, **kwargs)
+                context = await engine_obj.launch_persistent_context(profile, **kwargs)
             except Exception as e:
                 print(f"[Browser] Firefox real profile failed ({e}), using JARVIS profile")
                 jarvis = str(Path.home() / ".jarvis_profiles" / "firefox_jarvis")
                 Path(jarvis).mkdir(parents=True, exist_ok=True)
-                self._context = await engine_obj.launch_persistent_context(jarvis, **kwargs)
+                context = await engine_obj.launch_persistent_context(jarvis, **kwargs)
 
-            await asyncio.sleep(0.5)  
-            self._page = await self._context.new_page()
-            print(f"[Browser] ✅ Firefox launched")
+            self._context = context
+            await asyncio.sleep(0.5)
+            self._page = await context.new_page()
+            print("[Browser] ✅ Firefox launched")
             return
 
         if engine_name == "webkit":
@@ -458,10 +459,11 @@ class _BrowserSession:
                 "viewport":    None,
                 "no_viewport": True,
             }
-            self._context = await engine_obj.launch_persistent_context(safari_profile, **kwargs)
+            context = await engine_obj.launch_persistent_context(safari_profile, **kwargs)
+            self._context = context
             await asyncio.sleep(0.5)
-            self._page = await self._context.new_page()
-            print(f"[Browser] ✅ Safari launched")
+            self._page = await context.new_page()
+            print("[Browser] ✅ Safari launched")
             return
 
         profile = _real_profile_dir(self.browser_name)
@@ -492,9 +494,10 @@ class _BrowserSession:
         )
 
         try:
-            self._context = await engine_obj.launch_persistent_context(profile, **kwargs)
-            await asyncio.sleep(0.5) 
-            self._page = await self._context.new_page()
+            context = await engine_obj.launch_persistent_context(profile, **kwargs)
+            self._context = context
+            await asyncio.sleep(0.5)
+            self._page = await context.new_page()
             print(f"[Browser] ✅ Launched [{label}] profile={profile}")
             return
         except Exception as e:
@@ -505,9 +508,10 @@ class _BrowserSession:
         print(f"[Browser] Retrying with JARVIS profile: {jarvis_profile}")
 
         try:
-            self._context = await engine_obj.launch_persistent_context(jarvis_profile, **kwargs)
+            context = await engine_obj.launch_persistent_context(jarvis_profile, **kwargs)
+            self._context = context
             await asyncio.sleep(0.5)
-            self._page = await self._context.new_page()
+            self._page = await context.new_page()
             print(f"[Browser] ✅ Launched [{label}] with JARVIS profile")
         except Exception as e2:
             raise RuntimeError(f"Could not launch {self.browser_name}: {e2}") from e2
@@ -515,6 +519,7 @@ class _BrowserSession:
 
     async def _get_page(self) -> Page:
         await self._launch()
+        assert self._context is not None, "_launch() non ha creato il context"
         # If somehow page got closed, open a fresh one
         if self._page is None or self._page.is_closed():
             self._page = await self._context.new_page()
@@ -543,6 +548,7 @@ class _BrowserSession:
         if result_url in ("about:blank", "", None, prev_url) and prev_url in ("about:blank", "", None):
             print(f"[Browser] Still blank after goto — retrying on new tab: {url}")
             try:
+                assert self._context is not None
                 new_page   = await self._context.new_page()
                 self._page = new_page
                 result_url = await _do_goto(new_page)
@@ -563,7 +569,7 @@ class _BrowserSession:
         base = _engines.get(engine.lower(), _engines["google"])
         return await self.go_to(base + query.replace(" ", "+"))
 
-    async def click(self, selector: str = None, text: str = None) -> str:
+    async def click(self, selector: str | None = None, text: str | None = None) -> str:
         page = await self._get_page()
         try:
             if text:
@@ -578,7 +584,7 @@ class _BrowserSession:
         except Exception as e:
             return f"Click error: {e}"
 
-    async def type_text(self, selector: str = None, text: str = "",
+    async def type_text(self, selector: str | None = None, text: str = "",
                         clear_first: bool = True) -> str:
         page = await self._get_page()
         try:
@@ -697,7 +703,7 @@ class _BrowserSession:
             return "Tab closed."
         return "No active tab to close."
 
-    async def screenshot(self, path: str = None) -> str:
+    async def screenshot(self, path: str | None = None) -> str:
         page = await self._get_page()
         try:
             save_path = path or str(Path.home() / "Desktop" / "jarvis_screenshot.png")
@@ -802,7 +808,7 @@ class _SessionRegistry:
 _registry = _SessionRegistry()
 
 def browser_control(
-    parameters:    dict = None,
+    parameters:    dict | None = None,
     response=None,
     player=None,
     session_memory=None,

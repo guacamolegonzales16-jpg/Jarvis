@@ -2,38 +2,41 @@
 import json
 import re
 import sys
-import time
 import subprocess
-import shutil
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import quote_plus
+from typing import Any, cast
 
 try:
     import pyautogui
     _PYAUTOGUI = True
 except ImportError:
+    pyautogui = cast(Any, None)
     _PYAUTOGUI = False
 
 try:
     import numpy as np
     _NUMPY = True
 except ImportError:
+    np = cast(Any, None)
     _NUMPY = False
 
 try:
     import requests
     _REQUESTS_OK = True
 except ImportError:
+    requests = cast(Any, None)
     _REQUESTS_OK = False
 
 try:
-    from youtube_transcript_api import YouTubeTranscriptApi
+    from youtube_transcript_api import YouTubeTranscriptApi  # pyright: ignore[reportMissingImports]
     _TRANSCRIPT_OK = True
 except ImportError:
+    YouTubeTranscriptApi = cast(Any, None)
     _TRANSCRIPT_OK = False
 
-from config import get_os, is_windows, is_mac, is_linux
+from config import is_windows, is_mac, is_linux
 
 
 def _get_base_dir() -> Path:
@@ -121,7 +124,7 @@ def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
         import tkinter as tk
         from tkinter import simpledialog
 
-        root = tk._default_root
+        root = getattr(tk, "_default_root", None)
         if root is None:
             root = tk.Tk()
             root.withdraw()
@@ -186,7 +189,7 @@ def _summarize_with_gemini(transcript: str, video_url: str) -> str:
             )
         )
     )
-    return response.text.strip()
+    return (response.text or "").strip()
 
 
 def _save_summary(content: str, video_url: str) -> str:
@@ -294,7 +297,7 @@ def _handle_play(parameters: dict, player) -> str:
         _open_url(video_url)
         return f"Playing: {query}"
 
-    print(f"[YouTube] ⚠️ Scrape failed, opening filtered search page")
+    print("[YouTube] ⚠️ Scrape failed, opening filtered search page")
     fallback_url = (
         f"https://www.youtube.com/results"
         f"?search_query={quote_plus(query)}"

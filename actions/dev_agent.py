@@ -139,12 +139,13 @@ Critical rules:
 
 JSON:"""
 
+    raw = ""
     try:
         response = model.generate_content(prompt)
-        raw = _strip_fences(response.text)
+        raw = _strip_fences(response.text or "")
         return json.loads(raw)
     except json.JSONDecodeError as e:
-        raise ValueError(f"Planner returned invalid JSON: {e}\nRaw: {response.text[:300]}")
+        raise ValueError(f"Planner returned invalid JSON: {e}\nRaw: {raw[:300]}")
     except Exception as e:
         if _is_rate_limit(e):
             raise RateLimitError(str(e))
@@ -220,7 +221,7 @@ Code for {file_path}:"""
 
     try:
         response = model.generate_content(prompt)
-        code = _strip_fences(response.text)
+        code = _strip_fences(response.text or "")
 
         full_path = project_dir / file_path
         full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -418,7 +419,7 @@ Fixed code for {fix_path}:"""
 
         try:
             response = model.generate_content(prompt)
-            fixed = _strip_fences(response.text)
+            fixed = _strip_fences(response.text or "")
 
             full_path = project_dir / fix_path
             full_path.parent.mkdir(parents=True, exist_ok=True)

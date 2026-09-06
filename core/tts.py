@@ -87,7 +87,7 @@ def _play_np(samples, sample_rate: int) -> None:
 
 def _play_audio_bytes(audio_bytes: bytes) -> None:
     """Decode MP3/WAV/OGG bytes and play via sounddevice (uses miniaudio)."""
-    import miniaudio
+    import miniaudio  # pyright: ignore[reportMissingImports]
     decoded = miniaudio.decode(
         audio_bytes,
         output_format=miniaudio.SampleFormat.FLOAT32,
@@ -118,7 +118,7 @@ class EdgeTTSEngine:
             _play_audio_bytes(audio_bytes)
 
     async def _synth(self, text: str) -> bytes:
-        import edge_tts
+        import edge_tts  # pyright: ignore[reportMissingImports]
         comm = edge_tts.Communicate(text, self.voice)
         buf  = bytearray()
         async for chunk in comm.stream():
@@ -151,7 +151,7 @@ def _import_kokoro_pipeline():
     import sys
 
     def _try_import():
-        from kokoro import KPipeline  # noqa: PLC0415
+        from kokoro import KPipeline  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
         return KPipeline
 
     try:
@@ -243,7 +243,7 @@ class KokoroTTSEngine:
 
         # Prefer GPU — Kokoro on CUDA is ~10x faster than CPU.
         try:
-            import torch
+            import torch  # pyright: ignore[reportMissingImports]
             device = "cuda" if torch.cuda.is_available() else "cpu"
             if device == "cpu":
                 import os as _os
@@ -254,7 +254,7 @@ class KokoroTTSEngine:
                 except RuntimeError:
                     pass
                 print(
-                    f"[TTS] Kokoro on CPU — for faster speech install CUDA PyTorch:\n"
+                    "[TTS] Kokoro on CPU — for faster speech install CUDA PyTorch:\n"
                     "      pip install torch --index-url https://download.pytorch.org/whl/cu118"
                 )
         except Exception:
@@ -312,6 +312,10 @@ class KokoroTTSEngine:
             if self._pipeline is None:
                 self._init()
 
+        pipeline = self._pipeline
+        if pipeline is None:
+            raise RuntimeError("Kokoro pipeline non inizializzata.")
+
         # ── Concurrent synthesise + playback ────────────────────────────────
         # Kokoro generates audio chunks lazily.  Without threading, we:
         #   synthesise chunk N → play N → synthesise N+1 → play N+1 …
@@ -323,7 +327,7 @@ class KokoroTTSEngine:
 
         def _synth():
             try:
-                for _, _, audio in self._pipeline(text, voice=self.voice, speed=self.speed):
+                for _, _, audio in pipeline(text, voice=self.voice, speed=self.speed):
                     if audio is not None:
                         arr = _to_numpy(audio)
                         arr = _compress_silence(arr)

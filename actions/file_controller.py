@@ -3,11 +3,13 @@ import shutil
 import platform
 from pathlib import Path
 from datetime import datetime
+from typing import Any, cast
 
 try:
     import send2trash
     _SEND2TRASH = True
 except ImportError:
+    send2trash = cast(Any, None)
     _SEND2TRASH = False
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
@@ -86,11 +88,12 @@ def _resolve_path(raw: str) -> Path:
     return Path(raw).expanduser()
 
 def _format_size(b: int) -> str:
+    size = float(b)
     for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if b < 1024:
-            return f"{b:.1f} {unit}"
-        b /= 1024
-    return f"{b:.1f} TB"
+        if size < 1024:
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
 
 def _safe_trash(target: Path) -> str:
 
@@ -468,7 +471,7 @@ def get_file_info(path: str, name: str = "") -> str:
         return f"Could not get file info: {e}"
 
 def file_controller(
-    parameters: dict = None,
+    parameters: dict | None = None,
     response=None,
     player=None,
     session_memory=None,

@@ -1,0 +1,21 @@
+# Configurazione linter del progetto Mark-XLVIII.
+# I file *.bak*.py sono versioni archiviate della UI: non vanno analizzate.
+target-version = "py312"
+line-length = 120
+extend-exclude = [
+    "*.bak.py",
+    "*.bak*.py",
+    "requirements*.txt",
+    ".venv",
+    "venv",
+    "__pycache__",
+]
+
+[lint]
+# E701/E702 (statement multipli su una riga) sono stile voluto in ui.py: esclusi.
+select = ["F", "E4", "E9", "B", "UP006", "UP007"]
+ignore = [
+    "B008",   # FastAPI usa di proposito le chiamate nei default degli argomenti
+    "B904",   # raise ... from err: rumoroso su questa base di codice
+    "E741",
+]

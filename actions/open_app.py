@@ -4,9 +4,10 @@ import platform
 import shutil
 
 try:
-    import psutil
+    import psutil  # noqa: F401  (serve solo a rilevare la disponibilita)
     _PSUTIL = True
 except ImportError:
+    psutil = None  # type: ignore[assignment]
     _PSUTIL = False
 
 _SYSTEM = platform.system()

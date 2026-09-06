@@ -1,9 +1,24 @@
+# Segreti e configurazione locale
 config/api_keys.json
 config/certs/
+.env
+
+# Dati personali / memoria persistente (mai versionare)
 memory/long_term.json
-memory/mark_xlviii_memory.db
-memory/__pycache__/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
 __pycache__/
 *.pyc
 .venv/
 venv/
+build/
+dist/
+*.egg-info/
+
+# Cache dei tool
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/

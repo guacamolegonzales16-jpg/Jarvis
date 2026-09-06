@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from datetime import datetime
 
-from config import get_os, is_windows, is_mac, is_linux
+from config import is_windows, is_mac, is_linux
 
 _CNW: dict = (
     {"creationflags": subprocess.CREATE_NO_WINDOW}
@@ -255,7 +255,8 @@ def _handle_steam_profile_selection() -> bool:
 
     wx, wy, ww, wh = win
     try:
-        import pyautogui, numpy as np
+        import numpy as np
+        import pyautogui
         screenshot   = pyautogui.screenshot(region=(wx, wy, ww, wh))
         img          = np.array(screenshot)
         is_small     = ww < 900 and wh < 700
@@ -277,7 +278,8 @@ def _handle_steam_profile_selection() -> bool:
     return _click_first_profile_by_screenshot()
 
 def _find_best_drive() -> dict | None:
-    import shutil, string
+    import shutil
+    import string
     drives = []
     for letter in string.ascii_uppercase:
         drive_path = f"{letter}:\\"
@@ -393,7 +395,7 @@ def _handle_install_dialog(game_name: str) -> str:
     print(f"[GameUpdater] 🏆 Hedef sürücü: {drive_label} ({best_drive['free_gb']:.1f} GB boş)")
 
     try:
-        from pywinauto import Application, findwindows
+        from pywinauto import Application, findwindows  # pyright: ignore[reportMissingImports]
         dialog = None
 
         for _ in range(40):
@@ -492,7 +494,8 @@ def _search_steam_appid(game_name: str) -> tuple[str | None, str | None]:
             return app_id, canonical
 
     try:
-        import urllib.request, urllib.parse
+        import urllib.parse
+        import urllib.request
         query = urllib.parse.quote(game_name)
         url   = f"https://store.steampowered.com/api/storesearch/?term={query}&l=english&cc=US"
         req   = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -507,7 +510,7 @@ def _search_steam_appid(game_name: str) -> tuple[str | None, str | None]:
 
     return None, None
 
-def _update_steam_games(steam_path: Path, game_name: str = None) -> str:
+def _update_steam_games(steam_path: Path, game_name: str | None = None) -> str:
     if not _ensure_steam_running(steam_path):
         return "Could not start Steam."
 
@@ -559,8 +562,8 @@ def _update_steam_games(steam_path: Path, game_name: str = None) -> str:
         parts.append(f"Errors: {'; '.join(errors)}.")
     return " ".join(parts) if parts else "No games to update."
 
-def _install_steam_game(steam_path: Path, game_name: str = None,
-                        app_id: str = None) -> str:
+def _install_steam_game(steam_path: Path, game_name: str | None = None,
+                        app_id: str | None = None) -> str:
     if not _ensure_steam_running(steam_path):
         return "Could not start Steam."
 
@@ -753,7 +756,7 @@ def _is_epic_running() -> bool:
         return False
 
 
-def _update_epic_games(epic_exe: Path, game_name: str = None) -> str:
+def _update_epic_games(epic_exe: Path, game_name: str | None = None) -> str:
     games = _get_epic_games()
 
     if game_name:

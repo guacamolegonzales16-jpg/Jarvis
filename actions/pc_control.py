@@ -1,5 +1,9 @@
 import pyautogui
 import time
+import urllib.parse
+import webbrowser
+
+import pyperclip
 
 def digita_testo(testo: str):
     """
@@ -83,8 +87,6 @@ def controlla_musica(comando: str):
         return "Traccia precedente avviata."
         
     return f"Comando musica '{comando}' non riconosciuto."
-import webbrowser
-import urllib.parse
 
 def apri_sito_web(url: str):
     """
@@ -128,7 +130,6 @@ def ricerca_rapida(motore: str, query: str):
         
     webbrowser.open(url)
     return f"Ho cercato '{query}' su {motore_pulito}."
-import pyperclip
 
 def leggi_appunti():
     """

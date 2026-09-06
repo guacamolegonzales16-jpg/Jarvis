@@ -17,6 +17,18 @@ import socket
 import string
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+# I nomi FastAPI sono usati anche come annotazioni di tipo: il doppio import
+# sotto TYPE_CHECKING li rende sempre noti al type checker, mentre a runtime
+# restano opzionali e protetti da _DEPS_OK / _UPLOAD_OK.
+if TYPE_CHECKING:
+    import uvicorn
+    from fastapi import (
+        FastAPI, File as FastAPIFile, Request, UploadFile,
+        WebSocket, WebSocketDisconnect,
+    )
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 _DEPS_OK = False
 try:
@@ -106,11 +118,16 @@ def _ensure_network_access(port: int) -> None:
     macOS   : osascript admin dialog if the Application Firewall is on.
     Linux   : pkexec GUI → sudo -n → prints manual command as fallback.
     """
-    import sys, subprocess, os, tempfile, threading
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    import threading
 
     # ── Windows ──────────────────────────────────────────────────────────────
     if sys.platform == "win32":
-        import ctypes, time
+        import ctypes
+        import time
 
         port_rule = f"JARVIS Dashboard Port {port}"
         prog_rule  = "JARVIS Dashboard Python"
@@ -317,7 +334,7 @@ def _ensure_crypto_js() -> None:
         print("[Dashboard] CryptoJS cached — will serve locally from now on.")
     except Exception as e:
         print(f"[Dashboard] CryptoJS download failed: {e}")
-        print(f"[Dashboard] Encryption will fall back to CDN load on client.")
+        print("[Dashboard] Encryption will fall back to CDN load on client.")
 
 
 _ensure_crypto_js()
@@ -351,7 +368,7 @@ def _local_ip() -> str:
     # Method 3: enumerate all interfaces (fully offline, no external deps)
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
+            ip = str(info[4][0])
             if not ip.startswith("127.") and not ip.startswith("169.254."):
                 return ip
     except Exception:
@@ -785,7 +802,8 @@ class DashboardServer:
 
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT, log_level="warning",
-            **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)} if use_ssl else {}),
+            ssl_keyfile=str(ssl_key) if use_ssl else None,
+            ssl_certfile=str(ssl_cert) if use_ssl else None,
         )
 
         proto = "https" if use_ssl else "http"

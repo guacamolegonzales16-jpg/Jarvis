@@ -8,11 +8,13 @@ import tempfile
 import platform
 from pathlib import Path
 from datetime import datetime
+from typing import Any, cast
 
 try:
     import pyautogui
     _PYAUTOGUI = True
 except ImportError:
+    pyautogui = cast(Any, None)
     _PYAUTOGUI = False
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
@@ -143,7 +145,7 @@ Task: {task}"""
 
     try:
         response = _client.models.generate_content(model="gemini-3.1-flash", contents=prompt)
-        code = response.text.strip()
+        code = (response.text or "").strip()
         if code.startswith("```"):
             lines = code.split("\n")
             code  = "\n".join(lines[1:-1]).strip()
@@ -411,7 +413,7 @@ def get_desktop_stats() -> str:
     )
 
 def desktop_control(
-    parameters: dict = None,
+    parameters: dict | None = None,
     response=None,
     player=None,
     session_memory=None,

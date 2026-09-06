@@ -6,6 +6,8 @@ import time
 import subprocess
 import platform
 from pathlib import Path
+from typing import Any, cast
+from collections.abc import Callable
 
 try:
     import pyautogui
@@ -13,12 +15,14 @@ try:
     pyautogui.PAUSE    = 0.05
     _PYAUTOGUI = True
 except ImportError:
+    pyautogui = cast(Any, None)
     _PYAUTOGUI = False
 
 try:
     import pyperclip
     _PYPERCLIP = True
 except ImportError:
+    pyperclip = cast(Any, None)
     _PYPERCLIP = False
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
@@ -93,8 +97,8 @@ def volume_set(value: int):
         try:
             import math
             from ctypes import cast, POINTER
-            from comtypes import CLSCTX_ALL
-            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+            from comtypes import CLSCTX_ALL  # pyright: ignore[reportMissingImports]
+            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # pyright: ignore[reportMissingImports]
             devices   = AudioUtilities.GetSpeakers()
             interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
             vol       = cast(interface, POINTER(IAudioEndpointVolume))
@@ -507,7 +511,7 @@ def shutdown_computer():
     else:
         subprocess.run(["systemctl", "poweroff"], capture_output=True)
 
-ACTION_MAP: dict[str, callable] = {
+ACTION_MAP: dict[str, Callable[..., Any]] = {
     "volume_up":           volume_up,
     "volume_down":         volume_down,
     "mute":                volume_mute,
@@ -601,14 +605,14 @@ Rules:
 
     try:
         resp = _client.models.generate_content(model="gemini-3.1-flash-lite", contents=prompt)
-        text = re.sub(r"```(?:json)?", "", resp.text).strip().rstrip("`").strip()
+        text = re.sub(r"```(?:json)?", "", resp.text or "").strip().rstrip("`").strip()
         return json.loads(text)
     except Exception as e:
         print(f"[Settings] Intent detection failed: {e}")
         return {"action": description.lower().replace(" ", "_"), "value": None}
 
 def computer_settings(
-    parameters: dict = None,
+    parameters: dict | None = None,
     response=None,
     player=None,
     session_memory=None,
