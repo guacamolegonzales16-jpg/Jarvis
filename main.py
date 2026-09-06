@@ -339,7 +339,7 @@ TOOL_DECLARATIONS = [
         "description": (
             "Searches the web. Use for ANY question about current facts, events, prices, "
             "or topics — always prefer this over guessing. "
-            "Modes: 'search' (default), 'news' (latest headlines on a topic), "
+            "Modes: 'search' (default), "
             "'research' (deep comprehensive answer), 'price' (product cost lookup), "
             "'compare' (side-by-side comparison of items)."
         ),
@@ -347,7 +347,7 @@ TOOL_DECLARATIONS = [
             "type": "OBJECT",
             "properties": {
                 "query":  {"type": "STRING", "description": "Search query or topic"},
-                "mode":   {"type": "STRING", "description": "search | news | research | price | compare"},
+                "mode":   {"type": "STRING", "description": "search | research | price | compare"},
                 "items":  {"type": "ARRAY",  "items": {"type": "STRING"}, "description": "Items to compare (compare mode)"},
                 "aspect": {"type": "STRING", "description": "Comparison aspect: price | specs | reviews | features"},
             },
@@ -812,7 +812,7 @@ class JarvisLive:
         self.ui.on_interrupt      = self.interrupt
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard: Any = None
-        self._briefing_sent    = False          # morning briefing fires once per process
+        self._greeting_sent    = False          # il saluto parte una volta per avvio
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
         self._proactive        = ProactiveEngine()
@@ -1531,14 +1531,10 @@ class JarvisLive:
             stream.stop()
             stream.close()
 
-    # ── Morning briefing ────────────────────────────────────────────────────────
+    # ── Saluto d'avvio ──────────────────────────────────────────────────────────
 
-    async def _send_startup_briefing(self) -> None:
-        """
-        Two-phase briefing for instant perceived response:
-          Phase 1 — immediate greeting (no tools, no fetch) → Jarvis speaks in <2s
-          Phase 2 — news fetched in background, injected after greeting finishes
-        """
+    async def _send_startup_greeting(self) -> None:
+        """Saluto immediato all'avvio: una frase, nessun tool, nessuna attesa."""
         await asyncio.sleep(0.3)
         if not self.session:
             return
@@ -1557,59 +1553,15 @@ class JarvisLive:
         from datetime import datetime
         time_str = datetime.now().strftime("%H:%M")
 
-        # ── Phase 1: instant greeting — one simple sentence ──────────────────
         lang_clause = f" Respond in {lang}." if lang else ""
         name_clause = f" Address the user as {name}." if name else ""
-        p1 = (
-            f"Greet the user, mention it is {time_str}, and say you are fetching today's news headlines now. "
+        greeting = (
+            f"Greet the user and mention it is {time_str}. "
             f"One short sentence only. Do not call any tools.{lang_clause}{name_clause}"
         )
 
-        await self.session.send_realtime_input(text=p1)
-        self.ui.write_log("SYS: Briefing phase 1 (greeting) sent.")
-
-        # ── Phase 2: fetch news in background, deliver after greeting plays ───
-        async def _guarded_news():
-            try:
-                await self._briefing_news_phase(lang)
-            except Exception as e:
-                print(f"[Briefing] Phase 2 error: {e}")
-                self.ui.write_log(f"SYS: Briefing news phase failed: {e}")
-        asyncio.create_task(_guarded_news())
-
-    async def _briefing_news_phase(self, lang: str) -> None:
-        """
-        Sends phase-2 (news) to Gemini ~1.5 s after phase-1 is dispatched so
-        Gemini starts working on it while phase-1 audio is still playing.
-        """
-        lang_str = f" Respond in {lang}." if lang else ""
-
-        # Aspetta che Jarvis abbia FINITO di dire la frase di saluto prima
-        # di lanciare la ricerca notizie, invece di un tempo fisso.
-        await asyncio.sleep(0.4)
-        waited = 0.4
-        while waited < 10.0:
-            with self._speaking_lock:
-                still_speaking = self._is_speaking
-            if not still_speaking:
-                break
-            await asyncio.sleep(0.15)
-            waited += 0.15
-
-        if not self.session:
-            return
-
-        p2 = (
-            "[BRIEFING] Call web_search with mode='news' and query='top world news today' "
-            "to find actual recent news articles with real event headlines (not just website names). "
-            "After the search, say ONE specific news event from the results in one sentence, "
-            f"then say the full list is displayed on screen.{lang_str}"
-        )
-
-        await self.session.send_realtime_input(text=p2)
-        self.ui.write_log("SYS: Briefing phase 2 (news) sent.")
-
-    # ── System monitor ──────────────────────────────────────────────────────────
+        await self.session.send_realtime_input(text=greeting)
+        self.ui.write_log("SYS: Saluto d'avvio inviato.")
 
     async def _run_system_monitor(self) -> None:
         """Background task: voice alerts when metrics exceed thresholds."""
@@ -1778,10 +1730,10 @@ class JarvisLive:
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
                     tg.create_task(self._process_dashboard_commands())
-                    # Morning briefing — fires once per process launch
-                    if not self._briefing_sent:
-                        self._briefing_sent = True
-                        tg.create_task(self._send_startup_briefing())
+                    # Saluto d'avvio — una volta sola per lancio del processo
+                    if not self._greeting_sent:
+                        self._greeting_sent = True
+                        tg.create_task(self._send_startup_greeting())
 
             except KeyboardInterrupt:
                 raise

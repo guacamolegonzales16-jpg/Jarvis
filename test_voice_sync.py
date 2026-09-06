@@ -1,7 +1,9 @@
 """Verifica che la mesh si muova a tempo con l'audio riprodotto."""
+import math
 import os
 import sys
-import types as _t
+import time
+from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -51,12 +53,11 @@ class StubUI:
         levels_captured.append("SILENZIO")
 
 
-live = M.JarvisLive.__new__(M.JarvisLive)
+live: Any = M.JarvisLive.__new__(M.JarvisLive)
 live.ui = StubUI()
 
 pcm, env = speech_like(1.0)
 live._send_voice_envelope(pcm)
-import math
 attesi = math.ceil(SR / 512)
 check("un campione ogni 512 (~21 ms)", len(levels_captured) == attesi,
       f"({len(levels_captured)} per 1 s, attesi {attesi})")
@@ -163,8 +164,6 @@ check("il livello resta nei limiti", 0.0 <= min(traccia) and max(traccia) <= 1.0
       f"(max {max(traccia):.2f})")
 
 print("--- 8. costo aggiuntivo ---")
-import time  # noqa: E402
-
 target = QImage(mesh.width(), mesh.height(), QImage.Format.Format_RGB32)
 mesh._voice = 0.6
 t0 = time.perf_counter()
