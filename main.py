@@ -1675,13 +1675,15 @@ class JarvisLive:
             return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
 
         lang = _val("language")
-        name = _val("name")
 
         from datetime import datetime
         time_str = datetime.now().strftime("%H:%M")
 
         lang_clause = f" Respond in {lang}." if lang else ""
-        name_clause = f" Address the user as {name}." if name else ""
+        # Nessun nome preso dalla memoria: se il modello ne ha salvato uno
+        # sbagliato lo ripeterebbe a ogni avvio. L'appellativo è uno solo
+        # ed è fissato nel prompt di sistema.
+        name_clause = ""
         greeting = (
             f"Greet the user and mention it is {time_str}. "
             f"One short sentence only. Do not call any tools.{lang_clause}{name_clause}"

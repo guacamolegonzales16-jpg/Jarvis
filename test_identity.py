@@ -59,12 +59,26 @@ for parola in ("low, slow and level", "deep", "Reassuring"):
     check(f"indicazione di consegna: {parola!r}", parola in prompt)
 
 print("--- 2b. l'appellativo ---")
-check("il prompt impone l'appellativo a ogni risposta",
-      "in EVERY reply" in prompt)
-check("in italiano e' 'signore'", '"signore"' in prompt)
-check("resta 'sir' in inglese", '"sir"' in prompt)
-check("resta 'efendim' in turco", '"efendim"' in prompt)
+check("l'appellativo vale per ogni risposta",
+      "every single reply" in prompt)
+check("l'appellativo e' 'signore'", '"signore"' in prompt)
+check("in inglese diventa 'sir'", '"sir"' in prompt)
 check("da esempi di come usarlo", "Certo, signore" in prompt)
+
+# Il modello aveva salvato un nome sbagliato in memoria e lo usava a ogni
+# saluto: la regola ora vieta esplicitamente i nomi propri.
+check("vieta i nomi propri", "Never use a personal name" in prompt)
+check("vieta anche quelli presi dalla memoria", "in memory" in prompt)
+check("nessun altro appellativo", "efendim" not in prompt.lower())
+
+import json as _json  # noqa: E402
+_mem = _json.loads(io.open("memory/long_term.json", encoding="utf-8").read())
+check("il nome sbagliato non e' piu' in memoria",
+      "name" not in _mem.get("identity", {}),
+      str(list(_mem.get("identity", {}))))
+_main_src = io.open("main.py", encoding="utf-8").read()
+check("il saluto non pesca piu' nomi dalla memoria",
+      'Address the user as' not in _main_src)
 
 import actions.screen_processor as _SP  # noqa: E402
 check("anche la sessione vision saluta uguale",

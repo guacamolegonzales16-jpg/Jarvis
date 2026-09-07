@@ -76,12 +76,39 @@ def _stabilizza(det: ClapDetector, blocchi: int = 30, t0: float = 0.0) -> float:
     return t
 
 
+def batti(det, t, blocchi_dopo=10):
+    """Un battito completo: l'impulso e il silenzio che lo segue.
+
+    Il rilevatore conferma solo al blocco successivo, perche' e' li' che
+    si vede se il suono e' decaduto: un battito si spegne, una tastiera no.
+    """
+    esito = det.feed(battito(), now=t)
+    t += 0.064
+    for _ in range(blocchi_dopo):
+        esito = det.feed(silenzio(), now=t) or esito
+        t += 0.064
+    return esito, t
+
+
+def rumore_ripetuto(det, t, colpi, passo=0.13):
+    """Impulsi secchi ravvicinati: tastiera, dita che tamburellano."""
+    attivazioni = 0
+    for _ in range(colpi):
+        if det.feed(battito(), now=t):
+            attivazioni += 1
+        t += passo / 2
+        if det.feed(silenzio(), now=t):
+            attivazioni += 1
+        t += passo / 2
+    return attivazioni, t
+
+
 print("--- 1. il battito viene riconosciuto ---")
 d = ClapDetector(SR)
 t = _stabilizza(d)
 check("il fondo si è assestato basso", d.noise_floor < 0.01,
       f"({d.noise_floor:.4f})")
-riconosciuto = d.feed(battito(), now=t)
+riconosciuto, t = batti(d, t)
 check("un battito attiva il rilevatore", riconosciuto is True,
       f"(picco {d.last_peak:.2f}, acuti {d.last_hf_ratio:.2f})")
 
@@ -110,33 +137,91 @@ check("il rumore continuo non attiva (manca l'attacco secco)",
 print("--- 4. periodo refrattario ---")
 d = ClapDetector(SR)
 t = _stabilizza(d)
-primo = d.feed(battito(), now=t)
-subito = d.feed(battito(), now=t + 0.05)      # 50 ms dopo: e' l'eco
-dopo = d.feed(silenzio(), now=t + 0.3)
-d.feed(silenzio(), now=t + 0.35)
-secondo = d.feed(battito(), now=t + 0.6)
+primo, t = batti(d, t)
 check("il primo battito passa", primo is True)
-check("l'eco entro 250 ms viene ignorata", subito is False)
+for _ in range(8):                    # pausa lunga
+    d.feed(silenzio(), now=t); t += 0.064
+secondo, t = batti(d, t)
 check("un secondo battito dopo la pausa passa", secondo is True)
 
+print("--- 4b. RUMORI RIPETUTI: non devono attivare ---")
+d = ClapDetector(SR)
+t = _stabilizza(d)
+attivazioni, t = rumore_ripetuto(d, t, colpi=8, passo=0.13)
+check("8 impulsi ravvicinati (tastiera) non aprono l'ascolto",
+      attivazioni <= 1, f"({attivazioni} attivazioni su 8 colpi)")
+
+d = ClapDetector(SR)
+t = _stabilizza(d)
+attivazioni, t = rumore_ripetuto(d, t, colpi=15, passo=0.10)
+check("15 impulsi rapidi (tamburellare) non aprono l'ascolto",
+      attivazioni <= 1, f"({attivazioni} attivazioni su 15 colpi)")
+
+print("--- 4c. un impulso che non decade viene scartato ---")
+d = ClapDetector(SR)
+t = _stabilizza(d)
+d.feed(battito(), now=t); t += 0.064
+# il blocco dopo resta forte: e' un rumore che continua, non un battito
+attivato = d.feed(rumore_continuo(amp=0.5), now=t)
+check("suono che non si spegne: rifiutato", attivato is False)
+
+print("--- 4d. dopo una raffica resta sordo un momento ---")
+d = ClapDetector(SR)
+t = _stabilizza(d)
+_, t = rumore_ripetuto(d, t, colpi=10, passo=0.11)
+subito, t2 = batti(d, t)
+check("un battito subito dopo la raffica non passa", subito is False)
+for _ in range(40):                   # oltre il blocco di sordita'
+    d.feed(silenzio(), now=t2); t2 += 0.064
+dopo, _ = batti(d, t2)
+check("passata la sordita' il battito torna a funzionare", dopo is True)
+
 print("--- 5. doppio battito ---")
+
+
+def doppio(det, t, colpi=2, distanza=0.26):
+    """Colpi ravvicinati come li farebbe una persona, poi silenzio."""
+    esito = False
+    for i in range(colpi):
+        det.feed(battito(), now=t); t += 0.064
+        det.feed(silenzio(), now=t); t += 0.064
+        if i < colpi - 1:
+            attesa = distanza - 0.128
+            while attesa > 0:
+                det.feed(silenzio(), now=t); t += 0.064; attesa -= 0.064
+    for _ in range(12):                 # silenzio: chiude l'isolamento
+        esito = det.feed(silenzio(), now=t) or esito
+        t += 0.064
+    return esito, t
+
+
 d2 = ClapDetector(SR, claps_required=2)
 t = _stabilizza(d2)
-uno = d2.feed(battito(), now=t)
+uno, t = batti(d2, t)
 check("un solo battito non basta", uno is False)
-d2.feed(silenzio(), now=t + 0.3)
-due = d2.feed(battito(), now=t + 0.45)
-check("il secondo entro la finestra attiva", due is True)
+due, t = doppio(d2, t)
+check("due battiti ravvicinati attivano", due is True)
+
+# Con un solo battito richiesto, batterne due resta un richiamo valido:
+# capita di farlo per abitudine e non deve essere scambiato per rumore.
+d1 = ClapDetector(SR, claps_required=1)
+t = _stabilizza(d1)
+tolleranza, t = doppio(d1, t)
+check("due battiti valgono comunque come richiamo", tolleranza is True)
+
+# Tre o piu' invece sono rumore.
+d1b = ClapDetector(SR, claps_required=1)
+t = _stabilizza(d1b)
+troppi, t = doppio(d1b, t, colpi=4, distanza=0.20)
+check("quattro colpi ravvicinati sono rumore, non richiamo",
+      troppi is False)
 
 print("--- 6. il fondo non si alza dopo i battiti ---")
 d = ClapDetector(SR)
 t = _stabilizza(d)
 fondo_prima = d.noise_floor
 for _ in range(5):
-    d.feed(battito(), now=t)
-    t += 0.3
-    d.feed(silenzio(), now=t)
-    t += 0.064
+    _, t = batti(d, t, blocchi_dopo=12)
 check("il rilevatore non si assorda da solo",
       d.noise_floor < fondo_prima * 3 + 0.005,
       f"({fondo_prima:.4f} -> {d.noise_floor:.4f})")

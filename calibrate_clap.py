@@ -92,7 +92,10 @@ def main() -> int:
     silenzio = _misura(det, 4.0, "silenzio")
     r_sil = _riassumi("Fondo della stanza", silenzio)
 
-    print("\n[2/3] BATTITI — batti le mani 5 volte, staccate, per 8 secondi.")
+    print("\n[2/3] BATTITI — batti le mani 5 volte in 8 secondi, lasciando")
+    print("      UN SECONDO buono fra un battito e l'altro: colpi troppo")
+    print("      ravvicinati vengono presi per rumore ripetuto, non per")
+    print("      richiamo, ed è voluto.")
     input("      Invio per iniziare... ")
     battiti = _misura(det, 8.0, "battiti")
     r_bat = _riassumi("Battiti", battiti)
@@ -138,6 +141,8 @@ def main() -> int:
         print(f"    MIN_PEAK      = {picco:.2f}    # era 0.12")
         print("\n    Se i falsi positivi restano, in main.py metti:")
         print("    CLAPS_REQUIRED = 2   (doppio battito, molto più selettivo)")
+        print("\n    Oppure in core/clap_detector.py abbassa BURST_MAX a 1:")
+        print("    basta un secondo colpo ravvicinato perché scarti tutto.")
 
     return 0
 
