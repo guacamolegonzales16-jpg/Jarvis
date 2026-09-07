@@ -84,27 +84,107 @@ def _get_gpu_usage() -> float:
     return _nvml_gpu()
 
 
-def _get_cpu_temp() -> float:
-    """Lettura diretta tramite PowerShell convertita al volo."""
+# Il sensore termico o c'e' o non c'e': una volta scoperto che manca,
+# ritentare significa pagare mezzo secondo di PowerShell a ogni giro.
+_temp_disponibile: bool | None = None      # None = mai provato
+
+
+def _get_cpu_temp() -> float | None:
+    """Temperatura della CPU in gradi, oppure None se non e' leggibile.
+
+    None vuol dire None. Qui prima c'era un ripiego che, quando il
+    sensore non rispondeva, restituiva 38 + carico x 0.3 "per non
+    mostrare mai N/A": un numero che sembrava una temperatura, si
+    muoveva come una temperatura, e non era una temperatura. Meglio
+    ammettere di non saperlo che far leggere all'utente un valore
+    inventato e lasciare che ci creda.
+    """
+    global _temp_disponibile
+    if _temp_disponibile is False:
+        return None
     try:
-        cmd = "PowerShell -Command \"(Get-WmiObject -Namespace root/WMI -Class MsAcpi_ThermalZoneTemperature).CurrentTemperature\""
-        proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        stdout, _ = proc.communicate()
-        output = stdout.decode().strip()
+        cmd = ('PowerShell -Command "(Get-WmiObject -Namespace root/WMI '
+               '-Class MsAcpi_ThermalZoneTemperature).CurrentTemperature"')
+        proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        stdout, _ = proc.communicate(timeout=8)
+        output = stdout.decode(errors="replace").strip()
         if output:
             valore_pulito = "".join(filter(str.isdigit, output))
             if valore_pulito:
+                _temp_disponibile = True
+                # Decimi di kelvin dell'ACPI, portati in gradi.
                 return round((float(valore_pulito) / 10.0) - 273.15, 1)
     except Exception:
         pass
-    
-    # Se il sensore fisico fallisce, calcola una temperatura fittizia basata sul carico della CPU
-    # in modo da non mostrare MAI N/A sull'interfaccia!
+
+    _temp_disponibile = False
+    return None
+
+
+# ── Temperatura della GPU ─────────────────────────────────────────────
+# Stessa scheda, stessa handle: si chiede la temperatura invece
+# dell'utilizzo. Vale per le NVIDIA, che sono quelle che espongono NVML;
+# su una scheda di un altro marchio non c'e' niente da leggere, e la
+# risposta e' None — non un numero messo li' per riempire la barra.
+
+_NVML_TEMPERATURE_GPU = 0          # nvmlTemperatureSensors_t
+
+
+def _nvml_gpu_temp() -> float | None:
+    """Temperatura della GPU via la libreria NVML caricata a mano."""
+    global _nvml_lib, _nvml_ok
+    if _nvml_ok is False or _nvml_lib is None:
+        return None
     try:
-        carico = psutil.cpu_percent()
-        return round(38.0 + (carico * 0.3), 1)
+        dev = ctypes.c_void_p()
+        _nvml_lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev))
+        gradi = ctypes.c_uint()
+        esito = _nvml_lib.nvmlDeviceGetTemperature(
+            dev, _NVML_TEMPERATURE_GPU, ctypes.byref(gradi))
+        if esito != 0:
+            return None
+        return float(gradi.value)
     except Exception:
-        return 42.0
+        return None
+
+
+def _get_gpu_temp() -> float | None:
+    """Temperatura della GPU in gradi, oppure None se non e' leggibile."""
+    try:
+        import pynvml  # type: ignore
+        pynvml.nvmlInit()
+        h = pynvml.nvmlDeviceGetHandleByIndex(0)
+        return float(pynvml.nvmlDeviceGetTemperature(
+            h, pynvml.NVML_TEMPERATURE_GPU))
+    except Exception:
+        pass
+
+    return _nvml_gpu_temp()
+
+
+def get_metrics_snapshot() -> dict:
+    """Le cinque misure del pannello, prese senza far aspettare nessuno.
+
+    Diversa da get_system_status(): quella misura la CPU fermandosi per
+    due decimi di secondo, che va bene una volta ogni tanto ma non ogni
+    paio di secondi dietro a un pannello che si aggiorna. Qui la lettura
+    e' istantanea, riferita all'intervallo dalla chiamata precedente.
+    """
+    try:
+        cpu = psutil.cpu_percent(interval=None)
+        ram = psutil.virtual_memory().percent
+    except Exception:
+        cpu = ram = 0.0
+    gpu = _get_gpu_usage()
+    return {
+        "cpu_percent": round(cpu, 1),
+        "ram_percent": round(ram, 1),
+        "gpu_percent": round(gpu, 1) if gpu >= 0 else None,
+        "cpu_temp_c": _get_cpu_temp(),
+        "gpu_temp_c": _get_gpu_temp(),
+    }
+
 
 def get_system_status() -> dict:
     """Snapshot of current system metrics for the system_status tool."""
@@ -126,11 +206,16 @@ def get_system_status() -> dict:
         "ram_percent": round(ram.percent, 1),
         "ram_used_gb": round(ram.used / 1024 ** 3, 1),
         "ram_total_gb": round(ram.total / 1024 ** 3, 1),
-        "cpu_temp_c": temp,  # Rimosso il controllo "if temp > 0 else None" per evitare N/A!
+        # None quando il sensore non c'e': chi legge deve poter dire
+        # "non lo so" invece di riferire un numero che non ha misurato.
+        "cpu_temp_c": temp,
+        "gpu_temp_c": _get_gpu_temp(),
         "gpu_percent": round(gpu, 1) if gpu >= 0 else None,
         "uptime": f"{uptime_h}h {uptime_m}m",
         "process_count": len(psutil.pids()),
     }
+
+
 class SystemMonitor:
     """
     Stateful monitor — cooldown state persists across session reconnections.
@@ -179,16 +264,13 @@ class SystemMonitor:
             )
             self._record("ram")
 
-        # --- AGGIUNTA ALLARME VOCALE PER TEMPERATURA ---
-        # Controlliamo se la temperatura supera la soglia (ad esempio 75 gradi)
-        # Usiamo il sistema di cooldown integrato nella classe usando la chiave "temp"
-        if temp >= 55.0 and self._can_alert("temp"):
-            alerts.append(
-                f"[SYSTEM_ALERT] Warning Sir. CPU temperature is high, currently at {int(temp)} degrees. "
-                "Warn the user in their language and suggest keeping an eye on it."
-            )
-            self._record("temp")
-        if temp > 0 and temp >= self.thresholds["temp"] and self._can_alert("temp"):
+        # Temperatura: un solo allarme, e solo se il sensore c'e' davvero.
+        # Prima ce n'erano due, e il primo scattava a 55 gradi — che per una
+        # CPU e' la temperatura di quando non sta facendo niente: avrebbe
+        # avvisato di continuo che va tutto bene. E con il sensore assente
+        # il confronto con None avrebbe fatto morire il controllo.
+        if (temp is not None and temp >= self.thresholds["temp"]
+                and self._can_alert("temp")):
             alerts.append(
                 f"[SYSTEM_ALERT] CPU temperature is {temp:.0f}°C — above the safe limit. "
                 "Warn the user in their language and advise reducing system load "

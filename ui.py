@@ -361,6 +361,99 @@ class FlowMesh(QWidget):
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  SYS MONITOR — cinque misure, una riga ciascuna
+#  Nessun bordo, nessuno sfondo, nessun colore: etichetta, numero, e una
+#  riga bianca che si riempie. Sta a sinistra in alto e deve poter essere
+#  ignorata — chi guarda V.O.I.D. guarda la massa al centro, non questo.
+# ══════════════════════════════════════════════════════════════════════
+
+class MetricBar(QWidget):
+    """Una misura: etichetta, valore, e la riga che si riempie.
+
+    Il valore mostrato insegue quello vero invece di saltarci sopra. Non
+    e' decorazione: una barra che scatta fra 12% e 78% e ritorno rende
+    illeggibile proprio quello che dovrebbe mostrare, mentre una che
+    scorre lascia vedere da dove viene e dove sta andando.
+
+    Un valore che non si puo' misurare NON e' zero: la riga resta vuota e
+    al posto del numero c'e' N/A. Riempire la barra con una stima sarebbe
+    il modo piu' rapido di rendere inutile tutto il pannello.
+    """
+
+    ALTEZZA   = 26
+    SPESSORE  = 2           # la riga e' sottile: e' un dato, non un grafico
+    INSEGUE   = 0.16        # quanto si avvicina al vero a ogni fotogramma
+    PASSO_MS  = 33          # ~30 al secondo, fluido quanto basta
+
+    def __init__(self, etichetta: str, parent=None):
+        super().__init__(parent)
+        self.etichetta = etichetta
+        self._bersaglio = 0.0        # dove deve arrivare (0..100)
+        self._mostrato = 0.0         # dove si trova adesso
+        self._testo = "N/A"
+        self._noto = False           # False = misura non disponibile
+        self.setFixedHeight(self.ALTEZZA)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        # Il timer parte solo quando c'e' da muoversi e si ferma appena la
+        # barra e' arrivata: un pannello fermo non deve costare nulla.
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._avanza)
+
+    # ------------------------------------------------------------------
+
+    def set_value(self, percento: float | None, testo: str | None = None) -> None:
+        """Nuova misura. `None` vuol dire "non lo so", e si vede."""
+        self._noto = percento is not None
+        if self._noto:
+            self._bersaglio = max(0.0, min(100.0, float(percento or 0.0)))
+            self._testo = testo if testo is not None else f"{self._bersaglio:.0f}%"
+        else:
+            self._bersaglio = 0.0
+            self._testo = "N/A"
+        if not self._timer.isActive():
+            self._timer.start(self.PASSO_MS)
+
+    def _avanza(self) -> None:
+        distanza = self._bersaglio - self._mostrato
+        if abs(distanza) < 0.15:
+            self._mostrato = self._bersaglio
+            self._timer.stop()
+        else:
+            self._mostrato += distanza * self.INSEGUE
+        self.update()
+
+    # ------------------------------------------------------------------
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+
+        # Riga di testo: etichetta a sinistra, misura a destra.
+        p.setFont(mono(8, QFont.Weight.Normal, 1.6))
+        p.setPen(C.GHOST)
+        p.drawText(QRectF(0, 0, w, 14),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   self.etichetta)
+        # Il numero e' piu' acceso dell'etichetta solo se e' un numero:
+        # un N/A non deve attirare l'occhio piu' del dato che manca.
+        p.setPen(C.DIM if self._noto else C.GHOST)
+        p.drawText(QRectF(0, 0, w, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   self._testo)
+
+        # La riga: binario spento, e sopra la parte piena.
+        y = h - self.SPESSORE - 4
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(C.RULE)
+        p.drawRect(QRectF(0, y, w, self.SPESSORE))
+        if self._noto and self._mostrato > 0.05:
+            p.setBrush(C.white(0.78))
+            p.drawRect(QRectF(0, y, w * self._mostrato / 100.0, self.SPESSORE))
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Prompt — testo che fluttua nel vuoto
 #  Widget dipinto a mano: nessun QLineEdit, quindi nessun bordo, sfondo
 #  o outline al focus da combattere via stylesheet.
@@ -706,6 +799,7 @@ class MainWindow(QMainWindow):
     _camera_sig     = pyqtSignal(bytes)
     _cam_stream_sig = pyqtSignal(bool)
     _phone_sig      = pyqtSignal()
+    _metrics_sig    = pyqtSignal(dict)
     _wake_sig       = pyqtSignal()
 
     # Etichette di stato: come Jarvis si presenta all'utente.
@@ -776,6 +870,9 @@ class MainWindow(QMainWindow):
         self._file_hint.setStyleSheet("color: rgba(255,255,255,97);")
         self._file_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        # --- monitor di sistema ---------------------------------------
+        self._left_panel = self._build_left_panel(root)
+
         # --- camera ---------------------------------------------------
         self._cam = QLabel(root)
         self._cam.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -797,6 +894,7 @@ class MainWindow(QMainWindow):
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_frame)
         self._cam_stream_sig.connect(self._cam.setVisible)
+        self._metrics_sig.connect(self.set_metrics)
         self._phone_sig.connect(
             lambda: self._append_log("SYS: Telefono collegato.")
         )
@@ -837,6 +935,11 @@ class MainWindow(QMainWindow):
         self._clock.setGeometry(0, int(h * 0.06), w, 30)
         self._mark.setGeometry(0, int(h * 0.06) + 34, w, 14)
 
+        # In alto a sinistra: non incrocia l'orologio (centrato), la massa
+        # (al centro), l'anteprima della camera (in basso a sinistra) ne'
+        # il riquadro dei contenuti (in basso a destra).
+        self._left_panel.setGeometry(26, int(h * 0.06), 132, 190)
+
         # Widget più largo del disegno: le sillabe forti hanno spazio per
         # espandersi senza toccare i bordi. Centro un po' più in alto del
         # mezzo, così il picco non arriva mai sotto al prompt.
@@ -858,6 +961,55 @@ class MainWindow(QMainWindow):
         self._content_veil.setGeometry(w - vw - margine, h - vh - margine, vw, vh)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
         self._setup_veil.setGeometry((w - 430) // 2, (h - 320) // 2, 430, 320)
+
+    def _build_left_panel(self, parent: QWidget) -> QWidget:
+        """La colonna in alto a sinistra: cinque misure e nient'altro.
+
+        Non c'e' NET di proposito. La banda di rete non dice niente sullo
+        stato del computer — sale quando scarichi qualcosa e questo e'
+        tutto — mentre le altre cinque dicono se sta faticando e quanto.
+        """
+        pannello = QWidget(parent)
+        pannello.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,
+                              True)
+        colonna = QVBoxLayout(pannello)
+        colonna.setContentsMargins(0, 0, 0, 0)
+        colonna.setSpacing(2)
+
+        titolo = QLabel("SYS MONITOR", pannello)
+        titolo.setFont(mono(7, QFont.Weight.Normal, 2.6))
+        titolo.setStyleSheet("color: rgba(255,255,255,41);")
+        colonna.addWidget(titolo)
+        colonna.addSpacing(6)
+
+        # L'ordine e' quello in cui si guardano: prima quanto lavorano,
+        # poi quanto scottano, poi quanta memoria resta.
+        self._bar_cpu      = MetricBar("CPU", pannello)
+        self._bar_gpu      = MetricBar("GPU", pannello)
+        self._bar_cpu_temp = MetricBar("CPU °C", pannello)
+        self._bar_gpu_temp = MetricBar("GPU °C", pannello)
+        self._bar_ram      = MetricBar("RAM", pannello)
+
+        for barra in (self._bar_cpu, self._bar_gpu, self._bar_cpu_temp,
+                      self._bar_gpu_temp, self._bar_ram):
+            colonna.addWidget(barra)
+        colonna.addStretch()
+        return pannello
+
+    def set_metrics(self, misure: dict) -> None:
+        """Aggiorna le cinque barre. Le chiavi mancanti valgono N/A."""
+        def gradi(valore) -> tuple[float | None, str | None]:
+            """Da gradi a percentuale di barra: 30 °C vuota, 100 °C piena."""
+            if valore is None:
+                return None, None
+            v = float(valore)
+            return max(0.0, min(100.0, (v - 30.0) / 0.70)), f"{v:.0f}°"
+
+        self._bar_cpu.set_value(misure.get("cpu_percent"))
+        self._bar_gpu.set_value(misure.get("gpu_percent"))
+        self._bar_ram.set_value(misure.get("ram_percent"))
+        self._bar_cpu_temp.set_value(*gradi(misure.get("cpu_temp_c")))
+        self._bar_gpu_temp.set_value(*gradi(misure.get("gpu_temp_c")))
 
     def _layout_bottom(self, w: int | None = None, h: int | None = None) -> None:
         """Dispone prompt, stato e log nello spazio non occupato dal riquadro.
@@ -1152,6 +1304,10 @@ class JarvisUI:
     def wake_ack(self) -> None:
         """Thread-safe: segnala alla mesh che V.O.I.D. e' stato chiamato."""
         self._win.wake_ack()
+
+    def set_metrics(self, misure: dict) -> None:
+        """Thread-safe: nuove misure per il pannello di sistema."""
+        self._win._metrics_sig.emit(misure)
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)

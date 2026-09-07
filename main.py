@@ -64,7 +64,12 @@ from actions.web_search        import (
 from actions.computer_control  import computer_control
 from actions.game_updater      import game_updater
 from actions.proactive import ProactiveEngine
-from actions.system_monitor import SystemMonitor, get_system_status, get_detailed_diagnostics
+from actions.system_monitor import (
+    SystemMonitor,
+    get_detailed_diagnostics,
+    get_metrics_snapshot,
+    get_system_status,
+)
 from memory_bridge import MemoryMCPBridge
 from actions.pc_control import (
     digita_testo, muovi_e_clicca, scorri_pagina, 
@@ -1902,6 +1907,27 @@ class JarvisLive:
         await self.session.send_realtime_input(text=greeting)
         self.ui.write_log("SYS: Saluto d'avvio inviato.")
 
+    # Ogni quanto si aggiornano le barre del pannello. Due secondi: le
+    # misure cambiano piano, e l'animazione copre l'attesa fra una
+    # lettura e l'altra facendo scorrere la barra invece di farla saltare.
+    METRICHE_OGNI_S = 2.0
+
+    async def _run_metrics_panel(self) -> None:
+        """Tiene aggiornato il pannello di sistema.
+
+        La lettura sta in un thread a parte: psutil e i sensori non sono
+        asincroni, e bloccare il loop qui vorrebbe dire far scattare la
+        voce e l'animazione.
+        """
+        while True:
+            await asyncio.sleep(self.METRICHE_OGNI_S)
+            try:
+                misure = await asyncio.to_thread(get_metrics_snapshot)
+                self.ui.set_metrics(misure)
+            except Exception as e:
+                print(f"[VOID] ⚠️  Pannello di sistema: {e}")
+                await asyncio.sleep(10)      # se e' rotto, non insistere
+
     async def _run_system_monitor(self) -> None:
         """Background task: voice alerts when metrics exceed thresholds."""
         while True:
@@ -2075,6 +2101,7 @@ class JarvisLive:
                     tg.create_task(self._play_audio())
                     tg.create_task(self._watch_listen_window())
                     tg.create_task(self._run_system_monitor())
+                    tg.create_task(self._run_metrics_panel())
                     tg.create_task(self._run_proactive_mode())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
