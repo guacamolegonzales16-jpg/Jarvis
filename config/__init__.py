@@ -9,20 +9,14 @@ ASSISTANT_NAME = "V.O.I.D."
 
 # Voce delle sessioni Live (principale e vision: vanno tenute uguali,
 # altrimenti V.O.I.D. cambia timbro quando descrive un'immagine).
-# "Gacrux" e' descritta da Google come "Mature": bassa, posata, umana.
-# Alternative se non convince, stessa famiglia:
-#   "Algenib"     (Gravelly)      piu' profonda e ruvida
-#   "Alnilam"     (Firm)          piu' asciutta e decisa
-#   "Schedar"     (Even)          piu' uniforme e piatta
-#   "Sadaltager"  (Knowledgeable) piu' cattedratica
-#   "Charon"      (Informative)   la voce precedente
-VOICE_NAME = "Gacrux"
-
-# ── Voce esterna (ElevenLabs) ─────────────────────────────────────────
-# Se in config/api_keys.json c'e' "elevenlabs_api_key", V.O.I.D. usa questa
-# voce al posto di quelle di Google: Gemini produce testo e la voce la
-# sintetizza ElevenLabs. Senza chiave si torna in automatico a VOICE_NAME.
-ELEVENLABS_VOICE_ID = "iZ2VMzuXOaJUrGnt4pbr"
+# "Algenib" e' descritta da Google come "Gravelly": la piu' profonda e
+# corposa delle trenta. Alternative gia' pronte, stessa famiglia:
+#   "Gacrux"      (Mature)        posata, meno ruvida
+#   "Alnilam"     (Firm)          asciutta e decisa
+#   "Schedar"     (Even)          uniforme e piatta
+#   "Sadaltager"  (Knowledgeable) cattedratica
+#   "Charon"      (Informative)   la voce originale del progetto
+VOICE_NAME = "Algenib"
 
 _CONFIG_PATH = Path(__file__).parent / "api_keys.json"
 

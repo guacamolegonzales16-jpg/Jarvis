@@ -30,12 +30,7 @@ import numpy as np
 import sounddevice as sd
 from google import genai
 from google.genai import types
-from config import ELEVENLABS_VOICE_ID, VOICE_NAME
-from core.elevenlabs_stream import (
-    ElevenLabsUnavailable,
-    ElevenLabsVoice,
-    split_sentences,
-)
+from config import VOICE_NAME
 from ui import JarvisUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
@@ -82,15 +77,6 @@ SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
-
-
-def _elevenlabs_key() -> str:
-    """Chiave ElevenLabs da config/api_keys.json, vuota se assente."""
-    try:
-        cfg = json.loads(API_CONFIG_PATH.read_text(encoding="utf-8"))
-        return str(cfg.get("elevenlabs_api_key", "")).strip()
-    except Exception:
-        return ""
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -830,13 +816,6 @@ class JarvisLive:
         self._greeting_sent    = False          # il saluto parte una volta per avvio
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
-
-        # Voce esterna: se la chiave c'è, Gemini produce testo e la voce la
-        # fa ElevenLabs; altrimenti si resta sull'audio nativo di Gemini.
-        self._voice = ElevenLabsVoice(_elevenlabs_key(), ELEVENLABS_VOICE_ID)
-        self._use_external_voice = self._voice.configured
-        self._tts_queue: asyncio.Queue[str] = asyncio.Queue()
-        self._text_buffer = ""
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
 
@@ -874,17 +853,6 @@ class JarvisLive:
     def interrupt(self) -> None:
         """Ferma V.O.I.D. a meta' frase: svuota l'audio in coda e riapre il microfono."""
         self._interrupted = True
-
-        # Con la voce esterna non basta svuotare l'audio già prodotto: vanno
-        # buttate anche le frasi in attesa di sintesi, altrimenti V.O.I.D.
-        # ricomincerebbe a parlare subito dopo l'interruzione.
-        self._text_buffer = ""
-        while not self._tts_queue.empty():
-            try:
-                self._tts_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-
         q = self.audio_in_queue
         if q is not None:
             try:
@@ -947,30 +915,11 @@ class JarvisLive:
         ]
         function_declarations.extend(mcp_declarations)
 
-        # Con la voce esterna Gemini deve restituire TESTO: l'audio lo
-        # genera ElevenLabs. La trascrizione dell'uscita serve solo quando
-        # a parlare è Gemini stesso.
-        if self._use_external_voice:
-            modality = types.Modality.TEXT
-            speech = None
-            out_transcription = None
-        else:
-            modality = types.Modality.AUDIO
-            speech = types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=VOICE_NAME
-                    )
-                )
-            )
-            out_transcription = types.AudioTranscriptionConfig()
-
         return types.LiveConnectConfig(
-            response_modalities=[modality],
+            response_modalities=[types.Modality.AUDIO],
             system_instruction="\n".join(parts),
             tools=[types.Tool(function_declarations=function_declarations)],
             input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=out_transcription,
             realtime_input_config=types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(
                     start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
@@ -982,7 +931,13 @@ class JarvisLive:
                 turn_coverage=types.TurnCoverage.TURN_INCLUDES_ONLY_ACTIVITY,
             ),
             session_resumption=types.SessionResumptionConfig(),
-            speech_config=speech,
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                        voice_name=VOICE_NAME
+                    )
+                )
+            ),
         )
 
     async def _execute_tool(self, fc) -> types.FunctionResponse:
@@ -1426,16 +1381,6 @@ class JarvisLive:
                     if response.server_content:
                         sc = response.server_content
 
-                        # Voce esterna: il parlato nasce da questo testo.
-                        if self._use_external_voice and sc.model_turn:
-                            for _part in (sc.model_turn.parts or []):
-                                _txt = getattr(_part, "text", None)
-                                if _txt:
-                                    pulito = _clean_transcript(_txt)
-                                    if pulito:
-                                        out_buf.append(pulito)
-                                        self._feed_external_voice(_txt)
-
                         if sc.output_transcription and sc.output_transcription.text:
                             txt = _clean_transcript(sc.output_transcription.text)
                             if txt and txt != (out_buf[-1] if out_buf else ""):
@@ -1449,8 +1394,6 @@ class JarvisLive:
                                 self._autonomous_context = False
                                 self._auto_step_count = 0
                         if sc.turn_complete:
-                            if self._use_external_voice:
-                                self._flush_external_voice()
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
@@ -1524,51 +1467,6 @@ class JarvisLive:
             print(f"[VOID] ❌ Recv: {e}")
             traceback.print_exc()
             raise
-
-    def _feed_external_voice(self, text: str) -> None:
-        """Accumula il testo di Gemini e manda a sintetizzare le frasi intere.
-
-        Non si aspetta la fine della risposta: appena c'è una frase completa
-        parte la sintesi, così V.O.I.D. comincia a parlare mentre Gemini sta
-        ancora scrivendo il resto.
-        """
-        if not text or self._interrupted:
-            return
-        self._text_buffer += text
-        frasi, resto = split_sentences(self._text_buffer)
-        self._text_buffer = resto
-        for frase in frasi:
-            self._tts_queue.put_nowait(frase)
-
-    def _flush_external_voice(self) -> None:
-        """Fine turno: manda in voce anche l'ultimo pezzo senza punteggiatura."""
-        coda = self._text_buffer.strip()
-        self._text_buffer = ""
-        if coda and not self._interrupted:
-            self._tts_queue.put_nowait(coda)
-
-    async def _run_external_voice(self) -> None:
-        """Prende una frase per volta e ne riversa il PCM nella coda audio.
-
-        Una frase alla volta di proposito: mantiene l'ordine e permette di
-        troncare subito la sintesi quando l'utente interrompe.
-        """
-        while True:
-            frase = await self._tts_queue.get()
-            if self._interrupted:
-                continue
-            try:
-                async for pcm in self._voice.stream_pcm(frase):
-                    if self._interrupted:
-                        break
-                    if self._turn_done_event and self._turn_done_event.is_set():
-                        self._turn_done_event.clear()
-                    self.audio_in_queue.put_nowait(pcm)
-            except ElevenLabsUnavailable as e:
-                print(f"[VOID] ⚠️  Voce ElevenLabs non disponibile: {e}")
-                self.ui.write_log(f"ERR: voce non disponibile — {e}")
-            except Exception as e:
-                print(f"[VOID] ⚠️  Errore di sintesi: {e}")
 
     def _send_voice_envelope(self, chunk: bytes) -> None:
         """Misura l'ampiezza del blocco audio e la passa alla UI.
@@ -1806,8 +1704,6 @@ class JarvisLive:
                     self.audio_in_queue   = asyncio.Queue()
                     self.out_queue        = asyncio.Queue(maxsize=200)
                     self._turn_done_event = asyncio.Event()
-                    self._tts_queue       = asyncio.Queue()
-                    self._text_buffer     = ""
 
                     # Reset transient state that must not carry over from a previous session
                     self._pending_vision       = None
@@ -1821,13 +1717,7 @@ class JarvisLive:
                     self._autonomous_context = False
                     print("[VOID] Connected.")
                     self.ui.set_state("LISTENING")
-                    if self._use_external_voice:
-                        print(f"[VOID] 🎙️  Voce ElevenLabs {ELEVENLABS_VOICE_ID}")
-                        self.ui.write_log("SYS: V.O.I.D. online — voce ElevenLabs.")
-                    else:
-                        print(f"[VOID] 🎙️  Voce Google {VOICE_NAME} "
-                              "(nessuna chiave ElevenLabs in config/api_keys.json)")
-                        self.ui.write_log(f"SYS: V.O.I.D. online — voce {VOICE_NAME}.")
+                    self.ui.write_log("SYS: V.O.I.D. online.")
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -1836,8 +1726,6 @@ class JarvisLive:
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
                     tg.create_task(self._play_audio())
-                    if self._use_external_voice:
-                        tg.create_task(self._run_external_voice())
                     tg.create_task(self._run_system_monitor())
                     tg.create_task(self._run_proactive_mode())
                     if self._dashboard:
