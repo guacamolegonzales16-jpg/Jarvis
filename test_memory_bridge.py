@@ -103,6 +103,8 @@ async def main() -> int:
     live: Any = M.JarvisLive.__new__(M.JarvisLive)
     live.ui = _FakeUI()
     live._memory_bridge = M.MemoryMCPBridge()
+    # Vocabolario gia' pronto: il test non deve chiamare la rete.
+    live._vocab_cache = ""
     live._autonomous_context = False
     live._auto_step_count = 0
 

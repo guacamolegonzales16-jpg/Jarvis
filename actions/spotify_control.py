@@ -482,6 +482,52 @@ def _senza_collegamento(azione: str, query: str, valore: str) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Vocabolario per il riconoscimento vocale
+# ══════════════════════════════════════════════════════════════════════
+
+def known_names(limit: int = 60) -> list[str]:
+    """Nomi propri che l'utente pronuncia davvero: artisti e playlist.
+
+    Servono a chi trascrive la voce. Un nome proprio non si ricostruisce
+    dal contesto come una parola comune: o lo si conosce o lo si sbaglia.
+    Sapendo in anticipo che esiste "Måneskin" o "Wais", il modello smette
+    di trascriverlo a orecchio.
+
+    Non solleva mai: se Spotify non è collegato l'elenco è vuoto e il
+    prompt semplicemente non ha quella sezione.
+    """
+    if not is_linked():
+        return []
+    nomi: list[str] = []
+    try:
+        top = _api("GET", "/me/top/artists", params={"limit": 30}) or {}
+        nomi += [a.get("name", "") for a in (top.get("items") or [])]
+    except Exception:
+        pass
+    try:
+        seguiti = _api("GET", "/me/following",
+                       params={"type": "artist", "limit": 30}) or {}
+        nomi += [a.get("name", "") for a in
+                 ((seguiti.get("artists") or {}).get("items") or [])]
+    except Exception:
+        pass
+    try:
+        pl = _api("GET", "/me/playlists", params={"limit": 30}) or {}
+        nomi += [p.get("name", "") for p in (pl.get("items") or [])]
+    except Exception:
+        pass
+
+    visti: set[str] = set()
+    fuori: list[str] = []
+    for n in nomi:
+        n = (n or "").strip()
+        if n and n.lower() not in visti:
+            visti.add(n.lower())
+            fuori.append(n)
+    return fuori[:limit]
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Punto d'ingresso
 # ══════════════════════════════════════════════════════════════════════
 

@@ -32,6 +32,7 @@ from google import genai
 from google.genai import types
 from config import VOICE_NAME
 from core.clap_detector import ClapDetector
+from core.mic_preprocess import CLAP_SKIP_S, AutoGain, PreRoll
 from ui import JarvisUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
@@ -40,7 +41,7 @@ from memory.memory_manager import (
 from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
-from actions.spotify_control   import spotify_control
+from actions.spotify_control   import known_names, spotify_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -881,6 +882,12 @@ class JarvisLive:
         # reagire a nulla di quello che si dice.
         self._clap = ClapDetector(SEND_SAMPLE_RATE, claps_required=CLAPS_REQUIRED)
         self._armed_until = 0.0
+
+        # Il battito si conferma ~450 ms dopo essere avvenuto: senza un
+        # pre-rullo, chi batte e parla subito perde la prima parola.
+        self._preroll = PreRoll(SEND_SAMPLE_RATE, block_samples=CHUNK_SIZE)
+        self._gain = AutoGain()
+        self._vocab_cache: str | None = None
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
 
@@ -941,6 +948,59 @@ class JarvisLive:
         self.ui.write_log(f"ERR: {tool_name} — {short}")
         self.speak(f"Signore, {tool_name} ha dato un errore. {short}")
 
+    def _vocabulary_hint(self) -> str:
+        """Nomi propri noti, da dare a chi trascrive la voce.
+
+        È l'intervento che pesa di più sui nomi: una parola comune si
+        ricostruisce dal contesto, un nome proprio no. Elencarli in
+        anticipo evita che vengano scritti a orecchio.
+        L'elenco si costruisce una volta per sessione: sono chiamate di
+        rete, e rifarle a ogni riconnessione non aggiungerebbe nulla.
+        """
+        if self._vocab_cache is not None:
+            return self._vocab_cache
+
+        voci: list[str] = []
+        try:
+            voci += known_names()
+        except Exception as e:
+            print(f"[VOID] Vocabolario Spotify non disponibile: {e}")
+
+        # Anche la memoria contiene nomi propri (citta', persone).
+        try:
+            for categoria in load_memory().values():
+                if isinstance(categoria, dict):
+                    for voce in categoria.values():
+                        val = (voce.get("value") if isinstance(voce, dict)
+                               else voce)
+                        if isinstance(val, str) and 2 < len(val) < 40:
+                            voci.append(val.strip())
+        except Exception:
+            pass
+
+        visti: set[str] = set()
+        puliti = []
+        for v in voci:
+            if v and v.lower() not in visti:
+                visti.add(v.lower())
+                puliti.append(v)
+
+        if not puliti:
+            self._vocab_cache = ""
+            return ""
+
+        self._vocab_cache = (
+            "[NOMI CONOSCIUTI]\n"
+            "Questi nomi propri fanno parte del mondo dell'utente: artisti "
+            "che ascolta, sue playlist, luoghi e persone che gli stanno "
+            "intorno. Quando senti qualcosa che gli somiglia, e' quasi "
+            "sempre uno di questi: scrivilo cosi' com'e' qui sotto invece "
+            "di trascriverlo a orecchio.\n"
+            + ", ".join(puliti[:80]) + "\n\n"
+        )
+        print(f"[VOID] 🗣️  Vocabolario: {len(puliti)} nomi noti")
+        return self._vocab_cache
+
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
 
@@ -959,6 +1019,10 @@ class JarvisLive:
         parts = [time_ctx]
         if mem_str:
             parts.append(mem_str)
+
+        vocab = self._vocabulary_hint()
+        if vocab:
+            parts.append(vocab)
 
         # Tool di memoria persistente esposti via MCP (SQLite + FTS5).
         mcp_declarations = self._memory_bridge.declarations
@@ -1403,8 +1467,23 @@ class JarvisLive:
         """Battito riconosciuto: si apre la finestra d'ascolto."""
         gia_sveglio = self._is_armed()
         self._armed_until = time.monotonic() + LISTEN_WINDOW_S
+
+        # Tutto ciò che è stato detto fra il battito e la sua conferma va
+        # consegnato adesso, altrimenti la frase arriverebbe monca.
+        # Si salta solo il transiente del colpo, che a Gemini non serve.
+        recuperati = self._preroll.drain_since(
+            self._clap.last_clap_at + CLAP_SKIP_S
+        )
+        for blocco in recuperati:
+            self._enqueue_audio({
+                "data": self._gain.process(blocco),
+                "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+            })
+
         if not gia_sveglio:
-            print("[VOID] 👏 Battito — in ascolto")
+            print(f"[VOID] 👏 Battito — in ascolto "
+                  f"({len(recuperati)} blocchi recuperati, "
+                  f"guadagno {self._gain.gain:.1f}x)")
             self.ui.write_log("SYS: Battito riconosciuto — in ascolto.")
             self.ui.clap_ack()
             if not self.ui.muted:
@@ -1416,6 +1495,7 @@ class JarvisLive:
             return
         self._armed_until = 0.0
         self._clap.reset()
+        self._preroll.clear()
         print("[VOID] 💤 Dormiente — batti le mani per parlare")
         if not self.ui.muted:
             self.ui.set_state("DORMANT")
@@ -1444,9 +1524,16 @@ class JarvisLive:
                 if not data:
                     return
 
-                # Il rilevatore gira SEMPRE, anche da dormiente: e' l'unico
-                # modo per accorgersi del battito che risveglia.
-                if self._clap.feed(data):
+                adesso = time.monotonic()
+
+                # Si registra SEMPRE, anche da dormienti: è l'unico modo di
+                # recuperare quello che viene detto mentre il battito è
+                # ancora in attesa di conferma.
+                self._preroll.push(data, adesso)
+
+                # Il rilevatore lavora sull'audio GREZZO: le sue soglie sono
+                # tarate su quello, il guadagno le falserebbe.
+                if self._clap.feed(data, now=adesso):
                     loop.call_soon_threadsafe(self._on_clap)
                     return
 
@@ -1456,13 +1543,12 @@ class JarvisLive:
                 # Mentre l'utente parla la finestra si riapre, altrimenti
                 # scadrebbe a meta' di una frase lunga.
                 if self._clap.is_speech():
-                    self._armed_until = time.monotonic() + LISTEN_WINDOW_S
-
-                mime_type = f"audio/pcm;rate={SEND_SAMPLE_RATE}"
+                    self._armed_until = adesso + LISTEN_WINDOW_S
 
                 loop.call_soon_threadsafe(
                     self._enqueue_audio,
-                    {"data": data, "mime_type": mime_type}
+                    {"data": self._gain.process(data),
+                     "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}"}
                 )
                 
         try:

@@ -238,6 +238,12 @@ print("--- 8. la macchina a stati in JarvisLive ---")
 live: Any = M.JarvisLive.__new__(M.JarvisLive)
 live._clap = ClapDetector(SR)
 live._armed_until = 0.0
+# _on_clap consegna il pre-rullo: senza questi attributi non gira.
+from core.mic_preprocess import AutoGain, PreRoll  # noqa: E402
+
+live._preroll = PreRoll(SR, block_samples=BLOCK)
+live._gain = AutoGain()
+live._enqueue_audio = lambda _b: None
 
 logged: list[str] = []
 stati: list[str] = []
@@ -281,11 +287,16 @@ check("il proattivo controlla _is_armed", "_is_armed()" in corpo)
 
 print("--- 11. il cancello è davvero nella callback ---")
 j = src.find("def callback(indata")
-cb = src[j:j + 1400]
-check("il rilevatore gira sempre", "self._clap.feed(data)" in cb)
+cb = src[j:src.find("with sd.InputStream", j)]
+check("il rilevatore gira sempre", "self._clap.feed(data" in cb)
 check("senza battito l'audio viene scartato", "if not self._is_armed():" in cb)
 check("il cancello precede l'invio",
       cb.find("if not self._is_armed():") < cb.find("_enqueue_audio"))
+check("il pre-rullo registra anche da dormiente",
+      cb.find("_preroll.push") < cb.find("if not self._is_armed():"))
+check("il rilevatore riceve l'audio grezzo, non amplificato",
+      cb.find("_clap.feed(data") < cb.find("_gain.process"))
+check("solo cio che si invia passa dal guadagno", "_gain.process(data)" in cb)
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

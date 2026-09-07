@@ -110,6 +110,7 @@ class ClapDetector:
         self._floor = 0.01          # media mobile del rumore di fondo
         self._prev_rms = 0.0
         self._last_clap = 0.0
+        self.last_clap_at = 0.0     # istante dell'ultimo battito accettato
 
         # Un impulso non viene accettato subito: si aspetta il blocco dopo
         # per vedere se e' davvero decaduto. Qui si tiene quello in attesa.
@@ -219,6 +220,10 @@ class ClapDetector:
 
         if quanti >= self.claps_required:
             self._last_clap = ultimo
+            # Istante reale del colpo, non quello della conferma: serve a
+            # recuperare dal pre-rullo tutto ciò che è stato detto nel
+            # frattempo, invece di buttarlo.
+            self.last_clap_at = ultimo
             return True
         return False
 

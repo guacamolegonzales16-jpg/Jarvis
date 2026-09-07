@@ -44,6 +44,8 @@ check("la sessione vision usa la stessa voce", SP.VOICE_NAME == VOICE_NAME,
 print("--- 2. il config reale della sessione Live ---")
 live: Any = M.JarvisLive.__new__(M.JarvisLive)
 live._memory_bridge = M.MemoryMCPBridge()
+# Vocabolario gia' pronto: il test non deve chiamare la rete.
+live._vocab_cache = ""
 cfg = M.JarvisLive._build_config(live)
 
 sc: Any = cfg.speech_config
