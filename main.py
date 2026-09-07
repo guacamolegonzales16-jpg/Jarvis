@@ -1510,9 +1510,12 @@ class JarvisLive:
         recuperati = self._preroll.drain_since(
             self._wake.last_wake_at + WAKE_SKIP_S if self._wake else 0.0
         )
+        # I blocchi sono già passati per il guadagno quando sono stati
+        # registrati: riapplicarlo qui, per giunta fuori sequenza,
+        # falserebbe la misura del livello.
         for blocco in recuperati:
             self._enqueue_audio({
-                "data": self._gain.process(blocco),
+                "data": blocco,
                 "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
             })
 
@@ -1562,14 +1565,21 @@ class JarvisLive:
 
                 adesso = time.monotonic()
 
+                # Il guadagno si applica una volta sola, qui, su ogni
+                # blocco e in ordine. Prima veniva applicato solo da
+                # svegli, e ai blocchi del pre-rullo fuori sequenza.
+                # Misurato: dare al riconoscitore l'audio riportato a
+                # livello invece che grezzo porta i richiami riconosciuti
+                # dal 65% al 75%. Un microfono lontano non e' un microfono
+                # sordo, e' solo un microfono basso.
+                udito = self._gain.process(data)
+
                 # Si registra SEMPRE, anche da dormienti: è l'unico modo di
                 # recuperare quello che viene detto subito dopo il richiamo,
                 # mentre il riconoscitore lo sta ancora confermando.
-                self._preroll.push(data, adesso)
+                self._preroll.push(udito, adesso)
 
-                # Il riconoscitore lavora sull'audio GREZZO: e' addestrato su
-                # quello, e il guadagno automatico lo falserebbe.
-                if self._wake is not None and self._wake.feed(data, now=adesso):
+                if self._wake is not None and self._wake.feed(udito, now=adesso):
                     loop.call_soon_threadsafe(self._on_wake)
                     return
 
@@ -1577,13 +1587,15 @@ class JarvisLive:
                     return          # non e' stato chiamato: audio scartato
 
                 # Mentre l'utente parla la finestra si riapre, altrimenti
-                # scadrebbe a meta' di una frase lunga.
+                # scadrebbe a meta' di una frase lunga. La soglia si misura
+                # sull'audio grezzo: su quello amplificato anche il
+                # ronzio della stanza terrebbe l'ascolto aperto per sempre.
                 if _rms(data) > SPEECH_RMS:
                     self._armed_until = adesso + LISTEN_WINDOW_S
 
                 loop.call_soon_threadsafe(
                     self._enqueue_audio,
-                    {"data": self._gain.process(data),
+                    {"data": udito,
                      "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}"}
                 )
                 

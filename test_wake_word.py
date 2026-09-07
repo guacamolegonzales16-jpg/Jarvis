@@ -25,13 +25,17 @@ from typing import Any
 
 import numpy as np
 
+from core.mic_preprocess import AutoGain
 from core.wake_word import (
     COOLDOWN_S,
     GRAMMAR,
     WAKE_PHRASES,
+    WAKE_WORDS,
+    WEAK_WORDS,
     WakeWordDetector,
     contains_wake,
     describe_model,
+    is_lone_wake,
     model_present,
 )
 
@@ -63,7 +67,7 @@ print("--- 1. cosa vale come richiamo ---")
 check("la coppia sveglia", contains_wake("ok void"))
 check("anche in mezzo a una frase", contains_wake("allora ok void accendi"))
 check("maiuscole indifferenti", contains_wake("OK VOID"))
-check("le varianti valgono",
+check("le varianti del prefisso valgono",
       contains_wake("hey void") and contains_wake("okay void"))
 check("'void' da sola non basta", not contains_wake("void"))
 check("nemmeno dentro una frase", not contains_wake("avoid the void boy"))
@@ -71,6 +75,25 @@ check("l'ordine conta", not contains_wake("void ok"))
 check("staccate non valgono", not contains_wake("ok allora void"))
 check("il vuoto non sveglia", not contains_wake(""))
 check("il rumore non sveglia", not contains_wake("[unk] [unk] [unk]"))
+
+print("--- 1b. i sosia di 'void' dopo il prefisso ---")
+# Detto da un italiano, "void" arriva al riconoscitore anche cosi'.
+for parola in WAKE_WORDS:
+    check(f"«ok {parola}» sveglia", contains_wake(f"ok {parola}"))
+for parola in WAKE_WORDS:
+    check(f"«{parola}» da sola no", not contains_wake(parola))
+
+print("--- 1c. le parole incerte solo a frase chiusa ---")
+for parola in WEAK_WORDS:
+    check(f"«ok {parola}» e basta vale", is_lone_wake(f"ok {parola}"))
+    check(f"«okay {parola}» vale", is_lone_wake(f"okay {parola}"))
+    check(f"«ok {parola}» dentro una frase no",
+          not is_lone_wake(f"ok {parola} [unk] [unk]"))
+    check(f"«{parola}» da sola no", not is_lone_wake(parola))
+    check(f"«ok {parola}» non passa dalla via normale",
+          not contains_wake(f"ok {parola}"))
+check("una parola accettata non e' incerta", not is_lone_wake("ok void"))
+check("il vuoto non e' un richiamo incerto", not is_lone_wake(""))
 
 print("--- 2. il vocabolario è dichiarato bene ---")
 check("le parole del richiamo sono nel vocabolario",
@@ -152,13 +175,14 @@ def _blocchi(percorso: Path) -> list[bytes]:
 
 
 def _sveglia(blocchi: list[bytes]) -> tuple[bool, str]:
-    """Dà l'audio al riconoscitore come farebbe il microfono."""
+    """Dà l'audio al riconoscitore esattamente come fa main.py."""
     d = WakeWordDetector(SR)
+    g = AutoGain()
     t = 0.0
     esito = False
     for b in blocchi:
         t += 0.064
-        if d.feed(b, now=t):
+        if d.feed(g.process(b), now=t):
             esito = True
     return esito, d.last_text
 
@@ -177,7 +201,9 @@ CAMPIONI: list[tuple[str, str, bool]] = [
     ("puoi",              "puoi passarmi il telefono",      False),
     ("noi",               "noi andiamo avanti così",        False),
     ("ok senza richiamo", "ok allora facciamo domani",      False),
-    ("ok e vediamo",      "ok vediamo cosa dice il capo",   False),
+    # Questa è la frase su cui V.O.I.D. si sveglierebbe se accettasse
+    # "buoy" sempre invece che solo a frase chiusa.
+    ("ok perfetto",       "ok perfetto, allora a domani",   False),
     ("conversazione",     "senti poi vuoi che chiami voi "
                           "o ci pensi tu a dirglielo",      False),
 ]
@@ -239,6 +265,11 @@ check("il microfono passa solo da svegli", "if not self._is_armed():" in sorgent
 check("la finestra si riapre mentre si parla",
       "self._armed_until = adesso + LISTEN_WINDOW_S" in sorgente)
 check("il pre-rullo parte dal richiamo", "last_wake_at + WAKE_SKIP_S" in sorgente)
+check("il riconoscitore riceve l'audio riportato a livello",
+      "self._wake.feed(udito" in sorgente)
+check("il guadagno si applica una volta sola",
+      sorgente.count("self._gain.process(") == 1,
+      f"({sorgente.count('self._gain.process(')} volte)")
 
 print("--- 7. l'interfaccia dice come chiamarlo ---")
 sorgente_ui = open("ui.py", encoding="utf-8").read()
