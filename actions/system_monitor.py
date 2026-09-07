@@ -230,21 +230,48 @@ def _get_gpu_usage() -> float:
 # Se non c'e' nessuno, resta l'ACPI, che su molti fissi non risponde, e
 # poi None.
 
-_LHM_NAMESPACES = ("root/LibreHardwareMonitor", "root/OpenHardwareMonitor")
+# LibreHardwareMonitor espone i sensori su un piccolo server web
+# interno (Options -> Remote Web Server -> Run). Non su WMI: quello lo
+# faceva OpenHardwareMonitor, e cercarlo li' e' stato il primo tentativo
+# sbagliato — su root/LibreHardwareMonitor non c'e' niente, e il
+# namespace root/Hardware che si trova sul computer e' uno standard di
+# Windows, vuoto.
+#
+# Il server e' anche molto meglio di WMI: risponde in pochi millisecondi
+# invece di richiedere mezzo secondo di PowerShell.
+# 8085 e' quella predefinita. Chi la cambia nel programma puo' dirlo a
+# V.O.I.D. con "lhm_port" in config/api_keys.json.
+_LHM_PORTE = (8085, 8086)
 
-# I nomi con cui questi programmi chiamano la temperatura del processore,
-# in ordine di preferenza: prima il valore d'insieme, poi il singolo core.
+
+def _porte_lhm() -> tuple[int, ...]:
+    try:
+        from config import get_config
+        scelta = get_config().get("lhm_port")
+        if scelta:
+            return (int(scelta),) + _LHM_PORTE
+    except Exception:
+        pass
+    return _LHM_PORTE
+
+# I nomi con cui i programmi di monitoraggio chiamano la temperatura del
+# processore, in ordine di preferenza: prima il valore d'insieme, poi il
+# singolo core.
 _LHM_NOMI_CPU = (
-    "CPU Package",          # Intel
     "Core (Tctl/Tdie)",     # AMD Ryzen
+    "CPU Package",          # Intel
     "CPU Total",
     "Core Average",
     "Core Max",
 )
 
-# La lettura passa da PowerShell, che costa qualche decimo di secondo: si
-# tiene buona per qualche istante invece di rifarla a ogni aggiornamento
-# del pannello.
+# Come si riconosce che un sensore appartiene al processore e non alla
+# scheda video o al disco.
+_INDIZI_CPU = ("ryzen", "intel", "core i", "cpu", "processor", "threadripper",
+               "athlon", "xeon", "pentium", "celeron")
+
+# La lettura si tiene buona per qualche istante invece di rifarla a ogni
+# aggiornamento del pannello.
 _temp_valore: float | None = None
 _temp_letta_a: float = 0.0
 _TEMP_VALIDA_S = 5.0
@@ -253,7 +280,88 @@ _TEMP_VALIDA_S = 5.0
 # programma che espone i sensori puo' essere avviato dopo V.O.I.D., e in
 # quel caso la barra deve riempirsi da sola senza riavviare nulla.
 _temp_riprova_a: float = 0.0
-_TEMP_RIPROVA_S = 30.0
+_TEMP_RIPROVA_S = 20.0
+
+# La porta che ha risposto l'ultima volta: si riprova quella per prima.
+_lhm_porta: int | None = None
+
+
+def _gradi_da_testo(valore: object) -> float | None:
+    """"45,3 °C" -> 45.3. La virgola c'e' se Windows e' in italiano."""
+    if valore is None:
+        return None
+    testo = str(valore).replace(",", ".")
+    numero = ""
+    for c in testo:
+        if c.isdigit() or c == "." or (c == "-" and not numero):
+            numero += c
+        elif numero:
+            break
+    try:
+        gradi = float(numero)
+    except ValueError:
+        return None
+    return gradi if -20.0 < gradi < 150.0 else None
+
+
+def _raccogli_temperature(nodo: dict, discendenza: str,
+                          trovate: list[tuple[str, str, float]]) -> None:
+    """Percorre l'albero dei sensori e prende tutto cio' che e' in gradi."""
+    testo = str(nodo.get("Text", ""))
+    valore = nodo.get("Value")
+    if valore and "°C" in str(valore):
+        gradi = _gradi_da_testo(valore)
+        if gradi is not None:
+            trovate.append((discendenza.lower(), testo, gradi))
+    figli = nodo.get("Children") or []
+    if isinstance(figli, list):
+        for figlio in figli:
+            if isinstance(figlio, dict):
+                _raccogli_temperature(figlio, f"{discendenza}/{testo}", trovate)
+
+
+def _temp_da_monitor() -> float | None:
+    """Chiede la temperatura al server web di LibreHardwareMonitor."""
+    global _lhm_porta
+    import json as _json
+    import urllib.request
+
+    candidate = _porte_lhm()
+    porte = ([_lhm_porta] if _lhm_porta else []) + [
+        p for p in candidate if p != _lhm_porta]
+
+    for porta in porte:
+        try:
+            with urllib.request.urlopen(
+                    # Su 127.0.0.1 o risponde subito o non c'e': aspettare
+                    # oltre mezzo secondo e' tempo buttato.
+                    f"http://127.0.0.1:{porta}/data.json", timeout=0.8) as r:
+                albero = _json.loads(r.read().decode("utf-8", "replace"))
+        except Exception:
+            continue
+
+        trovate: list[tuple[str, str, float]] = []
+        _raccogli_temperature(albero, "", trovate)
+        if not trovate:
+            continue
+        _lhm_porta = porta
+
+        # Solo i sensori che stanno sotto il processore: la scheda video
+        # e i dischi hanno anche loro delle temperature.
+        della_cpu = [(nome, gradi) for percorso, nome, gradi in trovate
+                     if any(indizio in percorso for indizio in _INDIZI_CPU)]
+        if not della_cpu:
+            continue
+
+        per_nome = {nome: gradi for nome, gradi in della_cpu}
+        for preferito in _LHM_NOMI_CPU:
+            if preferito in per_nome:
+                return round(per_nome[preferito], 1)
+        # Nessuno dei nomi noti: il core piu' caldo, che e' quello che
+        # conta per sapere se la CPU sta soffrendo.
+        return round(max(g for _, g in della_cpu), 1)
+
+    return None
 
 
 def _powershell(comando: str, secondi: int = 8) -> str:
@@ -265,40 +373,6 @@ def _powershell(comando: str, secondi: int = 8) -> str:
         return esito.stdout.decode(errors="replace").strip()
     except Exception:
         return ""
-
-
-def _temp_da_monitor() -> float | None:
-    """Chiede la temperatura a LibreHardwareMonitor / OpenHardwareMonitor."""
-    for spazio in _LHM_NAMESPACES:
-        # Si prendono tutte le temperature della CPU in una volta sola:
-        # nome e valore, separati, una per riga.
-        uscita = _powershell(
-            f"try {{ Get-CimInstance -Namespace {spazio} -ClassName Sensor "
-            "-ErrorAction Stop | Where-Object { $_.SensorType -eq 'Temperature' "
-            "-and $_.Parent -match 'cpu' } | ForEach-Object "
-            "{ $_.Name + '=' + $_.Value } } catch { }")
-        if not uscita:
-            continue
-
-        letture: dict[str, float] = {}
-        for riga in uscita.splitlines():
-            if "=" not in riga:
-                continue
-            nome, _, valore = riga.partition("=")
-            try:
-                letture[nome.strip()] = float(valore.strip().replace(",", "."))
-            except ValueError:
-                continue
-        if not letture:
-            continue
-
-        for preferito in _LHM_NOMI_CPU:
-            if preferito in letture:
-                return round(letture[preferito], 1)
-        # Nessuno dei nomi noti: si prende il core piu' caldo, che e'
-        # quello che conta per sapere se la CPU sta soffrendo.
-        return round(max(letture.values()), 1)
-    return None
 
 
 def _temp_da_acpi() -> float | None:

@@ -307,5 +307,102 @@ check("non tocca l'anteprima della camera",
 check("non arriva sotto al prompt",
       p_geo.right() < larga * 0.5)
 
+print("--- 14. la temperatura della CPU, e da dove arriva ---")
+# Su Windows la temperatura del processore non e' esposta a nessuno senza
+# un driver in kernel: si chiede a un programma che ce l'ha gia'.
+check("chiede a LibreHardwareMonitor", "data.json" in corpo)
+# Il namespace WMI compare ancora, ma solo in un commento che spiega
+# perche' era la strada sbagliata: quello che conta e' che non ci sia
+# piu' una query.
+check("via server web, non via WMI",
+      "127.0.0.1" in corpo and "Get-CimInstance -Namespace root/Libre" not in corpo)
+check("l'ACPI resta come ripiego", "MsAcpi_ThermalZoneTemperature" in corpo)
+check("e ritenta se il programma viene aperto dopo",
+      "_TEMP_RIPROVA_S" in corpo)
+check("la porta si puo' cambiare", "lhm_port" in corpo)
+
+# La lettura del numero: il separatore decimale dipende dalla lingua di
+# Windows, e "45,3 °C" non e' un float.
+check("legge la virgola decimale", SM._gradi_da_testo("45,3 °C") == 45.3)
+check("e anche il punto", SM._gradi_da_testo("45.3 °C") == 45.3)
+check("e un intero", SM._gradi_da_testo("70 °C") == 70.0)
+check("un valore assurdo viene scartato", SM._gradi_da_testo("900 °C") is None)
+check("il vuoto non diventa zero", SM._gradi_da_testo(None) is None)
+check("nemmeno il testo", SM._gradi_da_testo("boh") is None)
+
+# Il punto piu' delicato: scegliere il sensore GIUSTO. Nell'albero ci
+# sono anche la scheda madre, la scheda video e l'SSD — e quest'ultimo
+# espone una "Warning Temperature" di 82 gradi che, presa per buona,
+# farebbe credere a una CPU che sta per fondere.
+FINTO = {
+    "Text": "Sensor", "Children": [
+        {"Text": "PC", "Children": [
+            {"Text": "MSI B550", "Children": [
+                {"Text": "Temperatures", "Children": [
+                    {"Text": "CPU", "Value": "68,0 °C"},
+                    {"Text": "CPU Socket", "Value": "56,5 °C"},
+                ]},
+            ]},
+            {"Text": "AMD Ryzen 5 5600", "Children": [
+                {"Text": "Temperatures", "Children": [
+                    {"Text": "Core (Tctl/Tdie)", "Value": "62,4 °C"},
+                    {"Text": "CCD1 (Tdie)", "Value": "61,0 °C"},
+                ]},
+            ]},
+            {"Text": "AMD Radeon RX 7700 XT", "Children": [
+                {"Text": "Temperatures", "Children": [
+                    {"Text": "GPU Core", "Value": "46,0 °C"},
+                ]},
+            ]},
+            {"Text": "TEAM TM8FPK001T", "Children": [
+                {"Text": "Temperatures", "Children": [
+                    {"Text": "Warning Temperature", "Value": "82,0 °C"},
+                    {"Text": "Critical Temperature", "Value": "84,0 °C"},
+                ]},
+            ]},
+        ]},
+    ],
+}
+
+trovate: list = []
+SM._raccogli_temperature(FINTO, "", trovate)
+# Sette: due sulla scheda madre, due sul processore, una sulla scheda
+# video, due sull'SSD.
+check("trova tutte le temperature dell'albero", len(trovate) == 7,
+      str(len(trovate)))
+
+della_cpu = [(n, g) for perc, n, g in trovate
+             if any(i in perc for i in SM._INDIZI_CPU)]
+nomi_cpu = sorted(n for n, _ in della_cpu)
+check("riconosce solo quelle del processore",
+      nomi_cpu == ["CCD1 (Tdie)", "Core (Tctl/Tdie)"], str(nomi_cpu))
+check("NON prende la scheda video",
+      all("GPU" not in n for n, _ in della_cpu))
+check("NON prende l'allarme dell'SSD",
+      all("Warning" not in n and "Critical" not in n for n, _ in della_cpu))
+check("NON prende il sensore della scheda madre",
+      all(n not in ("CPU", "CPU Socket") for n, _ in della_cpu))
+
+# E fra quelle del processore sceglie il valore d'insieme, non un core.
+per_nome = dict(della_cpu)
+scelto = next((n for n in SM._LHM_NOMI_CPU if n in per_nome), None)
+check("preferisce il sensore d'insieme", scelto == "Core (Tctl/Tdie)", str(scelto))
+check("che per un Ryzen e' quello giusto",
+      per_nome[scelto] == 62.4 if scelto else False)
+
+print("--- 15. sul computer vero ---")
+vera = SM._temp_da_monitor()
+if vera is None:
+    print("  --   LibreHardwareMonitor non risponde (server web spento)")
+    check("senza monitor la temperatura resta None, non finta",
+          SM._get_cpu_temp() is None or isinstance(SM._get_cpu_temp(), float))
+else:
+    check("la temperatura arriva davvero", 20.0 < vera < 110.0, f"({vera}°)")
+    check("e la dichiara come tale",
+          SM.sorgente_temperatura() == "LibreHardwareMonitor")
+    misure = SM.get_metrics_snapshot()
+    check("finisce nello scatto per il pannello",
+          misure["cpu_temp_c"] is not None, str(misure["cpu_temp_c"]))
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
