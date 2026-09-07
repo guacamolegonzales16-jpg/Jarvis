@@ -8,6 +8,8 @@ config/certs/
 
 # Dati personali / memoria persistente (mai versionare)
 memory/long_term.json
+# Tutto quello che vi siete detti: sta su questo computer e basta
+memory/conversazioni.db
 *.db
 *.db-wal
 *.db-shm

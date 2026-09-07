@@ -33,6 +33,7 @@ from google.genai import types
 from config import VOICE_NAME
 from core.background import in_sottofondo
 from core.console import assicura_utf8
+from core.diario import diario
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
 from ui import JarvisUI
@@ -43,6 +44,7 @@ from memory.memory_manager import (
 from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
+from actions.conversazioni     import conversazioni
 from actions.pc_tweaks         import pc_tweaks
 from actions.spotify_control   import known_names, spotify_control
 from actions.weather_report    import weather_action
@@ -562,6 +564,46 @@ TOOL_DECLARATIONS = [
         "parameters": {"type": "OBJECT", "properties": {}, "required": []}
     },
     {
+        "name": "conversazioni",
+        "description": (
+            "Rilegge le conversazioni passate con l'utente: tutto quello "
+            "che vi siete detti, con data e ora.\n"
+            "USALO SEMPRE prima di dire che non ricordi qualcosa. Se "
+            "l'utente dice 'te l'avevo detto', 'come si chiamava quello "
+            "che', 'cosa ti ho chiesto ieri', 'ne avevamo gia' parlato', "
+            "o fa una domanda sul vostro passato, cerca qui PRIMA di "
+            "rispondere. Dire 'non ricordo' senza aver cercato e' un "
+            "errore.\n"
+            "Cerca con le parole che userebbe l'utente, non con le tue: "
+            "l'archivio contiene le sue frasi cosi' come le ha dette."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "cerca (per parole) | recenti (le ultime battute) | "
+                        "quante (quanto e' grande l'archivio, e in che "
+                        "giorni vi siete parlati)"
+                    ),
+                },
+                "query": {
+                    "type": "STRING",
+                    "description": (
+                        "Le parole da cercare. Poche e concrete: nomi, "
+                        "cose, luoghi. Obbligatorio per action='cerca'."
+                    ),
+                },
+                "limit": {
+                    "type": "STRING",
+                    "description": "Quante battute riportare, da 1 a 30. Vuoto = 8.",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "pc_tweaks",
         "description": (
             "Regola il computer per renderlo piu' svelto: analizza cosa si "
@@ -955,6 +997,9 @@ class JarvisLive:
         # microfono deve restare chiuso.
         self._scambio_aperto = False
 
+        # Raggruppa nel diario le battute di una stessa accensione.
+        self._sessione_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+
         # Il richiamo si riconosce a parola finita: senza un pre-rullo, chi
         # dice "ok void" e prosegue senza pause perde le prime parole.
         self._preroll = PreRoll(SEND_SAMPLE_RATE, block_samples=CHUNK_SIZE)
@@ -1113,6 +1158,16 @@ class JarvisLive:
         vocab = self._vocabulary_hint()
         if vocab:
             parts.append(vocab)
+
+        # Le ultime battute e le dimensioni dell'archivio. Non tutto il
+        # diario: sarebbero centinaia di migliaia di parole a ogni
+        # connessione. Il resto si cerca con lo strumento apposta.
+        try:
+            passato = diario().per_il_prompt()
+            if passato:
+                parts.append(passato + "\n\n")
+        except Exception as e:
+            print(f"[VOID] ⚠️  Diario non disponibile: {e}")
 
         # Tool di memoria persistente esposti via MCP (SQLite + FTS5).
         mcp_declarations = self._memory_bridge.declarations
@@ -1394,6 +1449,10 @@ class JarvisLive:
 
                 r = await loop.run_in_executor(None, _reasoning_call)
                 result = r or "Non sono riuscito a elaborare una risposta."
+            elif name == "conversazioni":
+                r = await loop.run_in_executor(None, lambda: conversazioni(parameters=args, player=self.ui))
+                result = r or "Done."
+
             elif name == "pc_tweaks":
                 r = await loop.run_in_executor(None, lambda: pc_tweaks(parameters=args, player=self.ui))
                 result = r or "Done."
@@ -1740,6 +1799,10 @@ class JarvisLive:
                             full_in = " ".join(in_buf).strip()
                             if full_in:
                                 self.ui.write_log(f"You: {full_in}")
+                                # Nel diario: fra un mese si potra' ancora
+                                # chiedere "cosa ti avevo detto".
+                                diario().annota("utente", full_in,
+                                                self._sessione_id)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -1756,6 +1819,8 @@ class JarvisLive:
                             full_out = " ".join(out_buf).strip()
                             if full_out:
                                 self.ui.write_log(f"V.O.I.D.: {full_out}")
+                                diario().annota("void", full_out,
+                                                self._sessione_id)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",

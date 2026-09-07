@@ -219,9 +219,102 @@ def _get_gpu_usage() -> float:
     return uso if uso is not None else -1.0
 
 
-# Il sensore termico o c'e' o non c'e': una volta scoperto che manca,
-# ritentare significa pagare mezzo secondo di PowerShell a ogni giro.
-_temp_disponibile: bool | None = None      # None = mai provato
+# ── Temperatura della CPU ─────────────────────────────────────────────
+# Su Windows la temperatura del processore non e' esposta a nessuno:
+# leggerla vuol dire parlare direttamente col chip, e per farlo serve un
+# driver in kernel. I programmi che la mostrano (HWiNFO, LibreHardware-
+# Monitor, il software del dissipatore) ne installano uno.
+#
+# Quindi si guarda se uno di quelli sta girando e si chiede a lui, invece
+# di installare l'ennesimo driver o — peggio — di inventare un numero.
+# Se non c'e' nessuno, resta l'ACPI, che su molti fissi non risponde, e
+# poi None.
+
+_LHM_NAMESPACES = ("root/LibreHardwareMonitor", "root/OpenHardwareMonitor")
+
+# I nomi con cui questi programmi chiamano la temperatura del processore,
+# in ordine di preferenza: prima il valore d'insieme, poi il singolo core.
+_LHM_NOMI_CPU = (
+    "CPU Package",          # Intel
+    "Core (Tctl/Tdie)",     # AMD Ryzen
+    "CPU Total",
+    "Core Average",
+    "Core Max",
+)
+
+# La lettura passa da PowerShell, che costa qualche decimo di secondo: si
+# tiene buona per qualche istante invece di rifarla a ogni aggiornamento
+# del pannello.
+_temp_valore: float | None = None
+_temp_letta_a: float = 0.0
+_TEMP_VALIDA_S = 5.0
+
+# Ogni quanto ritentare quando non si trova niente. Non "mai": il
+# programma che espone i sensori puo' essere avviato dopo V.O.I.D., e in
+# quel caso la barra deve riempirsi da sola senza riavviare nulla.
+_temp_riprova_a: float = 0.0
+_TEMP_RIPROVA_S = 30.0
+
+
+def _powershell(comando: str, secondi: int = 8) -> str:
+    """Esegue un comando PowerShell e ne restituisce l'uscita, o "" ."""
+    try:
+        esito = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", comando],
+            capture_output=True, timeout=secondi)
+        return esito.stdout.decode(errors="replace").strip()
+    except Exception:
+        return ""
+
+
+def _temp_da_monitor() -> float | None:
+    """Chiede la temperatura a LibreHardwareMonitor / OpenHardwareMonitor."""
+    for spazio in _LHM_NAMESPACES:
+        # Si prendono tutte le temperature della CPU in una volta sola:
+        # nome e valore, separati, una per riga.
+        uscita = _powershell(
+            f"try {{ Get-CimInstance -Namespace {spazio} -ClassName Sensor "
+            "-ErrorAction Stop | Where-Object { $_.SensorType -eq 'Temperature' "
+            "-and $_.Parent -match 'cpu' } | ForEach-Object "
+            "{ $_.Name + '=' + $_.Value } } catch { }")
+        if not uscita:
+            continue
+
+        letture: dict[str, float] = {}
+        for riga in uscita.splitlines():
+            if "=" not in riga:
+                continue
+            nome, _, valore = riga.partition("=")
+            try:
+                letture[nome.strip()] = float(valore.strip().replace(",", "."))
+            except ValueError:
+                continue
+        if not letture:
+            continue
+
+        for preferito in _LHM_NOMI_CPU:
+            if preferito in letture:
+                return round(letture[preferito], 1)
+        # Nessuno dei nomi noti: si prende il core piu' caldo, che e'
+        # quello che conta per sapere se la CPU sta soffrendo.
+        return round(max(letture.values()), 1)
+    return None
+
+
+def _temp_da_acpi() -> float | None:
+    """La zona termica ACPI. Su molti computer fissi non risponde."""
+    uscita = _powershell(
+        '(Get-CimInstance -Namespace root/WMI '
+        '-ClassName MsAcpi_ThermalZoneTemperature '
+        '-ErrorAction SilentlyContinue).CurrentTemperature')
+    for riga in uscita.splitlines():
+        cifre = "".join(filter(str.isdigit, riga))
+        if cifre:
+            # Decimi di kelvin, portati in gradi.
+            gradi = round(float(cifre) / 10.0 - 273.15, 1)
+            if 5.0 < gradi < 120.0:
+                return gradi
+    return None
 
 
 def _get_cpu_temp() -> float | None:
@@ -234,27 +327,37 @@ def _get_cpu_temp() -> float | None:
     ammettere di non saperlo che far leggere all'utente un valore
     inventato e lasciare che ci creda.
     """
-    global _temp_disponibile
-    if _temp_disponibile is False:
-        return None
-    try:
-        cmd = ('PowerShell -Command "(Get-WmiObject -Namespace root/WMI '
-               '-Class MsAcpi_ThermalZoneTemperature).CurrentTemperature"')
-        proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE)
-        stdout, _ = proc.communicate(timeout=8)
-        output = stdout.decode(errors="replace").strip()
-        if output:
-            valore_pulito = "".join(filter(str.isdigit, output))
-            if valore_pulito:
-                _temp_disponibile = True
-                # Decimi di kelvin dell'ACPI, portati in gradi.
-                return round((float(valore_pulito) / 10.0) - 273.15, 1)
-    except Exception:
-        pass
+    global _temp_valore, _temp_letta_a, _temp_riprova_a
+    adesso = time.monotonic()
 
-    _temp_disponibile = False
-    return None
+    # Valore recente: va bene, non si rilegge.
+    if _temp_valore is not None and adesso - _temp_letta_a < _TEMP_VALIDA_S:
+        return _temp_valore
+
+    # Nessuna fonte all'ultimo tentativo: si aspetta un po' prima di
+    # ritentare, ma si ritenta — il programma che la espone puo' essere
+    # stato avviato nel frattempo.
+    if _temp_valore is None and adesso < _temp_riprova_a:
+        return None
+
+    gradi = _temp_da_monitor()
+    if gradi is None:
+        gradi = _temp_da_acpi()
+
+    _temp_valore = gradi
+    _temp_letta_a = adesso
+    if gradi is None:
+        _temp_riprova_a = adesso + _TEMP_RIPROVA_S
+    return gradi
+
+
+def sorgente_temperatura() -> str:
+    """Da dove arriva la temperatura, per poterlo dire all'utente."""
+    if _temp_da_monitor() is not None:
+        return "LibreHardwareMonitor"
+    if _temp_da_acpi() is not None:
+        return "sensore ACPI"
+    return "nessuna"
 
 
 # ── Temperatura della GPU ─────────────────────────────────────────────
