@@ -30,6 +30,7 @@ import numpy as np
 import sounddevice as sd
 from google import genai
 from google.genai import types
+from config import VOICE_NAME
 from ui import JarvisUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
@@ -87,7 +88,7 @@ def _load_system_prompt() -> str:
         return PROMPT_PATH.read_text(encoding="utf-8")
     except Exception:
         return (
-            "You are JARVIS, Tony Stark's AI assistant. "
+            "You are V.O.I.D., the user's personal AI assistant. "
             "Be concise, direct, and always use the provided tools to complete tasks. "
             "Never simulate or guess results — always call the appropriate tool."
         )
@@ -667,11 +668,11 @@ TOOL_DECLARATIONS = [
         }
     },
     {
-        "name": "shutdown_jarvis",
+        "name": "shutdown_void",
         "description": (
             "Shuts down the assistant completely. "
             "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop Jarvis. "
+            "close the assistant, say goodbye, or stop V.O.I.D. "
             "The user can say this in ANY language."
         ),
         "parameters": {
@@ -850,7 +851,7 @@ class JarvisLive:
             self.ui.set_state("LISTENING")
 
     def interrupt(self) -> None:
-        """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
+        """Ferma V.O.I.D. a meta' frase: svuota l'audio in coda e riapre il microfono."""
         self._interrupted = True
         q = self.audio_in_queue
         if q is not None:
@@ -933,7 +934,7 @@ class JarvisLive:
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name="Charon"
+                        voice_name=VOICE_NAME
                     )
                 )
             ),
@@ -943,7 +944,7 @@ class JarvisLive:
         name = fc.name
         args = dict(fc.args or {})
 
-        print(f"[JARVIS] 🔧 {name}  {args}")
+        print(f"[VOID] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
         _risky = False
         if name == "send_message":
@@ -1256,7 +1257,7 @@ class JarvisLive:
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
 
-            elif name == "shutdown_jarvis":
+            elif name == "shutdown_void":
                 self.ui.write_log("SYS: Shutdown requested.")
                 self.speak("Goodbye, sir.")
                 def _shutdown():
@@ -1285,7 +1286,7 @@ class JarvisLive:
         if not self.ui.muted and not getattr(self, "_scanning_active", False):
             self.ui.set_state("LISTENING")
 
-        print(f"[JARVIS] 📤 {name} → {str(result)[:80]}")
+        print(f"[VOID] 📤 {name} → {str(result)[:80]}")
         return types.FunctionResponse(
             id=fc.id, name=name,
             response={"result": result}
@@ -1319,12 +1320,12 @@ class JarvisLive:
                     return
 
     async def _listen_audio(self):
-        print("[JARVIS] 🎤 Mic started")
+        print("[VOID] 🎤 Mic started")
         loop = asyncio.get_event_loop()
         
         def callback(indata, frames, time_info, status):
             if status:
-                print(f"[JARVIS] Audio status: {status}")
+                print(f"[VOID] Audio status: {status}")
 
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
@@ -1350,14 +1351,14 @@ class JarvisLive:
                 blocksize=CHUNK_SIZE,
                 callback=callback
             ):
-                print("[JARVIS] 🎤 Mic stream open")
+                print("[VOID] 🎤 Mic stream open")
                 while True:
                     await asyncio.sleep(1)
         except Exception as e:
-            print(f"[JARVIS] Errore microfono: {e}")
+            print(f"[VOID] Errore microfono: {e}")
 
     async def _receive_audio(self):
-        print("[JARVIS] 👂 Recv started")
+        print("[VOID] 👂 Recv started")
         out_buf, in_buf = [], []
 
         try:
@@ -1417,7 +1418,7 @@ class JarvisLive:
 
                             full_out = " ".join(out_buf).strip()
                             if full_out:
-                                self.ui.write_log(f"Jarvis: {full_out}")
+                                self.ui.write_log(f"V.O.I.D.: {full_out}")
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",
@@ -1456,14 +1457,14 @@ class JarvisLive:
                     if response.tool_call:
                         fn_responses = []
                         for fc in response.tool_call.function_calls or []:
-                            print(f"[JARVIS] 📞 {fc.name}")
+                            print(f"[VOID] 📞 {fc.name}")
                             fr = await self._execute_tool(fc)
                             fn_responses.append(fr)
                         await self.session.send_tool_response(
                             function_responses=fn_responses
                         )
         except Exception as e:
-            print(f"[JARVIS] ❌ Recv: {e}")
+            print(f"[VOID] ❌ Recv: {e}")
             traceback.print_exc()
             raise
 
@@ -1486,10 +1487,10 @@ class JarvisLive:
             rms = np.sqrt((windows * windows).mean(axis=1)) / 32768.0
             self.ui.push_voice_envelope(rms.tolist())
         except Exception as e:
-            print(f"[JARVIS] Inviluppo voce non calcolato: {e}")
+            print(f"[VOID] Inviluppo voce non calcolato: {e}")
 
     async def _play_audio(self):
-        print("[JARVIS] 🔊 Play started")
+        print("[VOID] 🔊 Play started")
 
         stream = sd.RawOutputStream(
             samplerate=RECEIVE_SAMPLE_RATE,
@@ -1523,7 +1524,7 @@ class JarvisLive:
                 except (RuntimeError, asyncio.CancelledError):
                     break   # executor shutting down — exit cleanly
         except Exception as e:
-            print(f"[JARVIS] ❌ Play: {e}")
+            print(f"[VOID] ❌ Play: {e}")
             raise
         finally:
             self.set_speaking(False)
@@ -1685,7 +1686,7 @@ class JarvisLive:
 
         while True:
             try:
-                print("[JARVIS] Connecting...")
+                print("[VOID] Connecting...")
                 self.ui.set_state("THINKING")
                 config = self._build_config()
 
@@ -1714,9 +1715,9 @@ class JarvisLive:
                     self._interrupted          = False
                     self._auto_step_count = 0
                     self._autonomous_context = False
-                    print("[JARVIS] Connected.")
+                    print("[VOID] Connected.")
                     self.ui.set_state("LISTENING")
-                    self.ui.write_log("SYS: JARVIS online.")
+                    self.ui.write_log("SYS: V.O.I.D. online.")
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -1746,7 +1747,7 @@ class JarvisLive:
                 # exception escape the while-loop and causing asyncio.run() to
                 # start shutdown — resulting in "executor after shutdown" errors).
                 err_str = str(e)
-                print(f"[JARVIS] Error ({type(e).__name__}): {e}")
+                print(f"[VOID] Error ({type(e).__name__}): {e}")
                 traceback.print_exc()
 
                 # Invalid API key — stop hammering the API, prompt re-configuration
@@ -1756,7 +1757,7 @@ class JarvisLive:
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
-                    print("[JARVIS] New API key saved — reconnecting...")
+                    print("[VOID] New API key saved — reconnecting...")
                     _conn_backoff = 3
                     continue
 
@@ -1784,7 +1785,7 @@ class JarvisLive:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
 
             delay = getattr(self, "_conn_backoff", 3)
-            print(f"[JARVIS] Reconnecting in {delay}s...")
+            print(f"[VOID] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
 def main():

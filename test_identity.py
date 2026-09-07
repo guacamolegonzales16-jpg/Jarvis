@@ -1,0 +1,101 @@
+"""Verifica identità V.O.I.D. e voce, sul config reale mandato a Gemini."""
+import ast
+import io
+import sys
+from typing import Any
+
+import main as M
+
+ok = fail = 0
+
+
+def check(label, cond, extra=""):
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+# Le 30 voci ammesse dall'API (ai.google.dev/gemini-api/docs/speech-generation)
+VOCI_VALIDE = {
+    "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
+    "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
+    "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+    "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi",
+    "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+}
+
+print("--- 1. la voce e' valida e condivisa ---")
+from config import ASSISTANT_NAME, VOICE_NAME  # noqa: E402
+
+check("VOICE_NAME e' una voce che l'API accetta", VOICE_NAME in VOCI_VALIDE,
+      f"({VOICE_NAME})")
+check("non e' piu' la voce di prima", VOICE_NAME != "Charon")
+check("ASSISTANT_NAME impostato", ASSISTANT_NAME == "V.O.I.D.", f"({ASSISTANT_NAME})")
+
+import actions.screen_processor as SP  # noqa: E402
+
+check("la sessione vision usa la stessa voce", SP.VOICE_NAME == VOICE_NAME,
+      f"(vision {SP.VOICE_NAME} = principale {VOICE_NAME})")
+
+print("--- 2. il config reale della sessione Live ---")
+live: Any = M.JarvisLive.__new__(M.JarvisLive)
+live._memory_bridge = M.MemoryMCPBridge()
+cfg = M.JarvisLive._build_config(live)
+
+sc: Any = cfg.speech_config
+voce = sc.voice_config.prebuilt_voice_config.voice_name
+check("il config parte con la voce nuova", voce == VOICE_NAME, f"({voce})")
+
+prompt = str(cfg.system_instruction or "")
+check("il prompt dichiara il nome V.O.I.D.", "Your name is V.O.I.D." in prompt)
+check("il prompt nega l'identita' Jarvis", "You are not Jarvis" in prompt)
+check("nessun 'You are JARVIS'", "You are JARVIS" not in prompt)
+check("il prompt contiene le istruzioni di voce", "VOICE AND DELIVERY" in prompt)
+for parola in ("low, slow and level", "deep", "Reassuring"):
+    check(f"indicazione di consegna: {parola!r}", parola in prompt)
+
+print("--- 3. il tool di spegnimento e' allineato ---")
+src = io.open("main.py", encoding="utf-8").read()
+tree = ast.parse(src)
+decls: Any = None
+for n in tree.body:
+    if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "TOOL_DECLARATIONS":
+        decls = ast.literal_eval(n.value)
+assert decls is not None, "TOOL_DECLARATIONS non trovata"
+nomi = {d["name"] for d in decls}
+check("il tool si chiama shutdown_void", "shutdown_void" in nomi)
+check("shutdown_jarvis non esiste piu'", "shutdown_jarvis" not in nomi)
+check("dispatch allineato", 'name == "shutdown_void"' in src)
+check("nessun dispatch orfano", 'name == "shutdown_jarvis"' not in src)
+check("numero di tool invariato", len(decls) == 37, f"({len(decls)})")
+sd = [d for d in decls if d["name"] == "shutdown_void"][0]
+check("la descrizione non nomina Jarvis", "Jarvis" not in sd["description"])
+
+print("--- 4. ogni tool dichiarato ha il suo ramo ---")
+orfani = [n for n in nomi if f'name == "{n}"' not in src
+          and f'if name == "{n}"' not in src]
+# save_memory e i tool MCP sono gestiti prima della catena: si escludono
+orfani = [n for n in orfani if n not in ("save_memory",)]
+check("nessun tool senza gestione", not orfani, str(orfani))
+
+print("--- 5. il prompt.txt e' quello caricato davvero ---")
+disco = io.open("core/prompt.txt", encoding="utf-8").read()
+check("prompt.txt finisce dentro il config", disco.strip()[:40] in prompt)
+check("prompt.txt non nomina piu' shutdown_jarvis", "shutdown_jarvis" not in disco)
+
+print("--- 6. le stringhe viste dall'utente ---")
+check("log di avvio aggiornato", "SYS: V.O.I.D. online." in src)
+check("nessun prefisso [JARVIS] nei print", "[JARVIS]" not in src)
+check("le risposte nel log sono etichettate V.O.I.D.", 'f"V.O.I.D.: {full_out}"' in src)
+
+print("--- 7. il protocollo della dashboard NON e' stato toccato ---")
+app = io.open("dashboard/static/app.html", encoding="utf-8").read()
+check("la dashboard controlla ancora speaker==='jarvis'", "speaker === 'jarvis'" in app)
+check("main.py invia ancora quel valore", '"speaker": "jarvis"' in src)
+
+print(f"\n{ok} superati, {fail} falliti")
+sys.exit(1 if fail else 0)

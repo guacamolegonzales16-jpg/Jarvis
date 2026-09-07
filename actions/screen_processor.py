@@ -37,6 +37,8 @@ except ImportError:
 from google import genai
 from google.genai import types as gtypes
 
+from config import VOICE_NAME
+
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
@@ -83,7 +85,7 @@ _IMG_MAX_H = 720
 _JPEG_Q    = 82
 
 _SYSTEM_PROMPT = (
-    "You are JARVIS, Tony Stark's AI assistant. "
+    "You are V.O.I.D., the user's personal AI assistant. "
     "You are given an image from either the user's screen or their webcam. "
     "Analyze what you see with detail and intelligence. "
     "Describe objects, text, people, components, and their context clearly. "
@@ -269,7 +271,7 @@ class _VisionSession:
             speech_config=gtypes.SpeechConfig(
                 voice_config=gtypes.VoiceConfig(
                     prebuilt_voice_config=gtypes.PrebuiltVoiceConfig(
-                        voice_name="Charon"
+                        voice_name=VOICE_NAME
                     )
                 )
             ),
@@ -345,10 +347,10 @@ class _VisionSession:
                     if transcript and self._player:
                         full = re.sub(r"\s+", " ", " ".join(transcript)).strip()
                         if full:
-                            self._player.write_log(f"Jarvis: {full}")
+                            self._player.write_log(f"V.O.I.D.: {full}")
                             print(f"[Vision] 💬 {full}")
                     transcript = []
-                    # Auto-close camera ~2s after JARVIS finishes speaking
+                    # Auto-close camera ~2s after V.O.I.D. finishes speaking
                     player = self._player
                     if player is not None and hasattr(player, "stop_camera_stream"):
                         async def _deferred_close(_p=player):

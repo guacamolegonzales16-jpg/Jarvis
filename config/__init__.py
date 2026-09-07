@@ -3,6 +3,21 @@ import json
 import platform
 from pathlib import Path
 
+# ── Identità dell'assistente ──────────────────────────────────────────
+# Il nome che il modello usa per sé stesso, nei prompt di sistema.
+ASSISTANT_NAME = "V.O.I.D."
+
+# Voce delle sessioni Live (principale e vision: vanno tenute uguali,
+# altrimenti V.O.I.D. cambia timbro quando descrive un'immagine).
+# "Gacrux" e' descritta da Google come "Mature": bassa, posata, umana.
+# Alternative se non convince, stessa famiglia:
+#   "Algenib"     (Gravelly)      piu' profonda e ruvida
+#   "Alnilam"     (Firm)          piu' asciutta e decisa
+#   "Schedar"     (Even)          piu' uniforme e piatta
+#   "Sadaltager"  (Knowledgeable) piu' cattedratica
+#   "Charon"      (Informative)   la voce precedente
+VOICE_NAME = "Gacrux"
+
 _CONFIG_PATH = Path(__file__).parent / "api_keys.json"
 
 def _platform_os() -> str:
