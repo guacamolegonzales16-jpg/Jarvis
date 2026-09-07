@@ -71,7 +71,24 @@ class _AllModelsCoolingDown(RuntimeError):
 
 
 _EXHAUSTED: dict[str, float] = {}
+
+# Quale modello ha effettivamente risposto: serve solo per la riga di log.
+_LAST_MODEL = "?"
 _EXHAUSTED_FOR_S = 300.0
+
+
+def _motivo(e: Exception) -> str:
+    """Traduce l'errore dell'API in una spiegazione corta e leggibile."""
+    testo = str(e)
+    if isinstance(e, _AllModelsCoolingDown):
+        return "quota esaurita"
+    if "429" in testo or "RESOURCE_EXHAUSTED" in testo:
+        return "quota esaurita"
+    if "503" in testo:
+        return "servizio non disponibile"
+    if "404" in testo:
+        return "modello inesistente"
+    return testo.split(chr(10))[0][:60]
 
 
 def _usable(modello: str) -> bool:
@@ -112,17 +129,17 @@ def _gemini_search(query: str, deep: bool = False) -> str:
             )
             text = _parts_text(response).strip()
             if text:
-                print(f"[WebSearch] ✓ {modello}")
+                global _LAST_MODEL
+                _LAST_MODEL = modello
                 return text
             ultimo_errore = ValueError(f"{modello} ha risposto vuoto")
         except Exception as e:
             ultimo_errore = e
-            if "429" in str(e):
+            # Scendere di modello e' il funzionamento previsto, non un
+            # guasto: chi guarda il terminale deve leggere una riga sola,
+            # a fine ricerca, non otto avvisi allarmanti.
+            if "429" in str(e) or "503" in str(e):
                 _mark_exhausted(f"search:{modello}")
-                motivo = "quota esaurita"
-            else:
-                motivo = str(e)[:70]
-            print(f"[WebSearch] ⚠️  {modello}: {motivo} — provo il prossimo")
 
     if ultimo_errore is None:
         # Tutti in pausa e nessuno provato. Azzerare la memoria e ritentare
@@ -197,16 +214,13 @@ def _synthesize(question: str, material: str) -> str:
             )
             testo = _parts_text(resp).strip()
             if testo:
-                print(f"[WebSearch] ✓ sintesi con {modello}")
+                global _LAST_MODEL
+                _LAST_MODEL = modello
                 return testo
         except Exception as e:
             ultimo = e
             if "429" in str(e) or "503" in str(e):
                 _mark_exhausted(f"synth:{modello}")
-                motivo = "non disponibile"
-            else:
-                motivo = str(e)[:60]
-            print(f"[WebSearch] ⚠️  sintesi {modello}: {motivo}")
     if ultimo is None:
         # La sintesi è l'ultima spiaggia: qui vale la pena riprovare anche
         # i modelli in pausa, ma si azzerano solo le loro voci.
@@ -220,10 +234,19 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
     try:
         from ddgs import DDGS  # pyright: ignore[reportMissingImports]
     except ImportError:
-        from duckduckgo_search import DDGS
+        # Il pacchetto vecchio funziona ancora ma stampa un RuntimeWarning
+        # a ogni ricerca: e' rumore, non un problema da mostrare all'utente.
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            from duckduckgo_search import DDGS
 
     results = []
-    with DDGS() as ddgs:
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        cerca = DDGS()
+    with cerca as ddgs:
         for r in ddgs.text(query, max_results=max_results):
             results.append({
                 "title":   r.get("title",  ""),
@@ -355,16 +378,22 @@ def _search(query: str) -> str:
        spiegazione la scrive comunque Gemini (quota diversa).
     3. Solo se cade anche quello, gli estratti grezzi.
     """
+    avvio = time.monotonic()
     try:
-        return _gemini_search(query, deep=True)
+        testo = _gemini_search(query, deep=True)
+        print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
+        return testo
     except Exception as e:
-        print(f"[WebSearch] ⚠️ Ricerca integrata non disponibile ({str(e)[:60]})")
+        motivo = _motivo(e)
 
     materiale = _format_ddg(query, _ddg_search(_ddg_query(query), max_results=8))
     try:
-        return _synthesize(query, materiale)
+        testo = _synthesize(query, materiale)
+        print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
+              f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
+        return testo
     except Exception as e:
-        print(f"[WebSearch] ⚠️ Anche la sintesi è fallita ({str(e)[:60]})")
+        print(f"[WebSearch] ⚠️  Solo estratti grezzi: {_motivo(e)}")
         return materiale
 
 
@@ -379,14 +408,20 @@ def _research(query: str) -> str:
         "attuale, i dati e le cifre che conosci, i punti ancora aperti e "
         "gli errori che si fanno comunemente su questo argomento."
     )
+    avvio = time.monotonic()
     try:
-        return _gemini_search(research_query, deep=True)
+        testo = _gemini_search(research_query, deep=True)
+        print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
+        return testo
     except Exception as e:
-        print(f"[WebSearch] ⚠️ Ricerca integrata non disponibile ({str(e)[:60]})")
+        motivo = _motivo(e)
 
     materiale = _format_ddg(query, _ddg_search(_ddg_query(query), max_results=12))
     try:
-        return _synthesize(research_query, materiale)
+        testo = _synthesize(research_query, materiale)
+        print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
+              f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
+        return testo
     except Exception:
         return materiale
 

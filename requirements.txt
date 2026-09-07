@@ -13,6 +13,7 @@ charset-normalizer==3.5.1
 click==8.5.0
 cryptography==50.0.1
 cyclopts==4.23.3
+ddgs==9.16.0
 distro==1.9.0
 dnspython==2.8.0
 docstring_parser==0.18.0
