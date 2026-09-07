@@ -1251,7 +1251,9 @@ class JarvisLive:
                 _mode = args.get("mode", "search")
                 if r and not r.startswith("No results") and not r.startswith("Search failed"):
                     _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
+                    # Il titolo è la domanda: il riquadro deve leggersi
+                    # come la spiegazione di quello che si è chiesto.
+                    _label = _query[:46] if _query else _mode.upper()
                     self.ui.show_content(_label, r)
             elif name == "file_processor":
                 if not args.get("file_path") and self.ui.current_file:

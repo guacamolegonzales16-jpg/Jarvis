@@ -2,6 +2,7 @@
 import re
 import json
 import sys
+import time
 from pathlib import Path
 
 def _get_base_dir() -> Path:
@@ -33,29 +34,186 @@ def _parts_text(response) -> str:
     return "".join(out)
 
 
-# Istruzione aggiunta a ogni ricerca: evita che il modello sprechi la
-# risposta in un elenco di fonti che poi verrebbe comunque rimosso.
-_NO_SOURCES = (
-    " Rispondi con un testo unico e scorrevole. "
-    "Non elencare le fonti, non inserire link o URL, non usare note "
-    "numerate fra parentesi quadre."
+# Catena dei modelli per la ricerca, dal migliore al più economico.
+# Il Pro dà risposte molto più argomentate, ma sul piano gratuito la sua
+# quota si esaurisce presto: quando succede si scende di gradino invece
+# di lasciare V.O.I.D. senza risposta.
+SEARCH_MODELS = (
+    "gemini-3.1-pro-preview",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
 )
 
+# Come deve essere scritta la risposta. Non è un elenco di risultati: è
+# una spiegazione, quella che darebbe una persona competente a voce.
+_ANSWER_STYLE = """
 
-def _gemini_search(query: str) -> str:
+Scrivi la risposta così:
+- un testo unico e discorsivo, che SPIEGA l'argomento invece di elencare
+  quello che hai trovato;
+- parti dalla risposta diretta alla domanda, poi aggiungi il contesto che
+  serve davvero a capirla;
+- entra nel merito: meccanismi, numeri concreti, motivi. Niente frasi
+  generiche che valgono per qualsiasi argomento;
+- se le fonti si contraddicono o la questione è aperta, dillo;
+- niente elenchi di fonti, niente link o URL, niente note fra parentesi
+  quadre, niente titoli in markdown;
+- rispondi nella lingua della domanda;
+- entra subito nel merito: non aprire con premesse su cosa hai o non
+  hai trovato. Se qualcosa non lo sai, dillo dove serve, non all'inizio."""
+
+
+# Un modello che ha appena risposto 429 lo rifarà anche fra un istante:
+# riprovarlo a ogni ricerca costa solo secondi di attesa. Si annota
+# quando è stato visto esausto e lo si salta per un po'.
+class _AllModelsCoolingDown(RuntimeError):
+    """Nessun modello disponibile: tutti in pausa dopo un 429 recente."""
+
+
+_EXHAUSTED: dict[str, float] = {}
+_EXHAUSTED_FOR_S = 300.0
+
+
+def _usable(modello: str) -> bool:
+    fino = _EXHAUSTED.get(modello, 0.0)
+    return time.monotonic() >= fino
+
+
+def _mark_exhausted(modello: str) -> None:
+    _EXHAUSTED[modello] = time.monotonic() + _EXHAUSTED_FOR_S
+
+
+def _gemini_search(query: str, deep: bool = False) -> str:
+    """Ricerca con Gemini, scendendo di modello se la quota è esaurita.
+
+    `deep=True` alza il livello di ragionamento: costa di più ma è ciò che
+    distingue una risposta argomentata da un riassunto.
+    """
     from google import genai
+    from google.genai import types
 
-    client   = genai.Client(api_key=_get_api_key())
-    response = client.models.generate_content(
-        model="gemini-3.5-flash",
-        contents=query + _NO_SOURCES,
-        config={"tools": [{"google_search": {}}]},
+    client = genai.Client(api_key=_get_api_key())
+    contenuto = query + _ANSWER_STYLE
+    ultimo_errore: Exception | None = None
+
+    for modello in SEARCH_MODELS:
+        if not _usable(f"search:{modello}"):
+            continue
+        try:
+            config = types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+            )
+            if deep:
+                config.thinking_config = types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.HIGH
+                )
+            response = client.models.generate_content(
+                model=modello, contents=contenuto, config=config
+            )
+            text = _parts_text(response).strip()
+            if text:
+                print(f"[WebSearch] ✓ {modello}")
+                return text
+            ultimo_errore = ValueError(f"{modello} ha risposto vuoto")
+        except Exception as e:
+            ultimo_errore = e
+            if "429" in str(e):
+                _mark_exhausted(f"search:{modello}")
+                motivo = "quota esaurita"
+            else:
+                motivo = str(e)[:70]
+            print(f"[WebSearch] ⚠️  {modello}: {motivo} — provo il prossimo")
+
+    if ultimo_errore is None:
+        # Tutti in pausa e nessuno provato. Azzerare la memoria e ritentare
+        # sprecherebbe secondi in 429 già noti: meglio saltare subito al
+        # ripiego, che in questo momento è l'unica strada che funziona.
+        raise _AllModelsCoolingDown("modelli di ricerca tutti in pausa")
+    raise ultimo_errore
+
+
+# Parole che in una domanda non aiutano un motore di ricerca a parole
+# chiave, e anzi lo sviano: cercando l'intera frase "come funziona una
+# batteria..." DuckDuckGo restituisce la voce di dizionario di "come".
+_STOPWORDS = {
+    "come", "cosa", "cos", "che", "chi", "quando", "dove", "perche", "perché",
+    "quale", "quali", "quanto", "quanta", "quanti", "quante", "qual",
+    "e", "ed", "o", "od", "il", "lo", "la", "i", "gli", "le", "un", "uno",
+    "una", "di", "del", "della", "dei", "degli", "delle", "da", "dal",
+    "in", "nel", "nella", "su", "sul", "sulla", "per", "con", "tra", "fra",
+    "mi", "ti", "si", "ci", "vi", "non", "piu", "più", "ancora", "gia", "già",
+    "essere", "sono", "sia", "puoi", "posso", "dimmi", "spiegami", "parlami",
+    "vorrei", "sapere", "funziona", "funzionano", "significa", "vuol", "dire",
+    "what", "how", "why", "when", "where", "which", "who", "does", "do",
+    "is", "are", "the", "a", "an", "of", "to", "on", "for", "and",
+    "tell", "me", "about", "explain",
+}
+
+
+def _ddg_query(question: str) -> str:
+    """Riduce una domanda in linguaggio naturale a parole chiave.
+
+    Le parole di servizio vengono tolte, ma se restasse troppo poco si
+    tiene la domanda originale: meglio una ricerca imprecisa che una vuota.
+    """
+    parole = re.findall(r"[\w'\u00c0-\u017f]+", question.lower())
+    utili = [p for p in parole if p not in _STOPWORDS and len(p) > 2]
+    return " ".join(utili) if len(utili) >= 2 else question
+
+
+def _synthesize(question: str, material: str) -> str:
+    """Scrive la spiegazione partendo dal materiale raccolto.
+
+    Non usa la ricerca integrata di Gemini, e questo è il punto: la sua
+    quota è separata e molto più bassa. Quando quella è esaurita si può
+    comunque far scrivere la risposta, purché i fatti arrivino da altrove.
+    """
+    from google import genai
+    from google.genai import types
+
+    prompt = (
+        f"Domanda dell'utente: {question}" + chr(10) + chr(10)
+        + "Materiale raccolto dal web (estratti grezzi, in ordine sparso):"
+        + chr(10) + material[:14000] + chr(10) + chr(10)
+        + "Rispondi alla domanda usando questo materiale e quello che gia' "
+        "sai. Se il materiale non basta, dillo apertamente invece di "
+        "inventare." + _ANSWER_STYLE
     )
 
-    text = _parts_text(response).strip()
-    if not text:
-        raise ValueError("Gemini returned an empty response.")
-    return text
+    client = genai.Client(api_key=_get_api_key())
+    ultimo: Exception | None = None
+    for modello in SEARCH_MODELS:
+        if not _usable(f"synth:{modello}"):
+            continue
+        try:
+            resp = client.models.generate_content(
+                model=modello,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel.HIGH
+                    )
+                ),
+            )
+            testo = _parts_text(resp).strip()
+            if testo:
+                print(f"[WebSearch] ✓ sintesi con {modello}")
+                return testo
+        except Exception as e:
+            ultimo = e
+            if "429" in str(e) or "503" in str(e):
+                _mark_exhausted(f"synth:{modello}")
+                motivo = "non disponibile"
+            else:
+                motivo = str(e)[:60]
+            print(f"[WebSearch] ⚠️  sintesi {modello}: {motivo}")
+    if ultimo is None:
+        # La sintesi è l'ultima spiaggia: qui vale la pena riprovare anche
+        # i modelli in pausa, ma si azzerano solo le loro voci.
+        for chiave in [k for k in _EXHAUSTED if k.startswith("synth:")]:
+            del _EXHAUSTED[chiave]
+        return _synthesize(question, material)
+    raise ultimo
 
 
 def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
@@ -190,13 +348,24 @@ def _format_ddg(query: str, results: list[dict]) -> str:
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
 def _search(query: str) -> str:
-    """Default search — Gemini grounded, DDG fallback."""
+    """Domanda normale, in tre gradini.
+
+    1. Gemini con ricerca integrata: la strada migliore.
+    2. Se la sua quota è finita, i fatti li porta DuckDuckGo e la
+       spiegazione la scrive comunque Gemini (quota diversa).
+    3. Solo se cade anche quello, gli estratti grezzi.
+    """
     try:
-        return _gemini_search(query)
+        return _gemini_search(query, deep=True)
     except Exception as e:
-        print(f"[WebSearch] ⚠️ Gemini failed ({e}) — trying DDG...")
-        results = _ddg_search(query)
-        return _format_ddg(query, results)
+        print(f"[WebSearch] ⚠️ Ricerca integrata non disponibile ({str(e)[:60]})")
+
+    materiale = _format_ddg(query, _ddg_search(_ddg_query(query), max_results=8))
+    try:
+        return _synthesize(query, materiale)
+    except Exception as e:
+        print(f"[WebSearch] ⚠️ Anche la sintesi è fallita ({str(e)[:60]})")
+        return materiale
 
 
 def _research(query: str) -> str:
@@ -205,15 +374,21 @@ def _research(query: str) -> str:
     Falls back to a wider DDG fetch.
     """
     research_query = (
-        f"Comprehensive, detailed explanation of: {query}. "
-        "Include background context, key facts, current state, and important nuances."
+        f"Spiegazione approfondita di: {query}. "
+        "Copri il contesto storico, come funziona nel concreto, lo stato "
+        "attuale, i dati e le cifre che conosci, i punti ancora aperti e "
+        "gli errori che si fanno comunemente su questo argomento."
     )
     try:
-        return _gemini_search(research_query)
+        return _gemini_search(research_query, deep=True)
     except Exception as e:
-        print(f"[WebSearch] ⚠️ Research Gemini failed ({e}) — DDG fallback...")
-        results = _ddg_search(query, max_results=10)
-        return _format_ddg(query, results)
+        print(f"[WebSearch] ⚠️ Ricerca integrata non disponibile ({str(e)[:60]})")
+
+    materiale = _format_ddg(query, _ddg_search(_ddg_query(query), max_results=12))
+    try:
+        return _synthesize(research_query, materiale)
+    except Exception:
+        return materiale
 
 
 def _price(query: str) -> str:

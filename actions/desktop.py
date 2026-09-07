@@ -144,7 +144,7 @@ Output ONLY the Python code. No explanation, no markdown, no backticks.
 Task: {task}"""
 
     try:
-        response = _client.models.generate_content(model="gemini-3.1-flash", contents=prompt)
+        response = _client.models.generate_content(model="gemini-3.5-flash", contents=prompt)
         code = (response.text or "").strip()
         if code.startswith("```"):
             lines = code.split("\n")

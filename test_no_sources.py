@@ -99,10 +99,15 @@ check("niente numerazione a elenco", not t.lstrip().startswith("1."), t[:40])
 print("--- 8. l'istruzione arriva al modello ---")
 import actions.web_search as W  # noqa: E402
 
-check("_NO_SOURCES chiede un testo unico", "testo unico" in W._NO_SOURCES)
-check("_NO_SOURCES vieta i link", "link" in W._NO_SOURCES.lower())
+check("lo stile chiede un testo unico", "testo unico" in W._ANSWER_STYLE)
+check("lo stile vieta i link", "link" in W._ANSWER_STYLE.lower())
+check("lo stile chiede di spiegare", "SPIEGA" in W._ANSWER_STYLE)
 src = open("actions/web_search.py", encoding="utf-8").read()
-check("viene accodata alla query", "contents=query + _NO_SOURCES" in src)
+check("viene accodato alla query", "query + _ANSWER_STYLE" in src)
+check("il Pro e' il primo della catena",
+      W.SEARCH_MODELS[0].endswith("pro-preview"), W.SEARCH_MODELS[0])
+check("c'e' un ripiego se la quota finisce", len(W.SEARCH_MODELS) >= 2,
+      str(W.SEARCH_MODELS))
 
 print("--- 9. tutte le modalità passano dal ripulitore ---")
 i = src.find("def web_search(")
@@ -111,6 +116,45 @@ for modo in ("_compare(items, aspect)", "_research(query)", "_price(query)",
              "_search(query)"):
     check(f"{modo.split('(')[0]} ripulita",
           f"_strip_sources({modo})" in corpo)
+
+print("--- 9b. la ricerca: qualita e ripieghi ---")
+check("il primo modello e un Pro", "pro" in W.SEARCH_MODELS[0].lower(),
+      W.SEARCH_MODELS[0])
+check("c e almeno un ripiego", len(W.SEARCH_MODELS) >= 2, str(W.SEARCH_MODELS))
+check("lo stile chiede di entrare nel merito",
+      "numeri concreti" in W._ANSWER_STYLE)
+check("lo stile vieta le premesse", "non aprire con premesse" in W._ANSWER_STYLE)
+check("esiste la sintesi senza ricerca integrata", hasattr(W, "_synthesize"))
+
+# La domanda intera manda fuori strada un motore a parole chiave.
+kw = W._ddg_query("Come funziona una batteria allo stato solido e perche non e diffusa")
+check("le parole di servizio spariscono",
+      "come" not in kw.split() and "perche" not in kw.split(), kw)
+check("restano i termini che contano",
+      "batteria" in kw and "solido" in kw, kw)
+check("una query gia corta resta intatta", W._ddg_query("litio") == "litio")
+
+# Memoria dei modelli esauriti.
+W._EXHAUSTED.clear()
+check("un modello nuovo e utilizzabile", W._usable("search:x") is True)
+W._mark_exhausted("search:x")
+check("dopo un 429 viene saltato", W._usable("search:x") is False)
+W._EXHAUSTED.clear()
+
+print("--- 9c. nessun modello inesistente nel codice ---")
+import re  # noqa: E402
+
+ESISTENTI = {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.1-flash-lite",
+             "gemini-3.1-flash-live-preview", "gemini-3.1-pro-preview"}
+usati = set()
+for root, dirs, files in os.walk("."):
+    dirs[:] = [d for d in dirs if d not in (".venv", "venv", "__pycache__", ".git")]
+    for f in files:
+        if f.endswith(".py") and ".bak" not in f:
+            testo = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
+            usati |= set(re.findall(r"[\"'](gemini-[a-z0-9.-]+)[\"']", testo))
+sconosciuti = sorted(usati - ESISTENTI)
+check("tutti i modelli citati esistono", not sconosciuti, str(sconosciuti))
 
 print("--- 10. il riquadro sta in basso a destra ---")
 from PyQt6.QtWidgets import QApplication  # noqa: E402
