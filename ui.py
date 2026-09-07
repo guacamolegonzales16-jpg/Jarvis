@@ -498,6 +498,12 @@ class Veil(QWidget):
 class ContentVeil(Veil):
     """show_content(): un blocco di testo lungo, richiudibile con Esc."""
 
+    # Attributo di CLASSE, non di istanza: Veil.__init__ chiama hide(),
+    # quindi hideEvent scatta prima della fine del costruttore e deve
+    # trovare qualcosa. La finestra ci aggancia il ricalcolo della colonna
+    # in basso, che altrimenti finirebbe sotto a questo riquadro.
+    on_visibility: object = None
+
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QVBoxLayout(self)
@@ -528,6 +534,16 @@ class ContentVeil(Veil):
         lay.addWidget(self._title)
         lay.addWidget(self._body, 1)
         lay.addWidget(hint)
+
+    def showEvent(self, a0):
+        super().showEvent(a0)
+        if callable(self.on_visibility):
+            self.on_visibility()
+
+    def hideEvent(self, a0):
+        super().hideEvent(a0)
+        if callable(self.on_visibility):
+            self.on_visibility()
 
     def show_content(self, title: str, text: str) -> None:
         self._title.setText(title.upper())
@@ -769,6 +785,7 @@ class MainWindow(QMainWindow):
 
         # --- strati effimeri ------------------------------------------
         self._content_veil = ContentVeil(root)
+        self._content_veil.on_visibility = self._layout_bottom
         self._remote_veil = RemoteVeil(root)
         self._setup_veil = SetupVeil(root)
         self._setup_veil.done.connect(self._on_setup_done)
@@ -827,17 +844,41 @@ class MainWindow(QMainWindow):
         self._mesh.setGeometry((w - side) // 2, int(h * 0.42) - side // 2,
                                side, side)
 
-        self._file_hint.setGeometry(0, int(h * 0.685), w, 16)
-        self._prompt.setGeometry(0, int(h * 0.72), w, 30)
-        self._status.setGeometry(0, int(h * 0.78), w, 14)
-        self._log.setGeometry(0, int(h * 0.83), w, 64)
+        self._layout_bottom(w, h)
 
-        self._cam.setGeometry(w - 260, h - 210, 240, 180)
+        # Anteprima camera spostata a sinistra: l'angolo in basso a destra
+        # è ora occupato dal riquadro dei contenuti.
+        self._cam.setGeometry(20, h - 210, 240, 180)
 
-        vw, vh = min(760, int(w * 0.72)), min(520, int(h * 0.62))
-        self._content_veil.setGeometry((w - vw) // 2, (h - vh) // 2, vw, vh)
+        # Riquadro dei contenuti: in basso a destra, di dimensioni normali,
+        # non più un pannello centrale che copre la massa.
+        margine = 22
+        vw = max(320, min(470, int(w * 0.34)))
+        vh = max(240, min(430, int(h * 0.46)))
+        self._content_veil.setGeometry(w - vw - margine, h - vh - margine, vw, vh)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
         self._setup_veil.setGeometry((w - 430) // 2, (h - 320) // 2, 430, 320)
+
+    def _layout_bottom(self, w: int | None = None, h: int | None = None) -> None:
+        """Dispone prompt, stato e log nello spazio non occupato dal riquadro.
+
+        Col riquadro dei contenuti aperto la colonna si sposta a sinistra:
+        resta centrata in cio' che avanza invece di finire sotto al pannello.
+        """
+        cw = self.centralWidget()
+        if cw is None:
+            return
+        w = cw.width() if w is None else w
+        h = cw.height() if h is None else h
+
+        libero = w
+        if self._content_veil.isVisible():
+            libero = max(280, self._content_veil.x() - 30)
+
+        self._file_hint.setGeometry(0, int(h * 0.685), libero, 16)
+        self._prompt.setGeometry(0, int(h * 0.72), libero, 30)
+        self._status.setGeometry(0, int(h * 0.78), libero, 14)
+        self._log.setGeometry(0, int(h * 0.83), libero, 64)
 
     # ------------------------------------------------------------- stato
 

@@ -51,7 +51,11 @@ from actions.browser_control   import browser_control
 from actions.file_controller   import file_controller
 from actions.code_helper       import code_helper
 from actions.dev_agent         import dev_agent
-from actions.web_search        import web_search as web_search_action, deep_investigation
+from actions.web_search        import (
+    _strip_sources,
+    deep_investigation,
+    web_search as web_search_action,
+)
 from actions.computer_control  import computer_control
 from actions.game_updater      import game_updater
 from actions.proactive import ProactiveEngine
@@ -1100,6 +1104,7 @@ class JarvisLive:
 
             elif name == "deep_investigation":
                 r = await loop.run_in_executor(None, lambda: deep_investigation(parameters=args, player=self.ui))
+                r = _strip_sources(r) if r else r
                 result = r or "Indagine non riuscita."
                 if r and not r.startswith("Indagine fallita"):
                     self.ui.show_content(f"INVESTIGATE — {args.get('topic','')[:40]}", r)

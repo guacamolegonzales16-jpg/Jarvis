@@ -1,4 +1,5 @@
 #web_search.py
+import re
 import json
 import sys
 from pathlib import Path
@@ -32,13 +33,22 @@ def _parts_text(response) -> str:
     return "".join(out)
 
 
+# Istruzione aggiunta a ogni ricerca: evita che il modello sprechi la
+# risposta in un elenco di fonti che poi verrebbe comunque rimosso.
+_NO_SOURCES = (
+    " Rispondi con un testo unico e scorrevole. "
+    "Non elencare le fonti, non inserire link o URL, non usare note "
+    "numerate fra parentesi quadre."
+)
+
+
 def _gemini_search(query: str) -> str:
     from google import genai
 
     client   = genai.Client(api_key=_get_api_key())
     response = client.models.generate_content(
         model="gemini-3.5-flash",
-        contents=query,
+        contents=query + _NO_SOURCES,
         config={"tools": [{"google_search": {}}]},
     )
 
@@ -65,17 +75,116 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
     return results
 
 
+# L'indirizzo si mangiava anche il punto finale della frase ("...su www.x.org." -> "...su"). La punteggiatura in coda viene
+# catturata e rimessa al suo posto.
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+?([.,;:!?]*)(?=\s|$)", re.I)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]*\)", re.I)
+_CITE_RE = re.compile(r"\[\s*\d+(?:\s*[,\-–]\s*\d+)*\s*\]")
+# Righe che sono solo un'intestazione di bibliografia o una voce di elenco fonti.
+_SOURCE_LINE_RE = re.compile(
+    r"^\s*(?:[-*\u2022]\s*|\d+[.)]\s*)?"
+    r"(?:font[ei]|source[s]?|riferimenti|references|link|bibliografia|citazioni)\s*[:\-]",
+    re.I,
+)
+
+
+# Parole che introducono un indirizzo: rimosso il link restano sospese
+# a fine frase, e vanno tolte insieme a lui.
+_DANGLING_RE = re.compile(
+    # Solo parole che in italiano non chiudono MAI una frase. Fuori "qui",
+    # "vedi", "come", "via": sono termini legittimi a fine periodo, e
+    # toglierli rovinerebbe testi che non c'entrano nulla coi link.
+    r"[\s,;:]*\b(?:su|sul|sulla|sullo|sui|sugli|sulle|a|ad|al|alla|allo|ai|agli|alle"
+    r"|in|nel|nella|nei|negli|nelle|da|dal|dalla|di|del|della|dei|degli|delle"
+    r"|per|con|e|ed|o|od|presso|tramite)\b"
+    r"(?:[\s,;:]*\b(?:su|sul|sulla|sullo|sui|sugli|sulle|a|ad|al|alla|allo|ai|agli|alle"
+    r"|in|nel|nella|nei|negli|nelle|da|dal|dalla|di|del|della|dei|degli|delle"
+    r"|per|con|e|ed|o|od|presso|tramite)\b)*[\s,;:]*(?=[.\n]|$)",
+    re.I,
+)
+
+
+def _strip_sources(text: str) -> str:
+    """Toglie link, citazioni ed elenchi di fonti, lasciando un testo unico.
+
+    Serve perché la risposta debba leggersi come un testo scritto da una
+    persona, non come una scheda con la bibliografia in fondo. I link
+    vengono rimossi, ma il testo che li accompagnava resta.
+    """
+    if not text:
+        return ""
+
+    # [titolo](url) -> titolo, così la frase non perde pezzi.
+    text = _MD_LINK_RE.sub(r"\1", text)
+
+    righe = []
+    for riga in text.splitlines():
+        if _SOURCE_LINE_RE.match(riga):
+            continue                      # intestazione o voce di bibliografia
+        riga = _URL_RE.sub(r"\1", riga)
+        riga = _CITE_RE.sub("", riga)     # marcatori tipo [1] o [2, 3]
+        # Una riga che dopo la pulizia è solo punteggiatura non serve.
+        if riga.strip(" \t-–—*•·.,;:()[]"):
+            righe.append(riga.rstrip())
+        elif not riga.strip():
+            righe.append("")
+
+    fuori = "\n".join(righe)
+    # Niente più di una riga vuota di fila, niente spazi doppi.
+    fuori = re.sub(r"\n{3,}", "\n\n", fuori)
+    fuori = re.sub(r"[ \t]{2,}", " ", fuori)
+    # Tolto l'indirizzo resta appesa la preposizione che lo introduceva
+    # ("...per i dati completi su e"): la coda monca va via con lui,
+    # altrimenti il testo si legge male proprio dove lo si ripuliva.
+    # Testo UNICO: gli a capo dentro un paragrafo sono quelli della fonte,
+    # non della frase. Uniti, il riquadro puo' mandare a capo dove serve
+    # davvero invece di ereditare la formattazione altrui.
+    #
+    # Quest'ordine conta: se si tagliassero le code monche PRIMA di unire,
+    # ogni a capo della fonte sembrerebbe una fine frase e si perderebbero
+    # parole buone ("Cile, Argentina e\nBolivia" diventerebbe "Cile,
+    # Argentina").
+    fuori = _unisci_paragrafi(fuori)
+    fuori = _DANGLING_RE.sub('', fuori)
+    fuori = re.sub(r"[ \t]+([.,;:])", r"\1", fuori)
+    fuori = re.sub(r"[ \t]{2,}", " ", fuori)
+    return fuori.strip()
+
+
+_BULLET_RE = re.compile(r"^(?:[-*•]|\d+[.)])\s")
+
+
+def _unisci_paragrafi(text: str) -> str:
+    """Unisce le righe di uno stesso paragrafo in un capoverso unico.
+
+    Le righe di elenco restano separate: se il modello ha davvero fatto un
+    elenco puntato, appiattirlo renderebbe il testo illeggibile.
+    """
+    paragrafi = []
+    for blocco in re.split(r"\n\s*\n", text):
+        righe = [r.strip() for r in blocco.splitlines() if r.strip()]
+        if not righe:
+            continue
+        elenco = any(_BULLET_RE.match(r) for r in righe)
+        paragrafi.append(("\n" if elenco else " ").join(righe))
+    return "\n\n".join(paragrafi)
+
+
 def _format_ddg(query: str, results: list[dict]) -> str:
     if not results:
         return f"No results found for: {query}"
 
-    lines = [f"Search results for: {query}\n"]
-    for i, r in enumerate(results, 1):
-        if r.get("title"):   lines.append(f"{i}. {r['title']}")
-        if r.get("snippet"): lines.append(f"   {r['snippet']}")
-        if r.get("url"):     lines.append(f"   Source: {r['url']}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    # Un testo continuo, non un elenco di schede con l'indirizzo sotto:
+    # gli URL non si leggono ad alta voce e non aggiungono nulla.
+    blocchi = []
+    for r in results:
+        titolo = (r.get("title") or "").strip()
+        testo = (r.get("snippet") or "").strip()
+        if titolo and testo:
+            blocchi.append(f"{titolo}. {testo}")
+        elif titolo or testo:
+            blocchi.append(titolo or testo)
+    return "\n\n".join(blocchi).strip()
 
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
@@ -173,12 +282,12 @@ def web_search(
 
     try:
         if mode == "compare" and items:
-            return _compare(items, aspect)
+            return _strip_sources(_compare(items, aspect))
         if mode == "research":
-            return _research(query)
+            return _strip_sources(_research(query))
         if mode == "price":
-            return _price(query)
-        return _search(query)
+            return _strip_sources(_price(query))
+        return _strip_sources(_search(query))
 
     except Exception as e:
         print(f"[WebSearch] ❌ All backends failed: {e}")
