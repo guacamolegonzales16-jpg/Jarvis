@@ -103,6 +103,7 @@ async def main() -> int:
     live: Any = M.JarvisLive.__new__(M.JarvisLive)
     live.ui = _FakeUI()
     live._memory_bridge = M.MemoryMCPBridge()
+    live._use_external_voice = False
     live._autonomous_context = False
     live._auto_step_count = 0
 

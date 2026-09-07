@@ -18,6 +18,12 @@ ASSISTANT_NAME = "V.O.I.D."
 #   "Charon"      (Informative)   la voce precedente
 VOICE_NAME = "Gacrux"
 
+# ── Voce esterna (ElevenLabs) ─────────────────────────────────────────
+# Se in config/api_keys.json c'e' "elevenlabs_api_key", V.O.I.D. usa questa
+# voce al posto di quelle di Google: Gemini produce testo e la voce la
+# sintetizza ElevenLabs. Senza chiave si torna in automatico a VOICE_NAME.
+ELEVENLABS_VOICE_ID = "iZ2VMzuXOaJUrGnt4pbr"
+
 _CONFIG_PATH = Path(__file__).parent / "api_keys.json"
 
 def _platform_os() -> str:

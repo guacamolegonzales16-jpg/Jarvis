@@ -44,6 +44,8 @@ check("la sessione vision usa la stessa voce", SP.VOICE_NAME == VOICE_NAME,
 print("--- 2. il config reale della sessione Live ---")
 live: Any = M.JarvisLive.__new__(M.JarvisLive)
 live._memory_bridge = M.MemoryMCPBridge()
+# Senza chiave ElevenLabs: si verifica la voce Google.
+live._use_external_voice = False
 cfg = M.JarvisLive._build_config(live)
 
 sc: Any = cfg.speech_config
@@ -88,7 +90,9 @@ check("prompt.txt finisce dentro il config", disco.strip()[:40] in prompt)
 check("prompt.txt non nomina piu' shutdown_jarvis", "shutdown_jarvis" not in disco)
 
 print("--- 6. le stringhe viste dall'utente ---")
-check("log di avvio aggiornato", "SYS: V.O.I.D. online." in src)
+check("log di avvio aggiornato", "SYS: V.O.I.D. online" in src)
+check("il log dice quale voce e' in uso",
+      "voce ElevenLabs" in src and "voce {VOICE_NAME}" in src)
 check("nessun prefisso [JARVIS] nei print", "[JARVIS]" not in src)
 check("le risposte nel log sono etichettate V.O.I.D.", 'f"V.O.I.D.: {full_out}"' in src)
 
