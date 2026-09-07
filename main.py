@@ -40,6 +40,7 @@ from memory.memory_manager import (
 from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
+from actions.spotify_control   import spotify_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -347,6 +348,50 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {}
+        }
+    },
+    {
+        "name": "spotify",
+        "description": (
+            "Controlla Spotify: tutto quello che l'utente farebbe cliccando "
+            "nell'app. Usa questo tool per QUALSIASI richiesta su musica, "
+            "canzoni, artisti, album, playlist, volume della musica, o su "
+            "cosa sta suonando. Preferiscilo sempre a computer_settings e a "
+            "controlla_musica quando si parla di Spotify o di musica."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "play (riprende, oppure cerca e riproduce se c'e' query) | "
+                        "pause | next | previous | queue (accoda) | current (cosa suona) | "
+                        "volume | shuffle | repeat | seek | like (salva nei preferiti) | "
+                        "unlike | devices | transfer (cambia dispositivo) | "
+                        "playlists | add_to_playlist | search"
+                    ),
+                },
+                "query": {
+                    "type": "STRING",
+                    "description": (
+                        "Cosa cercare: titolo, artista, album, playlist o nome "
+                        "del dispositivo. Vuoto per riprendere la riproduzione."
+                    ),
+                },
+                "value": {
+                    "type": "STRING",
+                    "description": (
+                        "Il valore dell'azione: volume 0-100, shuffle on/off, "
+                        "repeat off/track/context, seek in secondi."
+                    ),
+                },
+                "type": {
+                    "type": "STRING",
+                    "description": "track | artist | album | playlist. Lascialo vuoto se non specificato.",
+                },
+            },
+            "required": ["action"],
         }
     },
     {
@@ -1243,6 +1288,12 @@ class JarvisLive:
             elif name == "dev_agent":
                 r = await loop.run_in_executor(None, lambda: dev_agent(parameters=args, player=self.ui, speak=self.speak))
                 result = r or "Done."
+
+            elif name == "spotify":
+                r = await loop.run_in_executor(
+                    None, lambda: spotify_control(parameters=args, player=self.ui)
+                )
+                result = r or "Fatto."
 
             elif name == "web_search":
                 r = await loop.run_in_executor(None, lambda: web_search_action(parameters=args, player=self.ui))

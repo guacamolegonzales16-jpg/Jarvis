@@ -1,0 +1,247 @@
+"""
+test_spotify.py
+----------------
+Verifica il controllo di Spotify senza chiamare Spotify: le risposte HTTP
+sono simulate, ma passano dallo stesso percorso reale (autenticazione,
+scelta del dispositivo, ricerca, azione, messaggi d'errore).
+
+Uso:
+    python test_spotify.py
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+import actions.spotify_control as S
+
+ok = fail = 0
+
+
+def check(label: str, cond: bool, extra: str = "") -> None:
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+# ── finto Spotify ─────────────────────────────────────────────────────
+chiamate: list[tuple[str, str, dict]] = []
+
+
+class _Resp:
+    def __init__(self, status=200, data=None):
+        self.status_code = status
+        self._data = data if data is not None else {}
+        self.ok = 200 <= status < 300
+        self.content = b"{}" if data is not None else b""
+        self.headers: dict[str, str] = {}
+        self.text = "errore simulato"
+
+    def json(self):
+        return self._data
+
+
+DISPOSITIVI = {"devices": [
+    {"id": "dev-pc", "name": "PC di Alberto", "is_active": True},
+    {"id": "dev-tel", "name": "Telefono", "is_active": False},
+]}
+
+BRANO = {
+    "id": "t1", "uri": "spotify:track:t1", "name": "Comfortably Numb",
+    "artists": [{"name": "Pink Floyd"}], "album": {"name": "The Wall"},
+}
+
+
+def _finto_request(method, url, **kw):
+    chiamate.append((method, url, kw))
+    if "/me/player/devices" in url:
+        return _Resp(200, DISPOSITIVI)
+    if "/search" in url:
+        tipo = kw.get("params", {}).get("type", "track")
+        item = dict(BRANO) if tipo == "track" else {
+            "uri": f"spotify:{tipo}:x1", "name": "Pink Floyd",
+            "artists": [{"name": "Pink Floyd"}],
+        }
+        return _Resp(200, {f"{tipo}s": {"items": [item]}})
+    if "currently-playing" in url:
+        return _Resp(200, {"item": BRANO, "is_playing": True})
+    if url.rstrip("/").endswith("/me/player"):
+        return _Resp(200, {"item": BRANO, "is_playing": True})
+    if "/me/playlists" in url:
+        return _Resp(200, {"items": [{"id": "pl1", "name": "Preferiti 2025"}]})
+    return _Resp(204)
+
+
+S.requests.request = _finto_request           # type: ignore[assignment]
+S.access_token = lambda: "token-finto"        # type: ignore[assignment]
+
+
+def esegui(**args) -> str:
+    chiamate.clear()
+    return S.spotify_control(parameters=args)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 1. riproduzione ---")
+r = esegui(action="play", query="Comfortably Numb")
+check("cerca e riproduce un brano", "Comfortably Numb" in r and "Pink Floyd" in r, r)
+check("usa l'endpoint di riproduzione",
+      any("/me/player/play" in c[1] for c in chiamate))
+check("passa il dispositivo attivo",
+      any(c[2].get("params", {}).get("device_id") == "dev-pc" for c in chiamate))
+check("manda l'uri del brano",
+      any("uris" in (c[2].get("json") or {}) for c in chiamate))
+
+r = esegui(action="play")
+check("senza query riprende e basta", "ripresa" in r.lower(), r)
+check("non fa ricerche inutili", not any("/search" in c[1] for c in chiamate))
+
+r = esegui(action="play", query="Pink Floyd", type="artist")
+check("puo' riprodurre un artista", "Pink Floyd" in r, r)
+check("per un artista usa context_uri",
+      any("context_uri" in (c[2].get("json") or {}) for c in chiamate))
+
+print("--- 2. comandi di trasporto ---")
+for azione, atteso in (("pause", "pausa"), ("next", "successiva"),
+                       ("previous", "precedente")):
+    r = esegui(action=azione)
+    check(f"{azione}", atteso in r.lower(), r)
+
+print("--- 3. sinonimi italiani ---")
+for azione in ("metti", "riproduci", "pausa", "prossimo", "avanti",
+               "indietro", "coda", "casuale", "ripeti", "salva",
+               "dispositivi", "cerca"):
+    r = esegui(action=azione, query="test", value="on")
+    check(f"«{azione}» riconosciuto", "sconosciuta" not in r.lower(), r[:50])
+
+print("--- 4. volume ---")
+r = esegui(action="volume", value="40")
+check("imposta il volume", "40" in r, r)
+check("lo manda a Spotify",
+      any(c[2].get("params", {}).get("volume_percent") == 40 for c in chiamate))
+check("oltre 100 viene limitato", "100" in esegui(action="volume", value="250"))
+check("sotto zero viene limitato", "0 per cento" in esegui(action="volume", value="-9"))
+check("accetta il simbolo di percentuale", "55" in esegui(action="volume", value="55%"))
+check("un volume non numerico non rompe",
+      "0 a 100" in esegui(action="volume", value="fortissimo"))
+
+print("--- 5. casuale e ripetizione ---")
+check("shuffle acceso", "attivata" in esegui(action="shuffle", value="on"))
+check("shuffle spento", "disattivata" in esegui(action="shuffle", value="off"))
+check("ripeti un brano", "questo brano" in esegui(action="repeat", value="track"))
+check("ripeti tutto", "tutta la lista" in esegui(action="repeat", value="all"))
+check("ripetizione spenta", "disattivata" in esegui(action="repeat", value="off"))
+
+print("--- 6. coda, preferiti, playlist ---")
+r = esegui(action="queue", query="Wish You Were Here")
+check("accoda un brano", "coda" in r.lower(), r)
+check("chiede la coda a Spotify", any("/me/player/queue" in c[1] for c in chiamate))
+check("senza titolo chiede cosa", "Cosa" in esegui(action="queue"))
+
+r = esegui(action="like")
+check("salva nei preferiti", "preferiti" in r.lower(), r)
+check("usa PUT su /me/tracks",
+      any(c[0] == "PUT" and "/me/tracks" in c[1] for c in chiamate))
+r = esegui(action="unlike")
+check("toglie dai preferiti", "Tolto" in r, r)
+check("usa DELETE su /me/tracks",
+      any(c[0] == "DELETE" and "/me/tracks" in c[1] for c in chiamate))
+
+check("elenca le playlist", "Preferiti 2025" in esegui(action="playlists"))
+r = esegui(action="add_to_playlist", query="Preferiti")
+check("aggiunge alla playlist", "Preferiti 2025" in r, r)
+check("playlist inesistente lo dice",
+      "Non trovo" in esegui(action="add_to_playlist", query="inventata"))
+
+print("--- 7. cosa sta suonando ---")
+r = esegui(action="current")
+check("legge il brano", "Comfortably Numb" in r, r)
+check("dice anche l'album", "The Wall" in r, r)
+
+print("--- 8. dispositivi ---")
+r = esegui(action="devices")
+check("elenca i dispositivi", "PC di Alberto" in r and "Telefono" in r, r)
+check("segnala quale è in uso", "in uso" in r, r)
+r = esegui(action="transfer", query="Telefono")
+check("sposta la riproduzione", "Telefono" in r, r)
+check("dispositivo inesistente lo dice",
+      "Non trovo" in esegui(action="transfer", query="frigorifero"))
+
+print("--- 9. errori di Spotify tradotti ---")
+S.requests.request = lambda *a, **k: _Resp(403)    # type: ignore[assignment]
+check("403 parla di Premium", "Premium" in esegui(action="pause"))
+S.requests.request = lambda *a, **k: _Resp(404)    # type: ignore[assignment]
+check("404 parla di dispositivo", "dispositivo" in esegui(action="pause").lower())
+S.requests.request = lambda *a, **k: _Resp(401)    # type: ignore[assignment]
+check("401 dice di ricollegare", "setup_spotify" in esegui(action="pause"))
+S.requests.request = lambda *a, **k: _Resp(429)    # type: ignore[assignment]
+check("429 dice di aspettare", "riprova" in esegui(action="pause").lower())
+
+
+def _esplode(*a, **k):
+    raise S.requests.RequestException("rete giù")
+
+
+S.requests.request = _esplode                       # type: ignore[assignment]
+check("rete assente non solleva",
+      "connessione" in esegui(action="pause").lower())
+
+S.requests.request = _finto_request                 # type: ignore[assignment]
+
+print("--- 10. nessun dispositivo acceso ---")
+S.requests.request = lambda m, u, **k: (            # type: ignore[assignment]
+    _Resp(200, {"devices": []}) if "devices" in u else _Resp(204))
+r = esegui(action="play", query="qualcosa")
+check("lo spiega invece di fallire", "Apri Spotify" in r, r)
+check("elenco vuoto gestito", "nessun dispositivo" in esegui(action="devices").lower())
+S.requests.request = _finto_request                 # type: ignore[assignment]
+
+print("--- 11. azione sconosciuta ---")
+r = esegui(action="cucina_la_pasta")
+check("lo dice e suggerisce", "sconosciuta" in r and "riprodurre" in r, r[:60])
+
+print("--- 12. senza collegamento ---")
+vero_token = S.access_token
+S.access_token = lambda: (_ for _ in ()).throw(   # type: ignore[assignment]
+    S.SpotifyError("Spotify non è ancora collegato. Lancia: python setup_spotify.py"))
+r = esegui(action="play")
+check("dice come collegarlo", "setup_spotify.py" in r, r)
+S.access_token = vero_token                        # type: ignore[assignment]
+
+print("--- 13. il tool è dichiarato e instradato ---")
+import ast  # noqa: E402
+
+src = open("main.py", encoding="utf-8").read()
+tree = ast.parse(src)
+decls: Any = None
+for n in tree.body:
+    if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "TOOL_DECLARATIONS":
+        decls = ast.literal_eval(n.value)
+assert decls is not None
+sp = [d for d in decls if d["name"] == "spotify"]
+check("il tool 'spotify' è dichiarato", len(sp) == 1)
+if sp:
+    props = sp[0]["parameters"]["properties"]
+    check("ha action, query, value, type",
+          {"action", "query", "value", "type"} <= set(props))
+    check("action è obbligatoria", sp[0]["parameters"]["required"] == ["action"])
+    desc = sp[0]["description"].lower()
+    check("dice a Gemini di preferirlo per la musica",
+          "musica" in desc and "preferisci" in desc)
+check("è instradato in _execute_tool", 'name == "spotify"' in src)
+check("chiama spotify_control", "spotify_control(parameters=args" in src)
+
+print("--- 14. il token non finisce su git ---")
+import subprocess  # noqa: E402
+
+esito = subprocess.run(["git", "check-ignore", "config/spotify_token.json"],
+                       capture_output=True, text=True)
+check("spotify_token.json è ignorato da git", esito.returncode == 0)
+
+print(f"\n{ok} superati, {fail} falliti")
+sys.exit(1 if fail else 0)

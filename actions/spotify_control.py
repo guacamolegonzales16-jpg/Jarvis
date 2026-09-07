@@ -1,0 +1,479 @@
+"""
+actions/spotify_control.py
+---------------------------
+Controllo completo di Spotify a voce: tutto quello che si farebbe
+cliccando nell'app.
+
+AUTENTICAZIONE
+Usa OAuth 2.0 con PKCE, il flusso pensato per le applicazioni desktop:
+non richiede un client secret, che in un programma installato sul PC
+dell'utente non sarebbe comunque segreto. Il primo collegamento apre il
+browser una volta sola; da lì in poi il token si rinnova da solo.
+
+COSA SERVE UNA VOLTA SOLA
+Un Client ID gratuito da developer.spotify.com, con
+    http://127.0.0.1:8888/callback
+registrato fra i Redirect URI dell'app. Poi `python setup_spotify.py`.
+
+LIMITE DI SPOTIFY, NON DI QUESTO CODICE
+Il controllo della riproduzione via API richiede Spotify Premium: con un
+account gratuito le chiamate rispondono 403. La ricerca e la lettura di
+cosa sta suonando funzionano comunque.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+
+
+def _base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent.parent
+
+
+BASE_DIR = _base_dir()
+CONFIG_DIR = BASE_DIR / "config"
+API_KEYS = CONFIG_DIR / "api_keys.json"
+TOKEN_FILE = CONFIG_DIR / "spotify_token.json"
+
+AUTH_URL = "https://accounts.spotify.com/authorize"
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+API = "https://api.spotify.com/v1"
+
+REDIRECT_URI = "http://127.0.0.1:8888/callback"
+
+# Tutto ciò che serve per fare a voce quello che si fa cliccando.
+SCOPES = " ".join([
+    "user-read-playback-state",
+    "user-modify-playback-state",
+    "user-read-currently-playing",
+    "playlist-read-private",
+    "playlist-read-collaborative",
+    "playlist-modify-private",
+    "playlist-modify-public",
+    "user-library-read",
+    "user-library-modify",
+    "user-follow-modify",
+    "user-top-read",
+])
+
+
+class SpotifyError(RuntimeError):
+    """Errore con un messaggio già comprensibile all'utente."""
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Credenziali e token
+# ══════════════════════════════════════════════════════════════════════
+
+def client_id() -> str:
+    try:
+        return str(json.loads(API_KEYS.read_text(encoding="utf-8"))
+                   .get("spotify_client_id", "")).strip()
+    except Exception:
+        return ""
+
+
+def _load_tokens() -> dict:
+    try:
+        return json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_tokens(data: dict) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def is_linked() -> bool:
+    return bool(client_id() and _load_tokens().get("refresh_token"))
+
+
+def _refresh(refresh_token: str) -> dict:
+    r = requests.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id(),
+        },
+        timeout=15,
+    )
+    if r.status_code != 200:
+        raise SpotifyError(
+            "Il collegamento a Spotify è scaduto. Rilancia setup_spotify.py."
+        )
+    nuovo = r.json()
+    # Spotify non sempre restituisce un nuovo refresh_token: si tiene il vecchio.
+    nuovo.setdefault("refresh_token", refresh_token)
+    nuovo["expires_at"] = time.time() + int(nuovo.get("expires_in", 3600)) - 60
+    save_tokens(nuovo)
+    return nuovo
+
+
+def access_token() -> str:
+    """Token valido, rinnovato se serve."""
+    if not client_id():
+        raise SpotifyError(
+            "Manca 'spotify_client_id' in config/api_keys.json. "
+            "Si ottiene gratis su developer.spotify.com."
+        )
+    tok = _load_tokens()
+    if not tok.get("refresh_token"):
+        raise SpotifyError(
+            "Spotify non è ancora collegato. Lancia: python setup_spotify.py"
+        )
+    if time.time() >= float(tok.get("expires_at", 0)):
+        tok = _refresh(tok["refresh_token"])
+    return tok["access_token"]
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Chiamate all'API
+# ══════════════════════════════════════════════════════════════════════
+
+def _api(method: str, path: str, **kw) -> Any:
+    """Chiamata all'API con i messaggi d'errore tradotti in italiano."""
+    url = path if path.startswith("http") else f"{API}{path}"
+    headers = {"Authorization": f"Bearer {access_token()}"}
+    headers.update(kw.pop("headers", {}))
+
+    r = requests.request(method, url, headers=headers, timeout=15, **kw)
+
+    if r.status_code == 204:
+        return None
+    if r.status_code == 401:
+        raise SpotifyError("Autorizzazione Spotify scaduta. Rilancia setup_spotify.py.")
+    if r.status_code == 403:
+        raise SpotifyError(
+            "Spotify ha rifiutato il comando. Il controllo della riproduzione "
+            "richiede un account Premium."
+        )
+    if r.status_code == 404:
+        raise SpotifyError(
+            "Nessun dispositivo Spotify attivo. Apri Spotify sul computer o "
+            "sul telefono e riprova."
+        )
+    if r.status_code == 429:
+        attesa = r.headers.get("Retry-After", "qualche")
+        raise SpotifyError(f"Troppe richieste a Spotify: riprova fra {attesa} secondi.")
+    if not r.ok:
+        raise SpotifyError(f"Spotify ha risposto {r.status_code}.")
+
+    if not r.content:
+        return None
+    try:
+        return r.json()
+    except ValueError:
+        return None
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Dispositivi
+# ══════════════════════════════════════════════════════════════════════
+
+def _devices() -> list[dict]:
+    data = _api("GET", "/me/player/devices") or {}
+    return data.get("devices", []) or []
+
+
+def _active_device() -> str | None:
+    """Dispositivo su cui suonare: quello attivo, altrimenti il primo.
+
+    Spotify risponde 404 a ogni comando di riproduzione se non c'è un
+    dispositivo attivo, ed è la causa più frequente di "non funziona":
+    spesso l'app è aperta ma inattiva, e basta indicarla esplicitamente.
+    """
+    dispositivi = _devices()
+    if not dispositivi:
+        return None
+    for d in dispositivi:
+        if d.get("is_active"):
+            return d.get("id")
+    return dispositivi[0].get("id")
+
+
+def _ensure_device() -> str:
+    dev = _active_device()
+    if not dev:
+        raise SpotifyError(
+            "Nessun dispositivo Spotify trovato. Apri Spotify sul computer o "
+            "sul telefono, fai partire qualcosa per un istante, e riprova."
+        )
+    return dev
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Ricerca
+# ══════════════════════════════════════════════════════════════════════
+
+_TIPI = {"track": "brano", "artist": "artista",
+         "album": "album", "playlist": "playlist"}
+
+
+def _search(query: str, tipo: str = "track", limit: int = 5) -> list[dict]:
+    data = _api("GET", "/search", params={
+        "q": query, "type": tipo, "limit": limit,
+    }) or {}
+    return (data.get(f"{tipo}s", {}) or {}).get("items", []) or []
+
+
+def _descrivi(item: dict, tipo: str) -> str:
+    nome = item.get("name", "?")
+    if tipo == "track":
+        artisti = ", ".join(a["name"] for a in item.get("artists", []))
+        return f"{nome} di {artisti}" if artisti else nome
+    if tipo == "album":
+        artisti = ", ".join(a["name"] for a in item.get("artists", []))
+        return f"l'album {nome} di {artisti}" if artisti else f"l'album {nome}"
+    if tipo == "playlist":
+        return f"la playlist {nome}"
+    return nome
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Azioni
+# ══════════════════════════════════════════════════════════════════════
+
+def _play(query: str = "", tipo: str = "") -> str:
+    device = _ensure_device()
+
+    if not query:
+        _api("PUT", "/me/player/play", params={"device_id": device})
+        return "Riproduzione ripresa."
+
+    # Senza indicazione si cerca prima fra i brani: è quello che si chiede
+    # più spesso. Se non salta fuori nulla si allarga ad artisti e album.
+    ordine = [tipo] if tipo in _TIPI else ["track", "artist", "album", "playlist"]
+    for t in ordine:
+        risultati = _search(query, t, limit=1)
+        if not risultati:
+            continue
+        item = risultati[0]
+        if t == "track":
+            corpo = {"uris": [item["uri"]]}
+        else:
+            corpo = {"context_uri": item["uri"]}
+        _api("PUT", "/me/player/play",
+             params={"device_id": device}, json=corpo)
+        return f"In riproduzione: {_descrivi(item, t)}."
+
+    return f"Non ho trovato nulla per «{query}» su Spotify."
+
+
+def _queue(query: str) -> str:
+    if not query:
+        return "Cosa devo mettere in coda?"
+    device = _ensure_device()
+    risultati = _search(query, "track", limit=1)
+    if not risultati:
+        return f"Non ho trovato «{query}»."
+    brano = risultati[0]
+    _api("POST", "/me/player/queue",
+         params={"uri": brano["uri"], "device_id": device})
+    return f"Aggiunto in coda: {_descrivi(brano, 'track')}."
+
+
+def _current(verboso: bool = True) -> str:
+    data = _api("GET", "/me/player")
+    if not data or not data.get("item"):
+        return "Adesso non sta suonando niente."
+    brano = data["item"]
+    testo = _descrivi(brano, "track")
+    if not verboso:
+        return testo
+    parti = [f"Sta suonando {testo}"]
+    album = (brano.get("album") or {}).get("name")
+    if album:
+        parti.append(f"dall'album {album}")
+    if not data.get("is_playing"):
+        parti.append("(in pausa)")
+    return " ".join(parti) + "."
+
+
+def _volume(valore: str) -> str:
+    try:
+        livello = max(0, min(100, int(float(str(valore).strip().rstrip("%")))))
+    except (TypeError, ValueError):
+        return "Dimmi un volume da 0 a 100."
+    _api("PUT", "/me/player/volume",
+         params={"volume_percent": livello, "device_id": _ensure_device()})
+    return f"Volume al {livello} per cento."
+
+
+def _shuffle(valore: str) -> str:
+    attiva = str(valore).strip().lower() not in (
+        "off", "no", "false", "0", "disattiva", "spegni"
+    )
+    _api("PUT", "/me/player/shuffle",
+         params={"state": str(attiva).lower(), "device_id": _ensure_device()})
+    return "Riproduzione casuale attivata." if attiva else "Riproduzione casuale disattivata."
+
+
+def _repeat(valore: str) -> str:
+    v = str(valore).strip().lower()
+    stato = ("track" if v in ("track", "brano", "uno", "one", "singolo")
+             else "off" if v in ("off", "no", "spegni", "disattiva")
+             else "context")
+    _api("PUT", "/me/player/repeat",
+         params={"state": stato, "device_id": _ensure_device()})
+    etichette = {"track": "Ripeto questo brano.",
+                 "context": "Ripeto tutta la lista.",
+                 "off": "Ripetizione disattivata."}
+    return etichette[stato]
+
+
+def _seek(valore: str) -> str:
+    try:
+        secondi = int(float(str(valore).strip()))
+    except (TypeError, ValueError):
+        return "A che secondo devo saltare?"
+    _api("PUT", "/me/player/seek",
+         params={"position_ms": max(0, secondi) * 1000,
+                 "device_id": _ensure_device()})
+    return f"Saltato a {secondi // 60}:{secondi % 60:02d}."
+
+
+def _like(salva: bool) -> str:
+    data = _api("GET", "/me/player/currently-playing")
+    if not data or not data.get("item"):
+        return "Non sta suonando niente da salvare."
+    brano = data["item"]
+    _api("PUT" if salva else "DELETE", "/me/tracks",
+         json={"ids": [brano["id"]]})
+    verbo = "Salvato nei preferiti" if salva else "Tolto dai preferiti"
+    return f"{verbo}: {_descrivi(brano, 'track')}."
+
+
+def _lista_dispositivi() -> str:
+    dispositivi = _devices()
+    if not dispositivi:
+        return "Non vedo nessun dispositivo Spotify acceso."
+    righe = []
+    for d in dispositivi:
+        attivo = " (in uso)" if d.get("is_active") else ""
+        righe.append(f"{d.get('name', '?')}{attivo}")
+    return "Dispositivi disponibili: " + ", ".join(righe) + "."
+
+
+def _transfer(nome: str) -> str:
+    if not nome:
+        return _lista_dispositivi()
+    for d in _devices():
+        if nome.lower() in str(d.get("name", "")).lower():
+            _api("PUT", "/me/player",
+                 json={"device_ids": [d["id"]], "play": True})
+            return f"Riproduzione spostata su {d['name']}."
+    return f"Non trovo un dispositivo che si chiami «{nome}»."
+
+
+def _playlists() -> str:
+    data = _api("GET", "/me/playlists", params={"limit": 20}) or {}
+    nomi = [p.get("name", "?") for p in (data.get("items") or [])]
+    if not nomi:
+        return "Non hai playlist."
+    return "Le tue playlist: " + ", ".join(nomi) + "."
+
+
+def _add_to_playlist(nome: str) -> str:
+    if not nome:
+        return "In quale playlist devo aggiungerlo?"
+    ora = _api("GET", "/me/player/currently-playing")
+    if not ora or not ora.get("item"):
+        return "Non sta suonando niente da aggiungere."
+    brano = ora["item"]
+
+    data = _api("GET", "/me/playlists", params={"limit": 50}) or {}
+    for p in (data.get("items") or []):
+        if nome.lower() in str(p.get("name", "")).lower():
+            _api("POST", f"/playlists/{p['id']}/tracks",
+                 json={"uris": [brano["uri"]]})
+            return f"Aggiunto {_descrivi(brano, 'track')} a {p['name']}."
+    return f"Non trovo una playlist che si chiami «{nome}»."
+
+
+def _cerca(query: str, tipo: str = "track") -> str:
+    if not query:
+        return "Cosa devo cercare?"
+    tipo = tipo if tipo in _TIPI else "track"
+    risultati = _search(query, tipo, limit=5)
+    if not risultati:
+        return f"Nessun risultato per «{query}»."
+    return "Ho trovato: " + "; ".join(_descrivi(r, tipo) for r in risultati) + "."
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Punto d'ingresso
+# ══════════════════════════════════════════════════════════════════════
+
+def spotify_control(parameters: dict | None = None, response=None,
+                    player=None) -> str:
+    """Esegue un'azione su Spotify. Vedi TOOL_DECLARATIONS in main.py."""
+    args = parameters or {}
+    azione = str(args.get("action", "")).strip().lower()
+    query = str(args.get("query", "") or "").strip()
+    valore = str(args.get("value", "") or "").strip()
+    tipo = str(args.get("type", "") or "").strip().lower()
+
+    if player is not None:
+        try:
+            player.write_log(f"[Spotify] {azione} {query or valore}".rstrip())
+        except Exception:
+            pass
+
+    try:
+        if azione in ("play", "riproduci", "metti", "resume"):
+            return _play(query, tipo)
+        if azione in ("pause", "pausa", "stop"):
+            _api("PUT", "/me/player/pause", params={"device_id": _ensure_device()})
+            return "Messo in pausa."
+        if azione in ("next", "prossimo", "avanti", "skip"):
+            _api("POST", "/me/player/next", params={"device_id": _ensure_device()})
+            return "Traccia successiva. " + _current(verboso=False)
+        if azione in ("previous", "precedente", "indietro"):
+            _api("POST", "/me/player/previous", params={"device_id": _ensure_device()})
+            return "Traccia precedente. " + _current(verboso=False)
+        if azione in ("queue", "coda", "accoda"):
+            return _queue(query)
+        if azione in ("current", "now_playing", "cosa_suona"):
+            return _current()
+        if azione in ("volume", "volume_set"):
+            return _volume(valore or query)
+        if azione in ("shuffle", "casuale"):
+            return _shuffle(valore or "on")
+        if azione in ("repeat", "ripeti"):
+            return _repeat(valore or "context")
+        if azione in ("seek", "vai_a"):
+            return _seek(valore or query)
+        if azione in ("like", "salva", "preferiti"):
+            return _like(True)
+        if azione in ("unlike", "rimuovi_preferiti"):
+            return _like(False)
+        if azione in ("devices", "dispositivi"):
+            return _lista_dispositivi()
+        if azione in ("transfer", "sposta"):
+            return _transfer(query or valore)
+        if azione in ("playlists", "playlist"):
+            return _playlists()
+        if azione in ("add_to_playlist", "aggiungi_a_playlist"):
+            return _add_to_playlist(query or valore)
+        if azione in ("search", "cerca"):
+            return _cerca(query, tipo)
+        return (f"Azione Spotify sconosciuta: «{azione}». "
+                "Posso riprodurre, mettere in pausa, cambiare traccia, "
+                "regolare il volume, cercare, gestire coda e playlist.")
+
+    except SpotifyError as e:
+        return str(e)
+    except requests.RequestException:
+        return "Non riesco a raggiungere Spotify: controlla la connessione."
+    except Exception as e:  # noqa: BLE001 - il messaggio va all'utente, non in traccia
+        return f"Comando Spotify fallito: {type(e).__name__}."
