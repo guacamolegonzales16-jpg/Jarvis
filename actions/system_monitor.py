@@ -71,8 +71,137 @@ def _nvml_gpu() -> float:
         return -1.0
 
 
+# ── AMD: la stessa domanda, a un driver diverso ───────────────────────
+# NVML e' di NVIDIA e su una Radeon non c'e'. Il corrispondente si chiama
+# ADL (AMD Display Library, atiadlxx.dll) e sulle schede recenti espone un
+# registro di sensori: temperatura del bordo, dell'hotspot, della memoria,
+# e quanto sta lavorando la GPU. Sono gli stessi numeri che mostrano i
+# programmi di monitoraggio AMD, presi alla stessa fonte.
+
+_ADL_MAX_PATH = 256
+_ADL_PMLOG_MAX_SENSORS = 256
+_ADL_VENDOR_AMD = 1002
+
+# Indici dell'enum ADL_PMLOG_SENSORS.
+_ADL_TEMPERATURE_EDGE = 8
+_ADL_ACTIVITY_GFX = 19
+
+_adl_lib: Any = None
+_adl_ctx: Any = None
+_adl_indice: int = -1
+_adl_ok: object = None        # None = mai provato, True/False = esito
+
+
+class _ADLAdapterInfo(ctypes.Structure):
+    _fields_ = [
+        ("iSize", ctypes.c_int),
+        ("iAdapterIndex", ctypes.c_int),
+        ("strUDID", ctypes.c_char * _ADL_MAX_PATH),
+        ("iBusNumber", ctypes.c_int),
+        ("iDeviceNumber", ctypes.c_int),
+        ("iFunctionNumber", ctypes.c_int),
+        ("iVendorID", ctypes.c_int),
+        ("strAdapterName", ctypes.c_char * _ADL_MAX_PATH),
+        ("strDisplayName", ctypes.c_char * _ADL_MAX_PATH),
+        ("iPresent", ctypes.c_int),
+        ("iExist", ctypes.c_int),
+        ("strDriverPath", ctypes.c_char * _ADL_MAX_PATH),
+        ("strDriverPathExt", ctypes.c_char * _ADL_MAX_PATH),
+        ("strPNPString", ctypes.c_char * _ADL_MAX_PATH),
+        ("iOSDisplayIndex", ctypes.c_int),
+    ]
+
+
+class _ADLSensor(ctypes.Structure):
+    _fields_ = [("supported", ctypes.c_int), ("value", ctypes.c_int)]
+
+
+class _ADLPMLog(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_int),
+                ("sensors", _ADLSensor * _ADL_PMLOG_MAX_SENSORS)]
+
+
+_ADL_MALLOC = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_int)
+
+
+def _adl_alloca(n: int) -> int:
+    """ADL chiede la memoria a noi e poi la libera lui: va presa dal
+    malloc di sistema, non da Python, che la raccoglierebbe sotto i piedi
+    del driver."""
+    try:
+        libc = ctypes.cdll.msvcrt
+        libc.malloc.restype = ctypes.c_void_p
+        libc.malloc.argtypes = [ctypes.c_size_t]
+        return libc.malloc(n) or 0
+    except Exception:
+        return 0
+
+
+_adl_alloca_cb = _ADL_MALLOC(_adl_alloca)
+
+
+def _adl_apri() -> bool:
+    """Apre ADL e trova la prima Radeon. Una volta sola."""
+    global _adl_lib, _adl_ctx, _adl_indice, _adl_ok
+    if _adl_ok is not None:
+        return bool(_adl_ok)
+    _adl_ok = False
+    if _OS != "Windows":
+        return False
+    try:
+        lib = ctypes.CDLL("atiadlxx.dll")
+        ctx = ctypes.c_void_p()
+        if lib.ADL2_Main_Control_Create(_adl_alloca_cb, 1, ctypes.byref(ctx)) != 0:
+            return False
+
+        quanti = ctypes.c_int()
+        if lib.ADL2_Adapter_NumberOfAdapters_Get(
+                ctx, ctypes.byref(quanti)) != 0 or quanti.value <= 0:
+            lib.ADL2_Main_Control_Destroy(ctx)
+            return False
+
+        info = (_ADLAdapterInfo * quanti.value)()
+        if lib.ADL2_Adapter_AdapterInfo_Get(
+                ctx, info, ctypes.sizeof(_ADLAdapterInfo) * quanti.value) != 0:
+            lib.ADL2_Main_Control_Destroy(ctx)
+            return False
+
+        # Lo stesso pezzo di silicio compare piu' volte, una per uscita
+        # video: basta la prima che esiste davvero.
+        for a in info:
+            if a.iVendorID == _ADL_VENDOR_AMD and a.iExist:
+                _adl_lib, _adl_ctx, _adl_indice = lib, ctx, a.iAdapterIndex
+                _adl_ok = True
+                return True
+
+        lib.ADL2_Main_Control_Destroy(ctx)
+        return False
+    except Exception:
+        return False
+
+
+def _adl_sensori() -> tuple[float | None, float | None]:
+    """(utilizzo %, temperatura °C) della Radeon, per quel che ne sa il driver."""
+    if not _adl_apri() or _adl_lib is None:
+        return None, None
+    try:
+        dati = _ADLPMLog()
+        if _adl_lib.ADL2_New_QueryPMLogData_Get(
+                _adl_ctx, _adl_indice, ctypes.byref(dati)) != 0:
+            return None, None
+
+        def leggi(indice: int) -> float | None:
+            s = dati.sensors[indice]
+            return float(s.value) if s.supported else None
+
+        return leggi(_ADL_ACTIVITY_GFX), leggi(_ADL_TEMPERATURE_EDGE)
+    except Exception:
+        return None, None
+
+
 def _get_gpu_usage() -> float:
-    # pynvml — subprocess-free, works everywhere if installed
+    """Utilizzo della GPU in percentuale, -1 se non si riesce a saperlo."""
+    # NVIDIA, per prima: pynvml se installato, altrimenti NVML a mano.
     try:
         import pynvml  # type: ignore
         pynvml.nvmlInit()
@@ -81,7 +210,13 @@ def _get_gpu_usage() -> float:
     except Exception:
         pass
 
-    return _nvml_gpu()
+    da_nvml = _nvml_gpu()
+    if da_nvml >= 0:
+        return da_nvml
+
+    # AMD: stessa domanda, driver diverso.
+    uso, _ = _adl_sensori()
+    return uso if uso is not None else -1.0
 
 
 # Il sensore termico o c'e' o non c'e': una volta scoperto che manca,
@@ -160,7 +295,12 @@ def _get_gpu_temp() -> float | None:
     except Exception:
         pass
 
-    return _nvml_gpu_temp()
+    da_nvml = _nvml_gpu_temp()
+    if da_nvml is not None:
+        return da_nvml
+
+    _, gradi = _adl_sensori()
+    return gradi
 
 
 def get_metrics_snapshot() -> dict:

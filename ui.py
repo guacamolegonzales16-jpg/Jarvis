@@ -380,25 +380,35 @@ class MetricBar(QWidget):
     il modo piu' rapido di rendere inutile tutto il pannello.
     """
 
-    ALTEZZA   = 26
+    # Misure alla scala 1. A schermo intero vengono moltiplicate: vedi
+    # riscala(), piu' sotto.
+    ALTEZZA   = 30
     SPESSORE  = 2           # la riga e' sottile: e' un dato, non un grafico
+    CORPO     = 10          # corpo del testo
     INSEGUE   = 0.16        # quanto si avvicina al vero a ogni fotogramma
     PASSO_MS  = 33          # ~30 al secondo, fluido quanto basta
 
     def __init__(self, etichetta: str, parent=None):
         super().__init__(parent)
         self.etichetta = etichetta
+        self._k = 1.0
         self._bersaglio = 0.0        # dove deve arrivare (0..100)
         self._mostrato = 0.0         # dove si trova adesso
         self._testo = "N/A"
         self._noto = False           # False = misura non disponibile
-        self.setFixedHeight(self.ALTEZZA)
+        self.setFixedHeight(int(self.ALTEZZA))
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         # Il timer parte solo quando c'e' da muoversi e si ferma appena la
         # barra e' arrivata: un pannello fermo non deve costare nulla.
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._avanza)
+
+    def riscala(self, k: float) -> None:
+        """Ingrandisce tutto insieme: altezza, testo, spessore della riga."""
+        self._k = k
+        self.setFixedHeight(int(self.ALTEZZA * k))
+        self.update()
 
     # ------------------------------------------------------------------
 
@@ -407,7 +417,8 @@ class MetricBar(QWidget):
         self._noto = percento is not None
         if self._noto:
             self._bersaglio = max(0.0, min(100.0, float(percento or 0.0)))
-            self._testo = testo if testo is not None else f"{self._bersaglio:.0f}%"
+            self._testo = (testo if testo is not None
+                           else f"{self._bersaglio:.0f}")
         else:
             self._bersaglio = 0.0
             self._testo = "N/A"
@@ -429,28 +440,38 @@ class MetricBar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
+        k = self._k
 
-        # Riga di testo: etichetta a sinistra, misura a destra.
-        p.setFont(mono(8, QFont.Weight.Normal, 1.6))
-        p.setPen(C.GHOST)
-        p.drawText(QRectF(0, 0, w, 14),
+        # Riga di testo: etichetta a sinistra, misura a destra. Entrambe
+        # devono leggersi da lontano — e' un pannello che si guarda di
+        # sfuggita, non un documento.
+        alta = h - self.SPESSORE * k - 6 * k
+        p.setFont(mono(max(7, int(self.CORPO * k)), QFont.Weight.Normal, 1.4 * k))
+        p.setPen(C.white(0.62))
+        p.drawText(QRectF(0, 0, w, alta),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    self.etichetta)
-        # Il numero e' piu' acceso dell'etichetta solo se e' un numero:
-        # un N/A non deve attirare l'occhio piu' del dato che manca.
-        p.setPen(C.DIM if self._noto else C.GHOST)
-        p.drawText(QRectF(0, 0, w, 14),
+        # Il numero e' il dato: piu' acceso dell'etichetta. Un N/A invece
+        # resta smorzato — non deve attirare l'occhio piu' di una misura.
+        p.setFont(mono(max(7, int(self.CORPO * k)),
+                       QFont.Weight.Normal if self._noto else QFont.Weight.Light,
+                       0.8 * k))
+        p.setPen(C.white(0.92) if self._noto else C.white(0.34))
+        # Un filo di respiro a destra: allineato al pixel del bordo il
+        # numero sembra tagliato, e su una cifra tonda lo e' davvero.
+        p.drawText(QRectF(0, 0, w - 2 * k, alta),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    self._testo)
 
         # La riga: binario spento, e sopra la parte piena.
-        y = h - self.SPESSORE - 4
+        spessore = max(2.0, self.SPESSORE * k)
+        y = h - spessore - 3 * k
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(C.RULE)
-        p.drawRect(QRectF(0, y, w, self.SPESSORE))
+        p.drawRect(QRectF(0, y, w, spessore))
         if self._noto and self._mostrato > 0.05:
-            p.setBrush(C.white(0.78))
-            p.drawRect(QRectF(0, y, w * self._mostrato / 100.0, self.SPESSORE))
+            p.setBrush(C.white(0.86))
+            p.drawRect(QRectF(0, y, w * self._mostrato / 100.0, spessore))
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -469,6 +490,7 @@ class VoidPrompt(QWidget):
         self.setFixedHeight(30)
 
         self._text = ""
+        self._k = 1.0
         self._font = mono(13, QFont.Weight.Light)
         self._caret_on = True
         self._history: list[str] = []
@@ -477,6 +499,13 @@ class VoidPrompt(QWidget):
         self._blink = QTimer(self)
         self._blink.timeout.connect(self._toggle_caret)
         self._blink.start(530)
+
+    def riscala(self, k: float) -> None:
+        """Il testo digitato cresce con la finestra come tutto il resto."""
+        self._k = k
+        self._font = mono(max(9, int(13 * k)), QFont.Weight.Light)
+        self.setFixedHeight(int(30 * k))
+        self.update()
 
     # ---------------------------------------------------------------- API
 
@@ -814,8 +843,15 @@ class MainWindow(QMainWindow):
         "SLEEPING":  ("SOSPESO",      0.00, 0.45),
     }
 
+    # La finestra su cui sono state scelte tutte le misure. Da qui in poi
+    # e' solo una proporzione: a schermo intero non si aggiunge spazio
+    # vuoto intorno a scritte rimaste piccole, cresce tutto insieme.
+    LARGA_BASE = 1180
+    ALTA_BASE  = 820
+
     def __init__(self, face_path: str = ""):
         super().__init__()
+        self._k = 1.0
         self.setWindowTitle("V.O.I.D. — MARK XLVIII")
         self.setMinimumSize(720, 560)
         self.resize(1180, 820)
@@ -841,6 +877,7 @@ class MainWindow(QMainWindow):
 
         # --- alto: orologio e marchio ---------------------------------
         self._clock = QLabel("--:--:--", root)
+        # I corpi di base: riapplicati a ogni ridimensionamento in _riscala().
         self._clock.setFont(mono(19, QFont.Weight.ExtraLight, 7.0))
         self._clock.setStyleSheet("color: rgba(255,255,255,97);")
         self._clock.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -925,20 +962,50 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ layout
 
+    def _riscala(self, w: int, h: int) -> float:
+        """Quanto e' grande la finestra rispetto a quella di riferimento.
+
+        Si prende il lato che sta piu' stretto, cosi' niente esce dai bordi
+        quando le proporzioni cambiano. Il minimo evita che su una finestra
+        molto piccola le scritte diventino illeggibili, il massimo che su
+        un monitor enorme diventino un cartellone.
+        """
+        k = min(w / self.LARGA_BASE, h / self.ALTA_BASE)
+        k = max(0.80, min(2.20, k))
+        if abs(k - self._k) < 0.01:
+            return self._k              # niente da rifare
+        self._k = k
+
+        self._clock.setFont(mono(max(9, int(19 * k)),
+                                 QFont.Weight.ExtraLight, 7.0 * k))
+        self._mark.setFont(mono(max(7, int(8 * k)),
+                                QFont.Weight.Normal, 7.4 * k))
+        self._status.setFont(mono(max(7, int(8 * k)),
+                                  QFont.Weight.Normal, 3.4 * k))
+        self._log.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
+        self._file_hint.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
+        self._prompt.riscala(k)
+        self._riscala_pannello(k)
+        return k
+
     def resizeEvent(self, a0: QResizeEvent | None) -> None:
         super().resizeEvent(a0)
         cw = self.centralWidget()
         if cw is None:
             return
         w, h = cw.width(), cw.height()
+        k = self._riscala(w, h)
 
-        self._clock.setGeometry(0, int(h * 0.06), w, 30)
-        self._mark.setGeometry(0, int(h * 0.06) + 34, w, 14)
+        self._clock.setGeometry(0, int(h * 0.06), w, int(30 * k))
+        self._mark.setGeometry(0, int(h * 0.06) + int(34 * k), w, int(14 * k))
 
-        # In alto a sinistra: non incrocia l'orologio (centrato), la massa
-        # (al centro), l'anteprima della camera (in basso a sinistra) ne'
-        # il riquadro dei contenuti (in basso a destra).
-        self._left_panel.setGeometry(26, int(h * 0.06), 132, 190)
+        # A sinistra, all'altezza della massa: sotto l'orologio, sopra
+        # l'anteprima della camera, lontano dal riquadro dei contenuti.
+        # Centrato sulla propria altezza, cosi' resta in mezzo alla
+        # colonna qualunque sia la finestra.
+        pw = int(168 * k)
+        ph = int(210 * k)
+        self._left_panel.setGeometry(int(34 * k), (h - ph) // 2, pw, ph)
 
         # Widget più largo del disegno: le sillabe forti hanno spazio per
         # espandersi senza toccare i bordi. Centro un po' più in alto del
@@ -951,13 +1018,14 @@ class MainWindow(QMainWindow):
 
         # Anteprima camera spostata a sinistra: l'angolo in basso a destra
         # è ora occupato dal riquadro dei contenuti.
-        self._cam.setGeometry(20, h - 210, 240, 180)
+        self._cam.setGeometry(int(20 * k), h - int(210 * k),
+                              int(240 * k), int(180 * k))
 
         # Riquadro dei contenuti: in basso a destra, di dimensioni normali,
         # non più un pannello centrale che copre la massa.
-        margine = 22
-        vw = max(320, min(470, int(w * 0.34)))
-        vh = max(240, min(430, int(h * 0.46)))
+        margine = int(22 * k)
+        vw = max(int(320 * k), min(int(470 * k), int(w * 0.34)))
+        vh = max(int(240 * k), min(int(430 * k), int(h * 0.46)))
         self._content_veil.setGeometry(w - vw - margine, h - vh - margine, vw, vh)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
         self._setup_veil.setGeometry((w - 430) // 2, (h - 320) // 2, 430, 320)
@@ -976,25 +1044,35 @@ class MainWindow(QMainWindow):
         colonna.setContentsMargins(0, 0, 0, 0)
         colonna.setSpacing(2)
 
-        titolo = QLabel("SYS MONITOR", pannello)
-        titolo.setFont(mono(7, QFont.Weight.Normal, 2.6))
-        titolo.setStyleSheet("color: rgba(255,255,255,41);")
-        colonna.addWidget(titolo)
-        colonna.addSpacing(6)
+        self._panel_title = QLabel("SYS MONITOR", pannello)
+        self._panel_title.setStyleSheet("color: rgba(255,255,255,80);")
+        colonna.addWidget(self._panel_title)
+        colonna.addSpacing(8)
 
         # L'ordine e' quello in cui si guardano: prima quanto lavorano,
         # poi quanto scottano, poi quanta memoria resta.
-        self._bar_cpu      = MetricBar("CPU", pannello)
-        self._bar_gpu      = MetricBar("GPU", pannello)
+        # L'unita' sta nell'etichetta, cosi' il numero a destra resta
+        # nudo e si legge in un colpo d'occhio.
+        self._bar_cpu      = MetricBar("CPU %", pannello)
+        self._bar_gpu      = MetricBar("GPU %", pannello)
         self._bar_cpu_temp = MetricBar("CPU °C", pannello)
         self._bar_gpu_temp = MetricBar("GPU °C", pannello)
-        self._bar_ram      = MetricBar("RAM", pannello)
+        self._bar_ram      = MetricBar("RAM %", pannello)
 
-        for barra in (self._bar_cpu, self._bar_gpu, self._bar_cpu_temp,
-                      self._bar_gpu_temp, self._bar_ram):
+        self._barre = (self._bar_cpu, self._bar_gpu, self._bar_cpu_temp,
+                       self._bar_gpu_temp, self._bar_ram)
+        for barra in self._barre:
             colonna.addWidget(barra)
         colonna.addStretch()
+        self._riscala_pannello(1.0)
         return pannello
+
+    def _riscala_pannello(self, k: float) -> None:
+        """Il pannello cresce con la finestra, tutto insieme."""
+        self._panel_title.setFont(mono(max(7, int(9 * k)),
+                                       QFont.Weight.Normal, 2.4 * k))
+        for barra in self._barre:
+            barra.riscala(k)
 
     def set_metrics(self, misure: dict) -> None:
         """Aggiorna le cinque barre. Le chiavi mancanti valgono N/A."""
@@ -1003,7 +1081,7 @@ class MainWindow(QMainWindow):
             if valore is None:
                 return None, None
             v = float(valore)
-            return max(0.0, min(100.0, (v - 30.0) / 0.70)), f"{v:.0f}°"
+            return max(0.0, min(100.0, (v - 30.0) / 0.70)), f"{v:.0f}"
 
         self._bar_cpu.set_value(misure.get("cpu_percent"))
         self._bar_gpu.set_value(misure.get("gpu_percent"))
@@ -1027,10 +1105,11 @@ class MainWindow(QMainWindow):
         if self._content_veil.isVisible():
             libero = max(280, self._content_veil.x() - 30)
 
-        self._file_hint.setGeometry(0, int(h * 0.685), libero, 16)
-        self._prompt.setGeometry(0, int(h * 0.72), libero, 30)
-        self._status.setGeometry(0, int(h * 0.78), libero, 14)
-        self._log.setGeometry(0, int(h * 0.83), libero, 64)
+        k = self._k
+        self._file_hint.setGeometry(0, int(h * 0.685), libero, int(16 * k))
+        self._prompt.setGeometry(0, int(h * 0.72), libero, int(30 * k))
+        self._status.setGeometry(0, int(h * 0.78), libero, int(14 * k))
+        self._log.setGeometry(0, int(h * 0.83), libero, int(64 * k))
 
     # ------------------------------------------------------------- stato
 

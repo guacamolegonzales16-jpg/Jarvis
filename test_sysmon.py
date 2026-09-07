@@ -126,15 +126,16 @@ check("None resta N/A", barra._testo == "N/A" and barra._noto is False)
 check("e la barra resta vuota", barra._bersaglio == 0.0)
 
 barra.set_value(64.0)
-check("un numero diventa percentuale", barra._testo == "64%")
+check("il numero resta nudo: l'unita' sta nell'etichetta",
+      barra._testo == "64", barra._testo)
 check("ed è noto", barra._noto is True)
 
 barra.set_value(150.0)
 check("sopra il fondo scala si ferma a 100", barra._bersaglio == 100.0)
 barra.set_value(-20.0)
 check("sotto lo zero si ferma a zero", barra._bersaglio == 0.0)
-barra.set_value(41.0, "41°")
-check("il testo si può imporre", barra._testo == "41°")
+barra.set_value(41.0, "41 gradi")
+check("il testo si può imporre", barra._testo == "41 gradi")
 
 print("--- 6. la barra insegue, non salta ---")
 b = U.MetricBar("GPU")
@@ -172,7 +173,10 @@ barre = [win._bar_cpu, win._bar_gpu, win._bar_cpu_temp,
 check("sono cinque", len(barre) == 5)
 etichette = [b.etichetta for b in barre]
 check("nell'ordine giusto",
-      etichette == ["CPU", "GPU", "CPU °C", "GPU °C", "RAM"], str(etichette))
+      etichette == ["CPU %", "GPU %", "CPU °C", "GPU °C", "RAM %"],
+      str(etichette))
+check("ogni etichetta porta la sua unità",
+      all("%" in e or "°C" in e for e in etichette))
 check("NET non c'è più", "NET" not in etichette)
 sorgente_ui = Path("ui.py").read_text(encoding="utf-8")
 check("nemmeno nel codice", 'MetricBar("NET"' not in sorgente_ui)
@@ -197,11 +201,11 @@ check("nemmeno un foglio di stile sulle barre",
 print("--- 9. le misure arrivano alle barre giuste ---")
 win.set_metrics({"cpu_percent": 31.0, "gpu_percent": 82.0, "ram_percent": 55.0,
                  "cpu_temp_c": 65.0, "gpu_temp_c": 44.0})
-check("CPU", win._bar_cpu._bersaglio == 31.0 and win._bar_cpu._testo == "31%")
+check("CPU", win._bar_cpu._bersaglio == 31.0 and win._bar_cpu._testo == "31")
 check("GPU", win._bar_gpu._bersaglio == 82.0)
-check("RAM", win._bar_ram._bersaglio == 55.0 and win._bar_ram._testo == "55%")
-check("temperatura CPU in gradi", win._bar_cpu_temp._testo == "65°")
-check("temperatura GPU in gradi", win._bar_gpu_temp._testo == "44°")
+check("RAM", win._bar_ram._bersaglio == 55.0 and win._bar_ram._testo == "55")
+check("temperatura CPU", win._bar_cpu_temp._testo == "65")
+check("temperatura GPU", win._bar_gpu_temp._testo == "44")
 check("i gradi riempiono in proporzione",
       win._bar_cpu_temp._bersaglio > win._bar_gpu_temp._bersaglio,
       f"({win._bar_cpu_temp._bersaglio:.0f} vs {win._bar_gpu_temp._bersaglio:.0f})")
@@ -210,7 +214,7 @@ win.set_metrics({"cpu_percent": 12.0})
 check("le misure che mancano diventano N/A",
       all(b._testo == "N/A" for b in (win._bar_gpu, win._bar_ram,
                                       win._bar_cpu_temp, win._bar_gpu_temp)))
-check("e quella presente no", win._bar_cpu._testo == "12%")
+check("e quella presente no", win._bar_cpu._testo == "12")
 
 win.set_metrics({})
 check("uno scatto vuoto non fa danni",
@@ -226,6 +230,82 @@ check("la lettura non blocca il loop",
       "await asyncio.to_thread(get_metrics_snapshot)" in compatto)
 check("il passaggio alla UI è thread-safe",
       "_metrics_sig" in sorgente_ui and "def set_metrics" in sorgente_ui)
+
+print("--- 11. NVIDIA e AMD, tutte e due ---")
+check("la strada NVIDIA c'è", "pynvml" in corpo and "_nvml_gpu" in corpo)
+check("la strada AMD c'è", "atiadlxx.dll" in corpo)
+check("l'utilizzo prova NVIDIA e poi AMD",
+      "_adl_sensori()" in corpo.split("def _get_gpu_usage", 1)[1][:900])
+check("la temperatura prova NVIDIA e poi AMD",
+      "_adl_sensori()" in corpo.split("def _get_gpu_temp", 1)[1][:900])
+check("legge i sensori giusti del registro AMD",
+      "_ADL_TEMPERATURE_EDGE = 8" in corpo and "_ADL_ACTIVITY_GFX = 19" in corpo)
+check("apre il driver una volta sola", "_adl_ok is not None" in corpo)
+check("se non c'è nessuna delle due, resta None",
+      "return gradi" in corpo)
+
+uso, gradi = SM._adl_sensori()
+if uso is None and gradi is None:
+    print("  --   nessuna Radeon su questo computer (o driver non disponibile)")
+else:
+    check("l'utilizzo della Radeon è una percentuale",
+          uso is not None and 0 <= uso <= 100, str(uso))
+    check("la temperatura della Radeon è plausibile",
+          gradi is not None and 5 < gradi < 120, str(gradi))
+
+print("--- 12. tutto cresce insieme ---")
+b = U.MetricBar("CPU %")
+alta_1 = b.height()
+b.riscala(2.0)
+check("la barra raddoppia in altezza", b.height() == alta_1 * 2,
+      f"({alta_1} -> {b.height()})")
+b.riscala(1.0)
+check("e torna com'era", b.height() == alta_1)
+
+grande = U.MainWindow()
+grande.show()                      # senza, la disposizione non avviene mai
+grande.resize(1180, 820)
+_app.processEvents()
+k_base = grande._k
+piccolo_prompt = grande._prompt.height()
+pannello_base = grande._left_panel.height()
+
+grande.resize(2000, 1400)
+_app.processEvents()
+check("la scala cresce con la finestra", grande._k > k_base,
+      f"({k_base:.2f} -> {grande._k:.2f})")
+check("il prompt cresce", grande._prompt.height() > piccolo_prompt)
+check("il pannello cresce", grande._left_panel.height() > pannello_base)
+check("le barre crescono con lui",
+      all(b._k == grande._k for b in grande._barre))
+
+grande.resize(600, 420)
+_app.processEvents()
+check("rimpicciolendo non sparisce", grande._k >= 0.80, f"({grande._k:.2f})")
+check("e nemmeno diventa un cartellone",
+      U.MainWindow.LARGA_BASE > 0 and grande._k <= 2.20)
+
+print("--- 13. dove sta il pannello ---")
+finestra = U.MainWindow()
+finestra.show()
+finestra.resize(1180, 820)
+_app.processEvents()
+centrale = finestra.centralWidget()
+assert centrale is not None
+larga, alta = centrale.width(), centrale.height()
+p_geo = finestra._left_panel.geometry()
+centro_pannello = p_geo.y() + p_geo.height() / 2
+check("è a sinistra", p_geo.x() < larga * 0.15, f"(x={p_geo.x()} su {larga})")
+check("è centrato in verticale",
+      abs(centro_pannello - alta / 2) < 12,
+      f"(centro {centro_pannello:.0f} su {alta / 2:.0f})")
+check("sta sotto l'orologio",
+      p_geo.y() > finestra._clock.geometry().bottom(), f"(y={p_geo.y()})")
+check("non tocca l'anteprima della camera",
+      p_geo.bottom() < finestra._cam.geometry().top(),
+      f"({p_geo.bottom()} vs {finestra._cam.geometry().top()})")
+check("non arriva sotto al prompt",
+      p_geo.right() < larga * 0.5)
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
