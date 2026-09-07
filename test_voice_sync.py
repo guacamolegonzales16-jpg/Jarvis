@@ -12,7 +12,7 @@ assicura_utf8()
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-from PyQt6.QtGui import QImage  # noqa: E402
+from PyQt6.QtGui import QImage, QPainter  # noqa: E402
 
 import main as M  # noqa: E402
 import ui as U  # noqa: E402
@@ -176,6 +176,93 @@ for _ in range(60):
     mesh.render(target)
 dt = (time.perf_counter() - t0) / 60
 check("resta ampiamente entro il frame", dt < 0.022, f"({dt*1000:.1f} ms/frame)")
+
+print("--- 9. la cadenza si adatta a quel che succede ---")
+# La massa costava il 37% di un core in continuazione, anche ferma. Da
+# ferma ruota lentissima: disegnarla 45 volte al secondo era spreco.
+m = U.FlowMesh()
+m._floor = 0.0
+m._energy = 0.0
+m._voice = 0.0
+m._voice_q.clear()
+m._tick()
+check("da ferma rallenta", m._timer.interval() == U.FlowMesh.FRAME_MS_CALMO,
+      f"({m._timer.interval()} ms)")
+
+m.push_voice([0.5] * 3)
+m._tick()
+check("quando parla torna piena", m._timer.interval() == U.FlowMesh.FRAME_MS,
+      f"({m._timer.interval()} ms)")
+
+m2 = U.FlowMesh()
+m2._floor = 0.0
+m2.bump(0.9)
+m2._tick()
+check("anche quando si scrive", m2._timer.interval() == U.FlowMesh.FRAME_MS)
+
+for _ in range(500):
+    m2._tick()
+check("e torna a riposo da sola",
+      m2._timer.interval() == U.FlowMesh.FRAME_MS_CALMO)
+check("la cadenza ridotta e' davvero piu' lenta",
+      U.FlowMesh.FRAME_MS_CALMO > U.FlowMesh.FRAME_MS)
+
+print("--- 10. rallentare non rallenta il movimento ---")
+# Il punto della modifica: se il movimento dipendesse dai fotogrammi,
+# a 24 al secondo la massa ruoterebbe alla meta' della velocita'.
+
+
+def dopo_un_secondo(intervallo: int, attributo: str, partenza: float = 0.0):
+    mm = U.FlowMesh()
+    mm._scegli_cadenza = lambda: None          # type: ignore[method-assign]
+    mm._timer.setInterval(intervallo)
+    mm._floor = 0.0
+    mm._energy = partenza
+    for _ in range(round(1000 / intervallo)):
+        mm._tick()
+    return getattr(mm, attributo)
+
+
+veloce = dopo_un_secondo(U.FlowMesh.FRAME_MS, "_rot_y")
+lento = dopo_un_secondo(U.FlowMesh.FRAME_MS_CALMO, "_rot_y")
+check("la rotazione e' la stessa a entrambe le cadenze",
+      abs(veloce - lento) / veloce < 0.06,
+      f"({veloce:.5f} vs {lento:.5f})")
+
+veloce = dopo_un_secondo(U.FlowMesh.FRAME_MS, "_energy", 1.0)
+lento = dopo_un_secondo(U.FlowMesh.FRAME_MS_CALMO, "_energy", 1.0)
+check("e anche il decadimento dell'energia",
+      abs(veloce - lento) / veloce < 0.06,
+      f"({veloce:.5f} vs {lento:.5f})")
+
+print("--- 11. la scia dura uguale ---")
+# Il velo nero si applica una volta per fotogramma: a meta' dei
+# fotogrammi, con lo stesso velo, la scia durerebbe il doppio.
+resti = []
+for intervallo in (U.FlowMesh.FRAME_MS, U.FlowMesh.FRAME_MS_CALMO):
+    mm = U.FlowMesh()
+    mm._timer.setInterval(intervallo)
+    velo = mm._velo_scia() / 255.0
+    resti.append((1 - velo) ** (250.0 / intervallo))
+check("dopo 250 ms ne resta la stessa quantita'",
+      abs(resti[0] - resti[1]) < 0.01, f"({resti[0]:.4f} vs {resti[1]:.4f})")
+mm = U.FlowMesh()
+mm._timer.setInterval(U.FlowMesh.FRAME_MS_CALMO)
+check("alla cadenza ridotta il velo e' piu' opaco",
+      mm._velo_scia() > 82, f"({mm._velo_scia()})")
+
+print("--- 12. i punti non si riallocano ogni fotogramma ---")
+m3 = U.FlowMesh()
+m3.resize(700, 700)
+primo = m3._pts[0][0]
+img3 = QImage(700, 700, QImage.Format.Format_RGB32)
+pp = QPainter(img3)
+m3._draw_mesh(pp, 700, 700)
+pp.end()
+check("la griglia e' la stessa di prima", m3._pts[0][0] is primo)
+check("ed e' della misura giusta",
+      len(m3._pts) == U.NLAT + 1 and len(m3._pts[0]) == U.NLON)
+check("i punti sono stati aggiornati", primo.x() != 0.0 or primo.y() != 0.0)
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

@@ -64,6 +64,14 @@ class Diario:
 
     def _prepara(self) -> bool:
         with self._lock, self._conn:
+            # SQLite di norma aspetta che il disco confermi ogni singola
+            # scrittura. Per un registro di conversazioni non serve: nel
+            # caso peggiore — la corrente che va via nell'istante esatto —
+            # si perdono le ultime battute, non l'archivio. In cambio la
+            # scrittura costa un terzo, e queste sono chiamate che
+            # avvengono mentre V.O.I.D. sta parlando.
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("""
                 CREATE TABLE IF NOT EXISTS scambi (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

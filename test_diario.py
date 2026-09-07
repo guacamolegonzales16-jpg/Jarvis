@@ -161,8 +161,15 @@ check("e smistato", 'name == "conversazioni"' in sorgente)
 check("e importato", "from actions.conversazioni import conversazioni"
       in " ".join(sorgente.split()))
 check("le battute dell'utente vengono scritte",
-      'diario().annota("utente"' in compatto)
-check("e anche le risposte", 'diario().annota("void"' in compatto)
+      'self._annota("utente", full_in)' in compatto)
+check("e anche le risposte", 'self._annota("void", full_out)' in compatto)
+# La scrittura su disco costava fino a 11 ms, e stava sul loop che
+# alimenta l'audio: un singhiozzo proprio mentre V.O.I.D. sta per parlare.
+check("ma non sul loop dell'audio",
+      "asyncio.to_thread(diario().annota" in compatto)
+check("e senza aspettare il disco a ogni riga",
+      "PRAGMA synchronous=NORMAL"
+      in Path("core/diario.py").read_text(encoding="utf-8"))
 check("il passato entra nel prompt", "per_il_prompt()" in compatto)
 check("l'archivio non finisce nel repository",
       "conversazioni.db" in Path(".gitignore").read_text(encoding="utf-8"))

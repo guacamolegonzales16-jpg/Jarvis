@@ -86,6 +86,27 @@ _ADL_VENDOR_AMD = 1002
 _ADL_TEMPERATURE_EDGE = 8
 _ADL_ACTIVITY_GFX = 19
 
+# None = mai provato. Dopo il primo tentativo si sa, e non si ritenta:
+# un pacchetto non si installa da solo mentre il programma gira.
+_pynvml: Any = None
+_pynvml_provato: bool = False
+
+
+def _prendi_pynvml() -> Any:
+    """Il modulo NVIDIA, se c'e'. Il tentativo si fa una volta sola."""
+    global _pynvml, _pynvml_provato
+    if _pynvml_provato:
+        return _pynvml
+    _pynvml_provato = True
+    try:
+        import pynvml  # type: ignore
+        pynvml.nvmlInit()
+        _pynvml = pynvml
+    except Exception:
+        _pynvml = None
+    return _pynvml
+
+
 _adl_lib: Any = None
 _adl_ctx: Any = None
 _adl_indice: int = -1
@@ -202,20 +223,20 @@ def _adl_sensori() -> tuple[float | None, float | None]:
 def _get_gpu_usage() -> float:
     """Utilizzo della GPU in percentuale, -1 se non si riesce a saperlo."""
     # NVIDIA, per prima: pynvml se installato, altrimenti NVML a mano.
-    try:
-        import pynvml  # type: ignore
-        pynvml.nvmlInit()
-        h = pynvml.nvmlDeviceGetHandleByIndex(0)
-        return float(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
-    except Exception:
-        pass
+    nv = _prendi_pynvml()
+    if nv is not None:
+        try:
+            h = nv.nvmlDeviceGetHandleByIndex(0)
+            return float(nv.nvmlDeviceGetUtilizationRates(h).gpu)
+        except Exception:
+            pass
 
     da_nvml = _nvml_gpu()
     if da_nvml >= 0:
         return da_nvml
 
     # AMD: stessa domanda, driver diverso.
-    uso, _ = _adl_sensori()
+    uso, _ = _adl_recenti()
     return uso if uso is not None else -1.0
 
 
@@ -463,21 +484,37 @@ def _nvml_gpu_temp() -> float | None:
 
 def _get_gpu_temp() -> float | None:
     """Temperatura della GPU in gradi, oppure None se non e' leggibile."""
-    try:
-        import pynvml  # type: ignore
-        pynvml.nvmlInit()
-        h = pynvml.nvmlDeviceGetHandleByIndex(0)
-        return float(pynvml.nvmlDeviceGetTemperature(
-            h, pynvml.NVML_TEMPERATURE_GPU))
-    except Exception:
-        pass
+    nv = _prendi_pynvml()
+    if nv is not None:
+        try:
+            h = nv.nvmlDeviceGetHandleByIndex(0)
+            return float(nv.nvmlDeviceGetTemperature(
+                h, nv.NVML_TEMPERATURE_GPU))
+        except Exception:
+            pass
 
     da_nvml = _nvml_gpu_temp()
     if da_nvml is not None:
         return da_nvml
 
-    _, gradi = _adl_sensori()
+    _, gradi = _adl_recenti()
     return gradi
+
+
+# I sensori AMD arrivano tutti insieme da una query sola: chiederli due
+# volte nello stesso scatto e' lavoro doppio per lo stesso risultato.
+_adl_ultima: tuple[float, tuple[float | None, float | None]] = (0.0, (None, None))
+_ADL_VALIDA_S = 0.5
+
+
+def _adl_recenti() -> tuple[float | None, float | None]:
+    global _adl_ultima
+    adesso = time.monotonic()
+    if adesso - _adl_ultima[0] < _ADL_VALIDA_S:
+        return _adl_ultima[1]
+    valori = _adl_sensori()
+    _adl_ultima = (adesso, valori)
+    return valori
 
 
 def get_metrics_snapshot() -> dict:

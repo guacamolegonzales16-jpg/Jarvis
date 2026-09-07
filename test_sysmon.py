@@ -235,9 +235,9 @@ print("--- 11. NVIDIA e AMD, tutte e due ---")
 check("la strada NVIDIA c'è", "pynvml" in corpo and "_nvml_gpu" in corpo)
 check("la strada AMD c'è", "atiadlxx.dll" in corpo)
 check("l'utilizzo prova NVIDIA e poi AMD",
-      "_adl_sensori()" in corpo.split("def _get_gpu_usage", 1)[1][:900])
+      "_adl_recenti()" in corpo.split("def _get_gpu_usage", 1)[1][:900])
 check("la temperatura prova NVIDIA e poi AMD",
-      "_adl_sensori()" in corpo.split("def _get_gpu_temp", 1)[1][:900])
+      "_adl_recenti()" in corpo.split("def _get_gpu_temp", 1)[1][:900])
 check("legge i sensori giusti del registro AMD",
       "_ADL_TEMPERATURE_EDGE = 8" in corpo and "_ADL_ACTIVITY_GFX = 19" in corpo)
 check("apre il driver una volta sola", "_adl_ok is not None" in corpo)
@@ -403,6 +403,41 @@ else:
     misure = SM.get_metrics_snapshot()
     check("finisce nello scatto per il pannello",
           misure["cpu_temp_c"] is not None, str(misure["cpu_temp_c"]))
+
+print("--- 16. le letture non sprecano lavoro ---")
+# Il modulo NVIDIA veniva cercato su disco a OGNI chiamata: se non c'e',
+# ogni lettura pagava un ImportError. Due volte per scatto, cioe' piu'
+# della meta' del costo dello scatto intero.
+check("il modulo NVIDIA si cerca una volta sola",
+      "_pynvml_provato" in corpo and "def _prendi_pynvml" in corpo)
+check("e non si ritenta", "if _pynvml_provato:" in corpo)
+SM._pynvml_provato = False
+SM._prendi_pynvml()
+check("dopo il primo tentativo risulta provato", SM._pynvml_provato is True)
+
+# I sensori AMD arrivano tutti insieme: chiederli due volte nello stesso
+# scatto e' la stessa query fatta due volte.
+check("le due letture AMD condividono il risultato",
+      "_adl_recenti" in corpo and "_ADL_VALIDA_S" in corpo)
+
+chiamate = []
+_vero_adl = SM._adl_sensori
+SM._adl_sensori = lambda: chiamate.append(1) or (10.0, 40.0)   # type: ignore[assignment]
+SM._adl_ultima = (0.0, (None, None))
+SM.get_metrics_snapshot()
+check("uno scatto interroga il driver una volta sola", len(chiamate) == 1,
+      f"({len(chiamate)} volte)")
+SM._adl_sensori = _vero_adl                                    # type: ignore[assignment]
+SM._adl_ultima = (0.0, (None, None))
+
+import time as _t  # noqa: E402
+
+SM.get_metrics_snapshot()
+_t0 = _t.perf_counter()
+for _ in range(20):
+    SM.get_metrics_snapshot()
+medio = (_t.perf_counter() - _t0) / 20 * 1000
+check("uno scatto costa pochissimo", medio < 1.5, f"({medio:.2f} ms, era 3.26)")
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

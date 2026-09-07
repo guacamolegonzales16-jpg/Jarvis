@@ -10,6 +10,8 @@ config/certs/
 memory/long_term.json
 # Tutto quello che vi siete detti: sta su questo computer e basta
 memory/conversazioni.db
+memory/conversazioni.db-wal
+memory/conversazioni.db-shm
 *.db
 *.db-wal
 *.db-shm

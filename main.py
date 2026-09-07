@@ -1029,6 +1029,12 @@ class JarvisLive:
             self._loop
         )
 
+    def _annota(self, chi: str, testo: str) -> None:
+        """Scrive nel diario senza far aspettare nessuno."""
+        in_sottofondo(
+            asyncio.to_thread(diario().annota, chi, testo, self._sessione_id),
+            f"diario:{chi}")
+
     def _riapri_dopo_risposta(self) -> None:
         """V.O.I.D. ha finito di parlare: da qui partono gli otto secondi.
 
@@ -1799,10 +1805,12 @@ class JarvisLive:
                             full_in = " ".join(in_buf).strip()
                             if full_in:
                                 self.ui.write_log(f"You: {full_in}")
-                                # Nel diario: fra un mese si potra' ancora
-                                # chiedere "cosa ti avevo detto".
-                                diario().annota("utente", full_in,
-                                                self._sessione_id)
+                                # Nel diario, ma FUORI dal loop: scrivere
+                                # su disco qui vorrebbe dire fermare per
+                                # qualche millisecondo la coda che
+                                # alimenta l'audio, proprio mentre
+                                # V.O.I.D. sta per parlare.
+                                self._annota("utente", full_in)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -1819,8 +1827,7 @@ class JarvisLive:
                             full_out = " ".join(out_buf).strip()
                             if full_out:
                                 self.ui.write_log(f"V.O.I.D.: {full_out}")
-                                diario().annota("void", full_out,
-                                                self._sessione_id)
+                                self._annota("void", full_out)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",

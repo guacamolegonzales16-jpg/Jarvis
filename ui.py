@@ -171,7 +171,17 @@ class FlowMesh(QWidget):
     # Quanta energia aggiunge un tasto, e quanto decade a ogni frame.
     KEY_BUMP   = 0.22
     DECAY      = 0.965
-    FRAME_MS   = 22          # ~45 fps: fluido, senza divorare la CPU
+
+    # Due cadenze. Quando V.O.I.D. parla o l'utente scrive la massa si
+    # muove davvero e serve tutta la fluidita'; quando non succede niente
+    # ruota lentissima, e disegnarla quarantacinque volte al secondo
+    # significa bruciare piu' di un terzo di un core per un movimento che
+    # a ventiquattro si vede identico.
+    # Perche' si veda identico, pero', il movimento deve dipendere dal
+    # TEMPO e non dal numero di fotogrammi: e' il senso di _tick qui sotto.
+    FRAME_MS       = 22      # ~45 al secondo, mentre succede qualcosa
+    FRAME_MS_CALMO = 42      # ~24 al secondo, da fermi
+    RIFERIMENTO_MS = 22.0    # la cadenza su cui sono tarati i numeri
 
     # Inviluppo vocale: quanti campioni al massimo si accodano prima di
     # scartare i più vecchi. Oltre questa soglia l'immagine resterebbe
@@ -197,6 +207,10 @@ class FlowMesh(QWidget):
         # thread audio, viene consumato da quello Qt, senza lock.
         self._voice_q: deque[float] = deque()
         self._voice = 0.0
+
+        # La griglia dei punti, allocata una volta e poi solo aggiornata.
+        self._pts = [[QPointF() for _ in range(NLON)]
+                     for _ in range(NLAT + 1)]
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -235,20 +249,35 @@ class FlowMesh(QWidget):
     # ------------------------------------------------------------- ciclo
 
     def _tick(self) -> None:
-        self._energy = max(self._floor, self._energy * self.DECAY)
+        # Quanto e' passato davvero, in multipli della cadenza di
+        # riferimento: cosi' rallentare il timer rallenta il consumo, non
+        # l'animazione.
+        passo = self._timer.interval() / self.RIFERIMENTO_MS
+
+        self._energy = max(self._floor, self._energy * self.DECAY ** passo)
 
         # Un campione di inviluppo per frame: è così che il movimento
-        # resta agganciato al ritmo del parlato.
+        # resta agganciato al ritmo del parlato. Da fermi la coda è
+        # vuota e non cambia nulla.
         raw = self._voice_q.popleft() if self._voice_q else 0.0
         target = min(1.0, (raw * self.VOICE_GAIN) ** self.VOICE_CURVE) if raw > 0 else 0.0
         # Attacco rapido sulle sillabe, rilascio morbido sulle pause.
-        k = 0.55 if target > self._voice else 0.16
+        k = min(1.0, (0.55 if target > self._voice else 0.16) * passo)
         self._voice += (target - self._voice) * k
 
         e = self._energy
-        self._t += 0.012 + e * 0.022 + self._voice * 0.030
-        self._rot_y += 0.0022 + e * 0.010
+        self._t += (0.012 + e * 0.022 + self._voice * 0.030) * passo
+        self._rot_y += (0.0022 + e * 0.010) * passo
+        self._scegli_cadenza()
         self.update()
+
+    def _scegli_cadenza(self) -> None:
+        """Piena quando c'e' movimento, ridotta quando non ce n'e'."""
+        in_movimento = (self._voice > 0.01 or bool(self._voice_q)
+                        or self._energy > self._floor + 0.01)
+        voluta = self.FRAME_MS if in_movimento else self.FRAME_MS_CALMO
+        if self._timer.interval() != voluta:
+            self._timer.setInterval(voluta)
 
     def resizeEvent(self, a0: QResizeEvent | None) -> None:
         self._buffer = None      # il buffer si ricrea alla misura giusta
@@ -279,7 +308,9 @@ class FlowMesh(QWidget):
         bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         # Scia: il nero semitrasparente lascia un residuo di ~250 ms.
-        bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, 82))
+        # Con meno fotogrammi al secondo ne servono di piu' opachi, o la
+        # scia durerebbe il doppio e si vedrebbe la differenza.
+        bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, self._velo_scia()))
 
         self._draw_mesh(bp, w, h)
         bp.end()
@@ -287,6 +318,17 @@ class FlowMesh(QWidget):
         p = QPainter(self)
         p.drawImage(0, 0, buf)
         p.end()
+
+    def _velo_scia(self) -> int:
+        """Opacita' del velo nero, tarata sulla cadenza attuale.
+
+        La quantita' di scia che resta dopo un secondo e' (1-a) elevato al
+        numero di fotogrammi: per tenerla uguale cambiando cadenza, `a`
+        va ricalcolato invece che lasciato fisso.
+        """
+        base = 82 / 255.0
+        passo = self._timer.interval() / self.RIFERIMENTO_MS
+        return max(1, min(255, round((1.0 - (1.0 - base) ** passo) * 255)))
 
     def _draw_mesh(self, p: QPainter, w: int, h: int) -> None:
         e = self._energy
@@ -320,12 +362,16 @@ class FlowMesh(QWidget):
         sy = cy + ry * persp
         depth = np.clip((rz + radius) / (2.0 * radius), 0.0, 1.0)
 
-        # Un solo passaggio di conversione: i QPointF si riusano per
-        # linee e nodi, così non si allocano due volte.
-        pts = [
-            [QPointF(float(sx[i, j]), float(sy[i, j])) for j in range(NLON)]
-            for i in range(NLAT + 1)
-        ]
+        # I punti si riusano da un fotogramma all'altro invece di
+        # allocarne millecinquecento nuovi ogni volta, e le coordinate si
+        # portano fuori da numpy in un colpo solo: prenderle una per una
+        # con float(sx[i, j]) costava piu' del doppio.
+        lx, ly = sx.tolist(), sy.tolist()
+        pts = self._pts
+        for riga, rx, ry in zip(pts, lx, ly, strict=True):
+            for punto, x, y in zip(riga, rx, ry, strict=True):
+                punto.setX(x)
+                punto.setY(y)
 
         g = self._gain
 
