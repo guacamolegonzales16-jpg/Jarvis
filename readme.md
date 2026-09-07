@@ -74,6 +74,18 @@ The system prompt now enforces: **Turkish → efendim**, **English → sir**, ne
 ### 🪟 Zero Terminal Windows
 A subprocess monkey-patch at startup sets `CREATE_NO_WINDOW` on every child process launched by the app. No PowerShell, no CMD, no terminal flash — ever. Applies to all actions including reminders, system commands, and scheduler calls.
 
+### 🧰 PC Tweaks
+Ask V.O.I.D. to speed the computer up and it reports what it found, then
+applies it once you agree. It only removes work the machine does that
+nobody asked for — Start-menu advertising, background game recording,
+interface delays, months-old temporary files — and every change is
+written down before it is made, so "undo the tweaks" puts it all back.
+
+It deliberately never touches antivirus, firewall, UAC, Windows Update,
+SmartScreen, the recycle bin, or anything that raises power draw or
+temperature. The one setting that would (the power plan) is reported and
+left alone unless you ask for it by name.
+
 ### 👂 Wake Word
 V.O.I.D. stays silent until you call it by name: say **"ok void"**, then
 speak. Nothing reaches Gemini before that — the phrase is recognised
@@ -130,6 +142,7 @@ Mark XLVIII/
 ├── setup_spotify.py         # Links a Spotify account (run once)
 ├── run_tests.py             # Runs every test_*.py suite and summarises
 ├── bench_wake_word.py       # Measures wake-word recall against synthetic speech
+│
 ├── actions/
 │   ├── web_search.py        # Gemini + DDG parallel search (news, research, price, compare)
 │   ├── screen_processor.py  # Screen capture & webcam vision via Gemini Live
@@ -141,7 +154,8 @@ Mark XLVIII/
 │   ├── browser_control.py   # Web browser control
 │   ├── file_controller.py   # File system operations
 │   ├── file_processor.py    # Document reading and summarization
-│   ├── send_message.py      # Messaging integration
+│   ├── send_message.py      # Messaging integration (focuses an already-open app)
+│   ├── pc_tweaks.py         # Reversible PC tuning — analyse, apply, undo
 │   ├── weather_report.py    # Live weather data
 │   ├── flight_finder.py     # Flight search
 │   ├── youtube_video.py     # YouTube playback control

@@ -43,6 +43,7 @@ from memory.memory_manager import (
 from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
+from actions.pc_tweaks         import pc_tweaks
 from actions.spotify_control   import known_names, spotify_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
@@ -563,6 +564,54 @@ TOOL_DECLARATIONS = [
             "kamerayı kapat, kapat, creepy, etc."
         ),
         "parameters": {"type": "OBJECT", "properties": {}, "required": []}
+    },
+    {
+        "name": "pc_tweaks",
+        "description": (
+            "Regola il computer per renderlo piu' svelto: analizza cosa si "
+            "puo' migliorare, applica le regolazioni, o annulla quelle gia' "
+            "fatte. Usa questo tool quando l'utente chiede di ottimizzare, "
+            "velocizzare, sistemare, pulire o 'migliorare' il PC, quando "
+            "chiede perche' il computer va piano, o quando chiede di "
+            "rimettere com'era qualcosa che avevi cambiato.\n"
+            "Tocca solo cose reversibili e ininfluenti su temperatura, "
+            "consumi e sicurezza: non spegne mai antivirus, firewall, "
+            "controllo account utente o aggiornamenti, e non svuota il "
+            "cestino.\n"
+            "IMPORTANTE: se l'utente chiede genericamente di ottimizzare, "
+            "chiama prima action='analizza' e riferisci cosa si puo' fare; "
+            "chiama action='applica' solo dopo che ha detto di procedere, "
+            "oppure subito se te lo ha gia' chiesto esplicitamente "
+            "('fallo', 'ottimizza e basta', 'procedi')."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "analizza (guarda e riferisce, non cambia niente) | "
+                        "applica (esegue le regolazioni sicure) | "
+                        "ripristina (rimette tutto com'era prima) | "
+                        "elenco (dice cosa sa fare e cosa non tocca)"
+                    ),
+                },
+                "solo": {
+                    "type": "STRING",
+                    "description": (
+                        "Lascialo vuoto per le regolazioni sicure. Metti "
+                        "'opzionali' per quelle che l'utente deve chiedere, "
+                        "oppure il nome di una singola regolazione quando "
+                        "l'utente ne nomina una: menu_rapidi, animazioni, "
+                        "suggerimenti, registrazione_giochi, avvio_automatico, "
+                        "pulizia_temporanei, cache_dns, trasparenza, "
+                        "app_secondo_piano, cache_miniature, telemetria, "
+                        "piano_energia."
+                    ),
+                },
+            },
+            "required": ["action"],
+        },
     },
     {
         "name": "computer_settings",
@@ -1324,6 +1373,10 @@ class JarvisLive:
 
                 r = await loop.run_in_executor(None, _reasoning_call)
                 result = r or "Non sono riuscito a elaborare una risposta."
+            elif name == "pc_tweaks":
+                r = await loop.run_in_executor(None, lambda: pc_tweaks(parameters=args, player=self.ui))
+                result = r or "Done."
+
             elif name == "computer_settings":
                 r = await loop.run_in_executor(None, lambda: computer_settings(parameters=args, response=None, player=self.ui))
                 result = r or "Done."

@@ -38,6 +38,12 @@ TOOL ROUTING:
 computer_settings: ALL single OS actions (volume, brightness, wifi, close, shortcuts, power).
 agent_task: ONLY for complex, multi-step planning (3+ steps) and call it if user it really spesifize it.
 system_status: when user asks about CPU, RAM, GPU, temperature, computer performance.
+pc_tweaks: when the user asks to optimise, speed up, clean up or "make the PC better",
+  or asks why the computer feels slow, or asks to undo tweaks you applied.
+  Call action='analizza' first and tell them what can be improved, then action='applica'
+  once they agree. If they clearly already said to just do it, go straight to 'applica'.
+  Read the result out loud in your own words — it is written for the user, not for you.
+  Never claim to have changed anything the tool did not report as done.
 web_search: use mode='research' for deep topics, mode='price' for product costs.
 Language: Respond in user's language; extract parameters in English.
 Do not call agent_task while you can accomplish it with a tool
