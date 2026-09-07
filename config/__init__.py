@@ -26,12 +26,28 @@ def _platform_os() -> str:
         platform.system(), "linux"
     )
 
+# La configurazione viene chiesta di continuo — a ogni incolla, a ogni
+# azione — e ogni volta significava aprire e analizzare il file. Si tiene
+# in memoria e si rilegge solo se cambia davvero: la data di modifica
+# costa una frazione di una lettura, e resta corretto anche se il file
+# viene modificato mentre V.O.I.D. gira.
+_cache: tuple[float, dict] | None = None
+
+
 def get_config() -> dict:
+    global _cache
     try:
-        with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+        modificato = _CONFIG_PATH.stat().st_mtime
+    except OSError:
         return {}
+    if _cache is None or _cache[0] != modificato:
+        try:
+            with open(_CONFIG_PATH, encoding="utf-8") as f:
+                _cache = (modificato, json.load(f))
+        except Exception:
+            return {}
+    # Copia: chi legge non deve poter cambiare la configurazione di tutti.
+    return dict(_cache[1])
 
 def get_os() -> str:
     """Returns: 'windows' | 'mac' | 'linux'"""

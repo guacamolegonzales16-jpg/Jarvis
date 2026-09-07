@@ -18,6 +18,7 @@ import string
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+from core.background import in_sottofondo
 
 # I nomi FastAPI sono usati anche come annotazioni di tipo: il doppio import
 # sotto TYPE_CHECKING li rende sempre noti al type checker, mentre a runtime
@@ -73,7 +74,7 @@ UPLOADS_DIR = _make_uploads_dir()
 def _get_gemini_key() -> str | None:
     try:
         import json as _json
-        with open(BASE_DIR / "config" / "api_keys.json", "r", encoding="utf-8") as f:
+        with open(BASE_DIR / "config" / "api_keys.json", encoding="utf-8") as f:
             return _json.load(f).get("gemini_api_key")
     except Exception:
         return None
@@ -508,7 +509,7 @@ class DashboardServer:
                 self._aes_key(entered)                   # pre-derive & cache
                 if self._connect_callback:
                     self._connect_callback()
-                asyncio.create_task(self.broadcast(
+                in_sottofondo(self.broadcast(
                     {"type": "sys", "text": "Remote connection established."}
                 ))
                 # Bearer token in response body — no cookies needed (works on any browser/HTTP)
@@ -542,7 +543,7 @@ class DashboardServer:
 
             if self._connect_callback:
                 self._connect_callback()
-            asyncio.create_task(self.broadcast(
+            in_sottofondo(self.broadcast(
                 {"type": "sys", "text": "Remote connection established via QR code."}
             ))
 
@@ -580,7 +581,7 @@ class DashboardServer:
             self._aes_key(session_key)
             if self._connect_callback:
                 self._connect_callback()
-            asyncio.create_task(self.broadcast(
+            in_sottofondo(self.broadcast(
                 {"type": "sys", "text": "Known device reconnected automatically."}
             ))
             return JSONResponse({"ok": True, "token": tok, "key": session_key})
@@ -630,7 +631,7 @@ class DashboardServer:
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
-            asyncio.create_task(self.broadcast(
+            in_sottofondo(self.broadcast(
                 {"type": "sys", "text": "Phone microphone live."}
             ))
             try:
@@ -645,7 +646,7 @@ class DashboardServer:
             except WebSocketDisconnect:
                 pass
             finally:
-                asyncio.create_task(self.broadcast(
+                in_sottofondo(self.broadcast(
                     {"type": "sys", "text": "Phone microphone stopped."}
                 ))
 
@@ -694,7 +695,7 @@ class DashboardServer:
                         pass
                     return JSONResponse({"error": str(exc)}, status_code=500)
 
-                asyncio.create_task(self.broadcast({
+                in_sottofondo(self.broadcast({
                     "type": "file_received",
                     "name": dest.name,
                     "size": size,
@@ -798,7 +799,7 @@ class DashboardServer:
         ssl_cert = BASE_DIR / "config" / "certs" / "jarvis.crt"
 
         if use_ssl:
-            asyncio.create_task(self._serve_alias())
+            in_sottofondo(self._serve_alias(), "dashboard-alias")
 
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT, log_level="warning",

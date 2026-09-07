@@ -38,6 +38,7 @@ from google import genai
 from google.genai import types as gtypes
 
 from config import VOICE_NAME
+from core.background import in_sottofondo
 
 def _base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -360,7 +361,7 @@ class _VisionSession:
                                 _p.stop_camera_stream()
                             except Exception:
                                 pass
-                        asyncio.create_task(_deferred_close())
+                        in_sottofondo(_deferred_close(), "chiusura-visione")
 
         except Exception as e:
             print(f"[Vision] ⚠️  Recv error: {e}")

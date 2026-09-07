@@ -16,7 +16,7 @@ API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(API_CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)["gemini_api_key"]
 
 
@@ -88,7 +88,7 @@ def _motivo(e: Exception) -> str:
         return "servizio non disponibile"
     if "404" in testo:
         return "modello inesistente"
-    return testo.split(chr(10))[0][:60]
+    return testo.split(chr(10), maxsplit=1)[0][:60]
 
 
 def _usable(modello: str) -> bool:
@@ -258,14 +258,14 @@ def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
 
 # L'indirizzo si mangiava anche il punto finale della frase ("...su www.x.org." -> "...su"). La punteggiatura in coda viene
 # catturata e rimessa al suo posto.
-_URL_RE = re.compile(r"(?:https?://|www\.)\S+?([.,;:!?]*)(?=\s|$)", re.I)
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]*\)", re.I)
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+?([.,;:!?]*)(?=\s|$)", re.IGNORECASE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]*\)", re.IGNORECASE)
 _CITE_RE = re.compile(r"\[\s*\d+(?:\s*[,\-–]\s*\d+)*\s*\]")
 # Righe che sono solo un'intestazione di bibliografia o una voce di elenco fonti.
 _SOURCE_LINE_RE = re.compile(
     r"^\s*(?:[-*\u2022]\s*|\d+[.)]\s*)?"
     r"(?:font[ei]|source[s]?|riferimenti|references|link|bibliografia|citazioni)\s*[:\-]",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -281,7 +281,7 @@ _DANGLING_RE = re.compile(
     r"(?:[\s,;:]*\b(?:su|sul|sulla|sullo|sui|sugli|sulle|a|ad|al|alla|allo|ai|agli|alle"
     r"|in|nel|nella|nei|negli|nelle|da|dal|dalla|di|del|della|dei|degli|delle"
     r"|per|con|e|ed|o|od|presso|tramite)\b)*[\s,;:]*(?=[.\n]|$)",
-    re.I,
+    re.IGNORECASE,
 )
 
 

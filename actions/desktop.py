@@ -27,7 +27,7 @@ def _get_base_dir() -> Path:
 
 def _get_api_key() -> str:
     path = _get_base_dir() / "config" / "api_keys.json"
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)["gemini_api_key"]
     
 def _get_desktop() -> Path:
@@ -240,7 +240,7 @@ for (var i = 0; i < allDesktops.length; i++) {{
 def set_wallpaper_from_url(url: str) -> str:
     try:
         import urllib.request
-        suffix = Path(url.split("?")[0]).suffix or ".jpg"
+        suffix = Path(url.split("?", maxsplit=1)[0]).suffix or ".jpg"
         tmp    = Path(tempfile.mktemp(suffix=suffix))
         urllib.request.urlretrieve(url, str(tmp))
         result = set_wallpaper(str(tmp))

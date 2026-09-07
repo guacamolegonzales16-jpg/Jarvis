@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import os
 import sys
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

@@ -1,5 +1,9 @@
 import subprocess
 import sys
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 print("Installing requirements...")
 subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True)

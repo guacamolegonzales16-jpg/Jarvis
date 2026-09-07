@@ -15,6 +15,10 @@ import sys
 from typing import Any
 
 import actions.spotify_control as S
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 ok = fail = 0
 

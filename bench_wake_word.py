@@ -46,6 +46,10 @@ from core.wake_word import (
     describe_model,
     model_present,
 )
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 SR = 16000
 BLOCK = 1024

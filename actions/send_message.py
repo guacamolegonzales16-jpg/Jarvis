@@ -1,8 +1,5 @@
-import json
 import subprocess
-import sys
 import time
-from pathlib import Path
 from typing import Any, cast
 
 try:
@@ -21,17 +18,15 @@ except ImportError:
     pyperclip = cast(Any, None)
     _PYPERCLIP = False
 
-def _base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
 def _get_os() -> str:
+    """Il sistema su cui si sta girando, secondo la configurazione.
+
+    Passa da config: là la lettura è messa in memoria, e il valore
+    predefinito è il sistema vero invece di "windows" a occhi chiusi.
+    """
     try:
-        cfg = json.loads(
-            (_base_dir() / "config" / "api_keys.json").read_text(encoding="utf-8")
-        )
-        return cfg.get("os_system", "windows").lower()
+        from config import get_os
+        return get_os()
     except Exception:
         return "windows"
 

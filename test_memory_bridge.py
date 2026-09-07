@@ -27,6 +27,10 @@ import types as _pytypes
 from typing import Any
 
 import main as M
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 MCP_TOOLS = {"memory_set", "memory_get", "memory_search", "memory_delete"}
 TEST_CATEGORY = "smoke_test"
@@ -128,7 +132,7 @@ async def main() -> int:
     cfg = M.JarvisLive._build_config(live)
     decls = _declarations(cfg)
     names = _names(cfg)
-    check("i tool MCP sono nel config", MCP_TOOLS <= names)
+    check("i tool MCP sono nel config", names >= MCP_TOOLS)
     check("i tool nativi non sono andati persi", native <= names, f"({len(native)} -> {len(names)})")
     check("nessun nome duplicato", len(names) == len(decls))
     check("il prompt annuncia la memoria", "[MEMORIA PERSISTENTE]" in _prompt(cfg))

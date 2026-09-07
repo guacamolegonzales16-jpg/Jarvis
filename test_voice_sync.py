@@ -4,6 +4,10 @@ import os
 import sys
 import time
 from typing import Any
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -62,7 +66,7 @@ attesi = math.ceil(SR / 512)
 check("un campione ogni 512 (~21 ms)", len(levels_captured) == attesi,
       f"({len(levels_captured)} per 1 s, attesi {attesi})")
 vals = [v for v in levels_captured if isinstance(v, float)]
-check("RMS nell'intervallo atteso", 0.0 <= min(vals) and max(vals) < 0.4,
+check("RMS nell'intervallo atteso", min(vals) >= 0.0 and max(vals) < 0.4,
       f"(min {min(vals):.3f}  max {max(vals):.3f})")
 
 # l'inviluppo misurato deve seguire quello vero del segnale
@@ -160,7 +164,7 @@ picchi = sum(
 )
 check("la mesh pulsa una volta per sillaba", 4 <= picchi <= 10,
       f"({picchi} picchi su 2 s a 3,5 sillabe/s)")
-check("il livello resta nei limiti", 0.0 <= min(traccia) and max(traccia) <= 1.0,
+check("il livello resta nei limiti", min(traccia) >= 0.0 and max(traccia) <= 1.0,
       f"(max {max(traccia):.2f})")
 
 print("--- 8. costo aggiuntivo ---")

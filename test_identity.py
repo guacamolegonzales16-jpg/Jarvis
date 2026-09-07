@@ -1,10 +1,13 @@
 """Verifica identità V.O.I.D. e voce, sul config reale mandato a Gemini."""
 import ast
-import io
 import sys
 from typing import Any
 
 import main as M
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 ok = fail = 0
 
@@ -74,11 +77,11 @@ check("vieta anche quelli presi dalla memoria", "in memory" in prompt)
 check("nessun altro appellativo", "efendim" not in prompt.lower())
 
 import json as _json  # noqa: E402
-_mem = _json.loads(io.open("memory/long_term.json", encoding="utf-8").read())
+_mem = _json.loads(open("memory/long_term.json", encoding="utf-8").read())
 check("il nome sbagliato non e' piu' in memoria",
       "name" not in _mem.get("identity", {}),
       str(list(_mem.get("identity", {}))))
-_main_src = io.open("main.py", encoding="utf-8").read()
+_main_src = open("main.py", encoding="utf-8").read()
 check("il saluto non pesca piu' nomi dalla memoria",
       'Address the user as' not in _main_src)
 
@@ -86,14 +89,14 @@ import actions.screen_processor as _SP  # noqa: E402
 check("anche la sessione vision saluta uguale",
       "signore" in _SP._SYSTEM_PROMPT and "every reply" in _SP._SYSTEM_PROMPT.lower())
 
-_main = io.open("main.py", encoding="utf-8").read()
+_main = open("main.py", encoding="utf-8").read()
 check("le frasi fisse sono in italiano", "Signore," in _main)
 check("nessun 'Sir,' rimasto in main.py", "Sir," not in _main)
-_meteo = io.open("actions/weather_report.py", encoding="utf-8").read()
+_meteo = open("actions/weather_report.py", encoding="utf-8").read()
 check("nemmeno nel meteo", "Sir," not in _meteo)
 
 print("--- 3. il tool di spegnimento e' allineato ---")
-src = io.open("main.py", encoding="utf-8").read()
+src = open("main.py", encoding="utf-8").read()
 tree = ast.parse(src)
 decls: Any = None
 for n in tree.body:
@@ -117,7 +120,7 @@ orfani = [n for n in orfani if n not in ("save_memory",)]
 check("nessun tool senza gestione", not orfani, str(orfani))
 
 print("--- 5. il prompt.txt e' quello caricato davvero ---")
-disco = io.open("core/prompt.txt", encoding="utf-8").read()
+disco = open("core/prompt.txt", encoding="utf-8").read()
 check("prompt.txt finisce dentro il config", disco.strip()[:40] in prompt)
 check("prompt.txt non nomina piu' shutdown_jarvis", "shutdown_jarvis" not in disco)
 
@@ -127,7 +130,7 @@ check("nessun prefisso [JARVIS] nei print", "[JARVIS]" not in src)
 check("le risposte nel log sono etichettate V.O.I.D.", 'f"V.O.I.D.: {full_out}"' in src)
 
 print("--- 7. il protocollo della dashboard NON e' stato toccato ---")
-app = io.open("dashboard/static/app.html", encoding="utf-8").read()
+app = open("dashboard/static/app.html", encoding="utf-8").read()
 check("la dashboard controlla ancora speaker==='jarvis'", "speaker === 'jarvis'" in app)
 check("main.py invia ancora quel valore", '"speaker": "jarvis"' in src)
 

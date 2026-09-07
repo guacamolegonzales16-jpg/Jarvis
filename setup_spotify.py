@@ -39,6 +39,10 @@ from actions.spotify_control import (
     client_id,
     save_tokens,
 )
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 PORT = 8888
 

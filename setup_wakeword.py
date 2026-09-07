@@ -31,6 +31,10 @@ from core.wake_word import (
     download_model,
     model_present,
 )
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 
 def main() -> int:

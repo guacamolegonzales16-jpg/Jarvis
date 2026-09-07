@@ -80,7 +80,7 @@ def _normalize(raw: str) -> str:
 
 def _launch_windows(app_name: str) -> bool:
 
-    if shutil.which(app_name) or shutil.which(app_name.split(".")[0]):
+    if shutil.which(app_name) or shutil.which(app_name.split(".", maxsplit=1)[0]):
         try:
             subprocess.Popen(
                 app_name,

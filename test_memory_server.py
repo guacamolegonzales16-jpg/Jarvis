@@ -24,6 +24,10 @@ import asyncio
 from fastmcp import Client
 
 from memory_mcp_server import mcp
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 TEST_KEY = "smoke_test_progetto_attivo"
 TEST_CATEGORY = "smoke_test"

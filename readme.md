@@ -126,6 +126,10 @@ Mark XLVIII/
 ├── main.py                  # Core loop — Gemini Live session, audio I/O, tool dispatch
 ├── ui.py                    # PyQt6 HUD — waveform, log panel, interrupt button, camera feed
 ├── setup.py                 # First-run configuration wizard
+├── setup_wakeword.py        # Downloads the offline wake-word model (run once)
+├── setup_spotify.py         # Links a Spotify account (run once)
+├── run_tests.py             # Runs every test_*.py suite and summarises
+├── bench_wake_word.py       # Measures wake-word recall against synthetic speech
 ├── actions/
 │   ├── web_search.py        # Gemini + DDG parallel search (news, research, price, compare)
 │   ├── screen_processor.py  # Screen capture & webcam vision via Gemini Live
@@ -148,7 +152,11 @@ Mark XLVIII/
 │   └── proactive.py        # Proactive silence-break suggestions
 ├── memory/                  # Persistent key-value memory store
 ├── core/
-│   └── prompt.txt           # JARVIS personality and tool-routing rules
+│   ├── prompt.txt           # V.O.I.D. personality and tool-routing rules
+│   ├── wake_word.py         # Offline "ok void" spotting (vosk)
+│   ├── mic_preprocess.py    # Pre-roll buffer and automatic gain
+│   ├── background.py        # Keeps fire-and-forget tasks from being collected
+│   └── console.py           # UTF-8 output, so an emoji cannot kill the process
 └── config/
     └── api_keys.json        # API key and system configuration
 ```

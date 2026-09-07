@@ -19,14 +19,13 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-try:
-    # I messaggi di servizio hanno delle emoji: senza questo, mandare
-    # l'uscita in un file basta a far cadere il test.
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
-except (AttributeError, ValueError):
-    pass
+from core.console import assicura_utf8
 
-import actions.send_message as S
+# I messaggi di servizio hanno delle emoji: senza questo, mandare
+# l'uscita in un file basta a far cadere il test.
+assicura_utf8()
+
+import actions.send_message as S  # noqa: E402
 
 ok = fail = 0
 

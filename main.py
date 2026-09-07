@@ -13,22 +13,6 @@ if _platform.system() == "Windows":
             super().__init__(args, **kw)
 
     _subprocess.Popen = _Popen
-
-    # I messaggi di stato contengono emoji. Sulla console di Windows
-    # passano, ma appena l'uscita finisce in un file o in una pipe torna la
-    # codifica locale, che non le conosce: senza questo, un print di
-    # servizio basta a far cadere l'intero programma.
-    import sys as _sys
-
-    for _flusso in (_sys.stdout, _sys.stderr):
-        # I flussi non sono per forza file di testo: sotto pythonw, o se
-        # qualcuno li ha rimpiazzati, il metodo non c'e' proprio.
-        _riconfigura = getattr(_flusso, "reconfigure", None)
-        if _riconfigura is not None:
-            try:
-                _riconfigura(encoding="utf-8", errors="replace")
-            except ValueError:
-                pass
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
@@ -47,6 +31,8 @@ import sounddevice as sd
 from google import genai
 from google.genai import types
 from config import VOICE_NAME
+from core.background import in_sottofondo
+from core.console import assicura_utf8
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
 from ui import JarvisUI
@@ -85,6 +71,10 @@ from actions.pc_control import (
     ricerca_rapida, leggi_appunti, scrivi_appunti
 )
 
+# Prima di qualunque print: i messaggi di servizio hanno emoji,
+# e su un'uscita rediretta basterebbero a far cadere tutto.
+assicura_utf8()
+
 def get_base_dir():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
@@ -119,7 +109,7 @@ def _rms(pcm: bytes) -> float:
     return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(API_CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)["gemini_api_key"]
 
 
@@ -1377,7 +1367,7 @@ class JarvisLive:
                         except Exception as e:
                             print(f"[Timer] Errore invio notifica: {e}")
 
-                asyncio.create_task(_fire_timer())
+                in_sottofondo(_fire_timer(), f"timer:{label}")
                 result = f"Timer impostato: {label}, {when_desc}."
             elif name == "dev_agent":
                 r = await loop.run_in_executor(None, lambda: dev_agent(parameters=args, player=self.ui, speak=self.speak))
@@ -1665,7 +1655,7 @@ class JarvisLive:
                             if full_in:
                                 self.ui.write_log(f"You: {full_in}")
                                 if self._dashboard:
-                                    asyncio.create_task(self._dashboard.broadcast({
+                                    in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
                                         "text": full_in,
                                         "ts": datetime.now().isoformat(),
@@ -1680,7 +1670,7 @@ class JarvisLive:
                             if full_out:
                                 self.ui.write_log(f"V.O.I.D.: {full_out}")
                                 if self._dashboard:
-                                    asyncio.create_task(self._dashboard.broadcast({
+                                    in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
@@ -1713,7 +1703,7 @@ class JarvisLive:
                                 async def _cam_close():
                                     await asyncio.sleep(2.0)
                                     self.ui.stop_camera_stream()
-                                asyncio.create_task(_cam_close())
+                                in_sottofondo(_cam_close(), "chiusura-camera")
                     if response.tool_call:
                         fn_responses = []
                         for fc in response.tool_call.function_calls or []:
@@ -1940,9 +1930,10 @@ class JarvisLive:
             from dashboard.server import DashboardServer
             self._dashboard = DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
-            asyncio.create_task(self._dashboard.serve())
-            # Runs for the whole lifetime, not just inside an active session
-            asyncio.create_task(self._process_dashboard_commands())
+            in_sottofondo(self._dashboard.serve(), "dashboard")
+            # Vive quanto il programma, non quanto la singola sessione: per
+            # questo NON va anche nel gruppo di attività della sessione.
+            in_sottofondo(self._process_dashboard_commands(), "comandi-dashboard")
         except Exception as e:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
@@ -2001,7 +1992,6 @@ class JarvisLive:
                     tg.create_task(self._run_proactive_mode())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
-                    tg.create_task(self._process_dashboard_commands())
                     # Saluto d'avvio — una volta sola per lancio del processo
                     if not self._greeting_sent:
                         self._greeting_sent = True

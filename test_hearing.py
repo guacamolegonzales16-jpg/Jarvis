@@ -19,6 +19,10 @@ import numpy as np
 import main as M
 from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
 from core.wake_word import WakeWordDetector
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
 
 SR = 16000
 BLOCK = 1024          # 64 ms, come CHUNK_SIZE
