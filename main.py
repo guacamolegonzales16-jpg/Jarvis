@@ -13,6 +13,22 @@ if _platform.system() == "Windows":
             super().__init__(args, **kw)
 
     _subprocess.Popen = _Popen
+
+    # I messaggi di stato contengono emoji. Sulla console di Windows
+    # passano, ma appena l'uscita finisce in un file o in una pipe torna la
+    # codifica locale, che non le conosce: senza questo, un print di
+    # servizio basta a far cadere l'intero programma.
+    import sys as _sys
+
+    for _flusso in (_sys.stdout, _sys.stderr):
+        # I flussi non sono per forza file di testo: sotto pythonw, o se
+        # qualcuno li ha rimpiazzati, il metodo non c'e' proprio.
+        _riconfigura = getattr(_flusso, "reconfigure", None)
+        if _riconfigura is not None:
+            try:
+                _riconfigura(encoding="utf-8", errors="replace")
+            except ValueError:
+                pass
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
@@ -31,8 +47,8 @@ import sounddevice as sd
 from google import genai
 from google.genai import types
 from config import VOICE_NAME
-from core.clap_detector import ClapDetector
-from core.mic_preprocess import CLAP_SKIP_S, AutoGain, PreRoll
+from core.wake_word import WakeWordDetector, WakeWordUnavailable
+from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
 from ui import JarvisUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
@@ -85,14 +101,22 @@ RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
 
-# Richiamo a battito di mani: quanti secondi V.O.I.D. resta in ascolto
-# dopo un battito se non si sente nulla. Se invece l'utente parla, la
-# finestra si riapre a ogni blocco di voce, così non taglia le frasi.
+# Quanti secondi V.O.I.D. resta in ascolto dopo essere stato chiamato,
+# se non sente nulla. Se invece l'utente parla, la finestra si riapre a
+# ogni blocco di voce, così non taglia le frasi lunghe.
 LISTEN_WINDOW_S     = 10.0
 
-# Numero di battiti richiesti. 1 e' immediato ma puo' scattare su una
-# porta che sbatte; 2 e' molto piu' selettivo.
-CLAPS_REQUIRED      = 1
+# Sopra questo livello si considera che l'utente stia ancora parlando, e la
+# finestra d'ascolto si riapre invece di scadere a meta' frase.
+SPEECH_RMS          = 0.012
+
+
+def _rms(pcm: bytes) -> float:
+    """Livello medio del blocco, in scala 0..1."""
+    if not pcm:
+        return 0.0
+    x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -877,14 +901,20 @@ class JarvisLive:
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
 
-        # Richiamo a battito: finche' _armed_until e' nel passato il
-        # microfono non arriva a Gemini, quindi V.O.I.D. non puo'
-        # reagire a nulla di quello che si dice.
-        self._clap = ClapDetector(SEND_SAMPLE_RATE, claps_required=CLAPS_REQUIRED)
+        # Richiamo vocale: finche' _armed_until e' nel passato il microfono
+        # non arriva a Gemini, quindi V.O.I.D. non puo' reagire a nulla di
+        # quello che si dice. Si sveglia solo sentendo il proprio nome.
+        try:
+            self._wake = WakeWordDetector(SEND_SAMPLE_RATE)
+            print("[VOID] 👂 Richiamo vocale attivo: di' \"ok void\"")
+        except WakeWordUnavailable as e:
+            self._wake = None
+            print(f"[VOID] ⚠️  Richiamo vocale non disponibile: {e}")
+            print("[VOID]    Senza richiamo l'ascolto resta sempre aperto.")
         self._armed_until = 0.0
 
-        # Il battito si conferma ~450 ms dopo essere avvenuto: senza un
-        # pre-rullo, chi batte e parla subito perde la prima parola.
+        # Il richiamo si riconosce a parola finita: senza un pre-rullo, chi
+        # dice "ok void" e prosegue senza pause perde le prime parole.
         self._preroll = PreRoll(SEND_SAMPLE_RATE, block_samples=CHUNK_SIZE)
         self._gain = AutoGain()
         self._vocab_cache: str | None = None
@@ -1457,22 +1487,28 @@ class JarvisLive:
                 except asyncio.QueueEmpty:
                     return
 
-    # ── Richiamo a battito di mani ──────────────────────────────────────────────
+    # ── Richiamo vocale ─────────────────────────────────────────────────────────
 
     def _is_armed(self) -> bool:
-        """True se un battito recente autorizza V.O.I.D. ad ascoltare."""
+        """True se V.O.I.D. e' stato chiamato di recente e puo' ascoltare.
+
+        Senza riconoscitore disponibile l'ascolto resta sempre aperto: e'
+        preferibile un assistente troppo attento a uno sordo.
+        """
+        if self._wake is None:
+            return True
         return time.monotonic() < self._armed_until
 
-    def _on_clap(self) -> None:
-        """Battito riconosciuto: si apre la finestra d'ascolto."""
+    def _on_wake(self) -> None:
+        """Nome riconosciuto: si apre la finestra d'ascolto."""
         gia_sveglio = self._is_armed()
         self._armed_until = time.monotonic() + LISTEN_WINDOW_S
 
-        # Tutto ciò che è stato detto fra il battito e la sua conferma va
-        # consegnato adesso, altrimenti la frase arriverebbe monca.
-        # Si salta solo il transiente del colpo, che a Gemini non serve.
+        # Tutto ciò che è stato detto dopo il richiamo va consegnato
+        # adesso, altrimenti la frase arriverebbe monca. Si scarta solo la
+        # coda del richiamo stesso, che a Gemini non serve.
         recuperati = self._preroll.drain_since(
-            self._clap.last_clap_at + CLAP_SKIP_S
+            self._wake.last_wake_at + WAKE_SKIP_S if self._wake else 0.0
         )
         for blocco in recuperati:
             self._enqueue_audio({
@@ -1481,22 +1517,22 @@ class JarvisLive:
             })
 
         if not gia_sveglio:
-            print(f"[VOID] 👏 Battito — in ascolto "
+            print(f"[VOID] 👂 Chiamato — in ascolto "
                   f"({len(recuperati)} blocchi recuperati, "
                   f"guadagno {self._gain.gain:.1f}x)")
-            self.ui.write_log("SYS: Battito riconosciuto — in ascolto.")
-            self.ui.clap_ack()
+            self.ui.write_log("SYS: Chiamato per nome — in ascolto.")
+            self.ui.wake_ack()
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
 
     def _disarm(self) -> None:
         """Torna dormiente: da qui in poi il microfono non passa piu'."""
-        if not self._is_armed():
+        if self._wake is None or not self._is_armed():
             return
         self._armed_until = 0.0
-        self._clap.reset()
+        self._wake.reset()
         self._preroll.clear()
-        print("[VOID] 💤 Dormiente — batti le mani per parlare")
+        print("[VOID] 💤 Dormiente — di' \"ok void\" per parlare")
         if not self.ui.muted:
             self.ui.set_state("DORMANT")
 
@@ -1527,22 +1563,22 @@ class JarvisLive:
                 adesso = time.monotonic()
 
                 # Si registra SEMPRE, anche da dormienti: è l'unico modo di
-                # recuperare quello che viene detto mentre il battito è
-                # ancora in attesa di conferma.
+                # recuperare quello che viene detto subito dopo il richiamo,
+                # mentre il riconoscitore lo sta ancora confermando.
                 self._preroll.push(data, adesso)
 
-                # Il rilevatore lavora sull'audio GREZZO: le sue soglie sono
-                # tarate su quello, il guadagno le falserebbe.
-                if self._clap.feed(data, now=adesso):
-                    loop.call_soon_threadsafe(self._on_clap)
+                # Il riconoscitore lavora sull'audio GREZZO: e' addestrato su
+                # quello, e il guadagno automatico lo falserebbe.
+                if self._wake is not None and self._wake.feed(data, now=adesso):
+                    loop.call_soon_threadsafe(self._on_wake)
                     return
 
                 if not self._is_armed():
-                    return          # nessun battito recente: audio scartato
+                    return          # non e' stato chiamato: audio scartato
 
                 # Mentre l'utente parla la finestra si riapre, altrimenti
                 # scadrebbe a meta' di una frase lunga.
-                if self._clap.is_speech():
+                if _rms(data) > SPEECH_RMS:
                     self._armed_until = adesso + LISTEN_WINDOW_S
 
                 loop.call_soon_threadsafe(
@@ -1624,7 +1660,7 @@ class JarvisLive:
                                     }))
                             in_buf = []
 
-                            # Scambio concluso: senza un nuovo battito
+                            # Scambio concluso: senza un nuovo richiamo
                             # V.O.I.D. non ascolta piu'.
                             self._disarm()
 
@@ -1802,7 +1838,7 @@ class JarvisLive:
             await asyncio.sleep(60)   # evaluate once per minute
 
             # Da dormiente V.O.I.D. tace: parlare di sua iniziativa
-            # contraddirebbe il richiamo a battito.
+            # contraddirebbe il richiamo vocale.
             if not self._is_armed():
                 continue
 
@@ -1935,7 +1971,8 @@ class JarvisLive:
                     self._auto_step_count = 0
                     self._autonomous_context = False
                     self._armed_until = 0.0
-                    self._clap.reset()
+                    if self._wake is not None:
+                        self._wake.reset()
                     print("[VOID] Connected.")
                     self.ui.set_state("LISTENING")
                     self.ui.write_log("SYS: V.O.I.D. online.")

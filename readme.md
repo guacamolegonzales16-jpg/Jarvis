@@ -74,6 +74,17 @@ The system prompt now enforces: **Turkish → efendim**, **English → sir**, ne
 ### 🪟 Zero Terminal Windows
 A subprocess monkey-patch at startup sets `CREATE_NO_WINDOW` on every child process launched by the app. No PowerShell, no CMD, no terminal flash — ever. Applies to all actions including reminders, system commands, and scheduler calls.
 
+### 👂 Wake Word
+V.O.I.D. stays silent until you call it by name: say **"ok void"**, then
+speak. Nothing reaches Gemini before that — the phrase is recognised
+offline, on your machine, so a microphone left on all day sends nothing.
+The listening window stays open while you keep talking and closes on its
+own once the exchange is over.
+
+Two words, not one: an English recogniser hears "void" inside the very
+common Italian words *vuoi*, *voi* and *poi*, so a single-word trigger
+would fire constantly in ordinary conversation. The pair does not.
+
 ### 🔄 Session State Isolation
 All transient vision and interrupt flags (`_pending_vision`, `_vision_busy`, `_vision_cam_active`, `_vision_close_pending`, `_interrupted`) are fully reset whenever a new Gemini session connects. Previously, state from a crashed session could carry over and leave JARVIS in a broken state until restart.
 
@@ -85,8 +96,13 @@ All transient vision and interrupt flags (`_pending_vision`, `_vision_busy`, `_v
 git clone https://github.com/FatihMakes/Mark-XLVIII.git
 cd Mark-XLVIII
 pip install -r requirements.txt
+python setup_wakeword.py
 python main.py
 ```
+
+`setup_wakeword.py` downloads the offline speech model (~41 MB) used to
+spot the wake phrase. Run it once. If you skip it, V.O.I.D. still works —
+it just listens all the time instead of waiting to be called.
 
 > ⚠️ **Installation Note:** Some OS-specific dependencies are not bundled in `requirements.txt` to keep the repo lightweight. If you hit a `ModuleNotFoundError`, install the missing package with `pip install <module_name>`.
 

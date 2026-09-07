@@ -17,8 +17,8 @@ from typing import Any
 import numpy as np
 
 import main as M
-from core.clap_detector import ClapDetector
-from core.mic_preprocess import CLAP_SKIP_S, AutoGain, PreRoll
+from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
+from core.wake_word import WakeWordDetector
 
 SR = 16000
 BLOCK = 1024          # 64 ms, come CHUNK_SIZE
@@ -60,16 +60,16 @@ for i in range(40):
 check("l'anello non cresce all'infinito", len(pr) <= 23, f"({len(pr)} blocchi)")
 check("copre circa il tempo richiesto", 20 <= len(pr) <= 23, f"({len(pr)})")
 
-print("--- 2. consegna solo ciò che segue il battito ---")
+print("--- 2. consegna solo ciò che segue il richiamo ---")
 pr = PreRoll(SR, block_samples=BLOCK)
 t = 200.0
-istante_battito = t + 0.128
+istante_richiamo = t + 0.128
 for i in range(20):
     pr.push(bytes([i]) * 8, t)
     t += 0.064
-recuperati = pr.drain_since(istante_battito + CLAP_SKIP_S)
+recuperati = pr.drain_since(istante_richiamo + WAKE_SKIP_S)
 check("qualcosa viene recuperato", len(recuperati) > 0, f"({len(recuperati)})")
-check("scarta ciò che precede il battito", len(recuperati) < 20,
+check("scarta ciò che precede il richiamo", len(recuperati) < 20,
       f"({len(recuperati)} su 20)")
 check("l'anello si svuota dopo la consegna", len(pr) == 0)
 check("una seconda consegna non ripete nulla",
@@ -112,14 +112,14 @@ saturati = int(np.sum(np.abs(x) >= 0.999))
 check("quasi nessun campione al fondo scala", saturati < x.size * 0.02,
       f"({saturati} su {x.size})")
 
-print("--- 7. il rilevatore dice quando è avvenuto il battito ---")
-d = ClapDetector(SR)
-check("last_clap_at esiste da subito", hasattr(d, "last_clap_at"))
-check("parte a zero", d.last_clap_at == 0.0)
+print("--- 7. il rilevatore dice quando è avvenuto il richiamo ---")
+d = WakeWordDetector(SR)
+check("last_wake_at esiste da subito", hasattr(d, "last_wake_at"))
+check("parte a zero", d.last_wake_at == 0.0)
 
 print("--- 8. la catena in JarvisLive ---")
 live: Any = M.JarvisLive.__new__(M.JarvisLive)
-live._clap = ClapDetector(SR)
+live._wake = WakeWordDetector(SR)
 live._armed_until = 0.0
 live._preroll = PreRoll(SR, block_samples=BLOCK)
 live._gain = AutoGain()
@@ -127,16 +127,16 @@ inviati: list[dict] = []
 live._enqueue_audio = inviati.append
 live.ui = type("U", (), {
     "muted": False, "write_log": lambda self, t: None,
-    "set_state": lambda self, s: None, "clap_ack": lambda self: None,
+    "set_state": lambda self, s: None, "wake_ack": lambda self: None,
 })()
 
-# Si simula: battito, e subito dopo l'utente parla mentre il rilevatore
-# sta ancora aspettando la conferma.
+# Si simula: richiamo, e subito dopo l'utente parla mentre il
+# riconoscitore sta ancora chiudendo la frase.
 adesso = M.time.monotonic()
-live._clap.last_clap_at = adesso
+live._wake.last_wake_at = adesso
 for i in range(6):
     live._preroll.push(parlato(), adesso + 0.2 + i * 0.064)
-live._on_clap()
+live._on_wake()
 check("il pre-rullo viene consegnato", len(inviati) > 0,
       f"({len(inviati)} blocchi)")
 check("l'audio consegnato ha il formato giusto",

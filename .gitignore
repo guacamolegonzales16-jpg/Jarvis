@@ -23,3 +23,6 @@ dist/
 .ruff_cache/
 .pytest_cache/
 .mypy_cache/
+
+# Modello del richiamo vocale: ~41 MB, si scarica con setup_wakeword.py
+models/

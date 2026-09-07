@@ -6,10 +6,9 @@ soprattutto sui nomi propri — che non si possono indovinare dal contesto e
 o si sentono bene o si sbagliano.
 
 PRE-RULLO
-Il microfono comincia ad arrivare a Gemini solo dopo il battito, e il
-battito viene confermato ~450 ms dopo essere avvenuto (serve il silenzio
-per distinguerlo da un rumore ripetuto). Chi batte e parla subito perdeva
-quel mezzo secondo, cioè quasi sempre la prima parola.
+Il microfono comincia ad arrivare a Gemini solo dopo il richiamo, ma il
+richiamo si riconosce a parola finita: chi dice "ok void" e prosegue senza
+fermarsi perdeva le parole subito successive.
 Qui si tiene sempre in memoria l'ultimo secondo abbondante di audio, anche
 da dormienti, e lo si consegna in blocco appena l'ascolto si apre. Gemini
 riceve così la frase dall'inizio, e in più ha il pre-rullo che il suo
@@ -31,9 +30,10 @@ import numpy as np
 # Quanto audio tenere da parte prima dell'attivazione.
 PREROLL_S = 1.4
 
-# Il transiente del battito non serve a Gemini: si scarta questo tanto di
-# audio a partire dall'istante del colpo, e si tiene tutto il resto.
-CLAP_SKIP_S = 0.18
+# Il richiamo stesso non serve a Gemini: si scarta questo tanto di audio a
+# partire dall'istante in cui è stato riconosciuto, e si tiene il resto —
+# cioè quello che l'utente ha detto subito dopo aver chiamato.
+WAKE_SKIP_S = 0.15
 
 # Dove si vuole che arrivino i picchi del parlato, in scala 0..1.
 TARGET_PEAK = 0.45
