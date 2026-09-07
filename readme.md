@@ -90,8 +90,10 @@ left alone unless you ask for it by name.
 V.O.I.D. stays silent until you call it by name: say **"ok void"**, then
 speak. Nothing reaches Gemini before that — the phrase is recognised
 offline, on your machine, so a microphone left on all day sends nothing.
-The listening window stays open while you keep talking and closes on its
-own once the exchange is over.
+The microphone then stays open for **8 seconds** and closes by itself —
+a hard limit, not an idle timeout: it does not extend while you talk, so
+V.O.I.D. can never sit listening indefinitely. Say the phrase again to
+get another 8 seconds.
 
 Two words, not one: an English recogniser hears "void" inside the very
 common Italian words *vuoi*, *voi* and *poi*, so a single-word trigger

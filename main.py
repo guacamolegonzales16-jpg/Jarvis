@@ -92,22 +92,14 @@ RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
 
-# Quanti secondi V.O.I.D. resta in ascolto dopo essere stato chiamato,
-# se non sente nulla. Se invece l'utente parla, la finestra si riapre a
-# ogni blocco di voce, così non taglia le frasi lunghe.
-LISTEN_WINDOW_S     = 10.0
-
-# Sopra questo livello si considera che l'utente stia ancora parlando, e la
-# finestra d'ascolto si riapre invece di scadere a meta' frase.
-SPEECH_RMS          = 0.012
-
-
-def _rms(pcm: bytes) -> float:
-    """Livello medio del blocco, in scala 0..1."""
-    if not pcm:
-        return 0.0
-    x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-    return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+# Quanto dura l'ascolto dopo il richiamo. E' un tetto, non un'attesa:
+# passati questi secondi V.O.I.D. smette di sentirsi interpellato, che si
+# stia parlando o no. Prima la finestra si riapriva a ogni blocco di voce
+# e l'ascolto poteva restare aperto all'infinito; adesso il conto parte
+# dal richiamo e non si ferma piu'.
+# Il prezzo e' che una frase piu' lunga di questo tempo viene troncata:
+# per dire qualcosa di lungo si richiama e si continua.
+LISTEN_WINDOW_S     = 8.0
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, encoding="utf-8") as f:
@@ -1628,13 +1620,6 @@ class JarvisLive:
 
                 if not self._is_armed():
                     return          # non e' stato chiamato: audio scartato
-
-                # Mentre l'utente parla la finestra si riapre, altrimenti
-                # scadrebbe a meta' di una frase lunga. La soglia si misura
-                # sull'audio grezzo: su quello amplificato anche il
-                # ronzio della stanza terrebbe l'ascolto aperto per sempre.
-                if _rms(data) > SPEECH_RMS:
-                    self._armed_until = adesso + LISTEN_WINDOW_S
 
                 loop.call_soon_threadsafe(
                     self._enqueue_audio,

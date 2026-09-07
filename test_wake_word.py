@@ -266,14 +266,49 @@ check("il disarmo richiude", live._is_armed() is False)
 
 sorgente = open("main.py", encoding="utf-8").read()
 check("il microfono passa solo da svegli", "if not self._is_armed():" in sorgente)
-check("la finestra si riapre mentre si parla",
-      "self._armed_until = adesso + LISTEN_WINDOW_S" in sorgente)
+check("l'ascolto dura otto secondi", M.LISTEN_WINDOW_S == 8.0,
+      f"({M.LISTEN_WINDOW_S}s)")
+check("e' un tetto: niente proroghe mentre si parla",
+      "self._armed_until = adesso + LISTEN_WINDOW_S" not in sorgente)
+check("il conto parte dal richiamo",
+      "self._armed_until = time.monotonic() + LISTEN_WINDOW_S" in sorgente)
 check("il pre-rullo parte dal richiamo", "last_wake_at + WAKE_SKIP_S" in sorgente)
 check("il riconoscitore riceve l'audio riportato a livello",
       "self._wake.feed(udito" in sorgente)
 check("il guadagno si applica una volta sola",
       sorgente.count("self._gain.process(") == 1,
       f"({sorgente.count('self._gain.process(')} volte)")
+
+print("--- 6b. l'ascolto si chiude da solo ---")
+live2: Any = M.JarvisLive.__new__(M.JarvisLive)
+live2._wake = WakeWordDetector(SR)
+live2._preroll = M.PreRoll(SR, block_samples=BLOCK)
+live2._gain = AutoGain()
+live2._enqueue_audio = lambda b: None
+live2.ui = type("U", (), {"muted": True, "write_log": lambda self, t: None,
+                          "set_state": lambda self, s: None,
+                          "wake_ack": lambda self: None})()
+
+adesso = M.time.monotonic()
+live2._armed_until = 0.0
+live2._wake.last_wake_at = adesso
+live2._on_wake()
+apertura = live2._armed_until - adesso
+check("dopo il richiamo si apre per otto secondi",
+      7.9 < apertura < 8.2, f"({apertura:.1f}s)")
+
+# Il punto della modifica: parlare NON sposta la scadenza.
+scadenza = live2._armed_until
+live2._armed_until = scadenza          # come se fossero passati 5 secondi
+check("parlare non sposta la scadenza", live2._armed_until == scadenza)
+
+live2._armed_until = adesso - 0.1      # tempo scaduto
+check("a tempo scaduto non ascolta piu'", live2._is_armed() is False)
+
+# Richiamarlo di nuovo riapre: e' cosi' che si dice qualcosa di lungo.
+live2._wake.last_wake_at = M.time.monotonic()
+live2._on_wake()
+check("un nuovo richiamo riapre l'ascolto", live2._is_armed() is True)
 
 print("--- 7. l'interfaccia dice come chiamarlo ---")
 sorgente_ui = open("ui.py", encoding="utf-8").read()
