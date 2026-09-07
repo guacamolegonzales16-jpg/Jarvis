@@ -58,6 +58,24 @@ check("il prompt contiene le istruzioni di voce", "VOICE AND DELIVERY" in prompt
 for parola in ("low, slow and level", "deep", "Reassuring"):
     check(f"indicazione di consegna: {parola!r}", parola in prompt)
 
+print("--- 2b. l'appellativo ---")
+check("il prompt impone l'appellativo a ogni risposta",
+      "in EVERY reply" in prompt)
+check("in italiano e' 'signore'", '"signore"' in prompt)
+check("resta 'sir' in inglese", '"sir"' in prompt)
+check("resta 'efendim' in turco", '"efendim"' in prompt)
+check("da esempi di come usarlo", "Certo, signore" in prompt)
+
+import actions.screen_processor as _SP  # noqa: E402
+check("anche la sessione vision saluta uguale",
+      "signore" in _SP._SYSTEM_PROMPT and "every reply" in _SP._SYSTEM_PROMPT.lower())
+
+_main = io.open("main.py", encoding="utf-8").read()
+check("le frasi fisse sono in italiano", "Signore," in _main)
+check("nessun 'Sir,' rimasto in main.py", "Sir," not in _main)
+_meteo = io.open("actions/weather_report.py", encoding="utf-8").read()
+check("nemmeno nel meteo", "Sir," not in _meteo)
+
 print("--- 3. il tool di spegnimento e' allineato ---")
 src = io.open("main.py", encoding="utf-8").read()
 tree = ast.parse(src)

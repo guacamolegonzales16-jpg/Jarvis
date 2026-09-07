@@ -939,7 +939,7 @@ class JarvisLive:
     def speak_error(self, tool_name: str, error: str):
         short = str(error)[:120]
         self.ui.write_log(f"ERR: {tool_name} — {short}")
-        self.speak(f"Sir, {tool_name} encountered an error. {short}")
+        self.speak(f"Signore, {tool_name} ha dato un errore. {short}")
 
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime

@@ -123,8 +123,7 @@ def access_token() -> str:
     """Token valido, rinnovato se serve."""
     if not client_id():
         raise SpotifyError(
-            "Manca 'spotify_client_id' in config/api_keys.json. "
-            "Si ottiene gratis su developer.spotify.com."
+            "Spotify non è collegato. Lancia setup_spotify.py."
         )
     tok = _load_tokens()
     if not tok.get("refresh_token"):
@@ -411,6 +410,78 @@ def _cerca(query: str, tipo: str = "track") -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Ripiego senza collegamento
+#  L'API di Spotify richiede per forza un Client ID registrato: non
+#  esiste modo di cercare un brano senza. Ma i tasti multimediali e lo
+#  schema spotify: funzionano da subito, senza autorizzazioni, e coprono
+#  buona parte di quello che si chiede a voce. Meglio fare qualcosa che
+#  rispondere solo "manca una chiave".
+# ══════════════════════════════════════════════════════════════════════
+
+_TASTI = {
+    "play": "playpause", "riproduci": "playpause", "metti": "playpause",
+    "resume": "playpause", "pause": "playpause", "pausa": "playpause",
+    "stop": "playpause",
+    "next": "nexttrack", "prossimo": "nexttrack", "avanti": "nexttrack",
+    "skip": "nexttrack",
+    "previous": "prevtrack", "precedente": "prevtrack", "indietro": "prevtrack",
+}
+
+_SUGGERIMENTO = " Per il controllo completo lancia: python setup_spotify.py"
+
+
+def _apri_uri(uri: str) -> bool:
+    """Apre uno schema spotify: nell'app installata."""
+    try:
+        import webbrowser
+        return bool(webbrowser.open(uri))
+    except Exception:
+        return False
+
+
+def _senza_collegamento(azione: str, query: str, valore: str) -> str:
+    """Fa il possibile con i tasti multimediali e lo schema spotify:."""
+    tasto = _TASTI.get(azione)
+
+    # "metti <qualcosa>": senza API non si può cercare, ma si può aprire
+    # la ricerca dentro Spotify, che è a un clic dal risultato.
+    if azione in ("play", "riproduci", "metti") and query:
+        import urllib.parse
+        if _apri_uri("spotify:search:" + urllib.parse.quote(query)):
+            return (f"Ho aperto la ricerca di «{query}» su Spotify: "
+                    "l'ultimo tocco tocca a te." + _SUGGERIMENTO)
+        return "Spotify non è collegato e non riesco ad aprirlo." + _SUGGERIMENTO
+
+    if tasto:
+        try:
+            import pyautogui
+            pyautogui.press(tasto)
+        except Exception:
+            return "Spotify non è collegato." + _SUGGERIMENTO
+        etichette = {"playpause": "Play o pausa.",
+                     "nexttrack": "Traccia successiva.",
+                     "prevtrack": "Traccia precedente."}
+        return etichette[tasto] + _SUGGERIMENTO
+
+    if azione in ("volume", "volume_set"):
+        try:
+            import pyautogui
+            # I tasti di sistema alzano il volume generale, non quello di
+            # Spotify: si dice, per non far credere che sia lo stesso.
+            su = str(valore or query).strip().lower()
+            tasto_vol = "volumedown" if su in ("giu", "giù", "down", "abbassa") else "volumeup"
+            for _ in range(5):
+                pyautogui.press(tasto_vol)
+            return ("Ho regolato il volume del sistema, non quello di Spotify."
+                    + _SUGGERIMENTO)
+        except Exception:
+            pass
+
+    return ("Spotify non è ancora collegato, quindi posso solo mettere in "
+            "pausa e cambiare traccia." + _SUGGERIMENTO)
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Punto d'ingresso
 # ══════════════════════════════════════════════════════════════════════
 
@@ -428,6 +499,12 @@ def spotify_control(parameters: dict | None = None, response=None,
             player.write_log(f"[Spotify] {azione} {query or valore}".rstrip())
         except Exception:
             pass
+
+    # Senza Client ID o senza autorizzazione l'API è irraggiungibile:
+    # si fa quello che si può con i tasti multimediali, invece di
+    # rispondere soltanto che manca una chiave.
+    if not is_linked():
+        return _senza_collegamento(azione, query, valore)
 
     try:
         if azione in ("play", "riproduci", "metti", "resume"):

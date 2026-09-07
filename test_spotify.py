@@ -79,6 +79,9 @@ def _finto_request(method, url, **kw):
 
 S.requests.request = _finto_request           # type: ignore[assignment]
 S.access_token = lambda: "token-finto"        # type: ignore[assignment]
+# Le prove da 1 a 12 verificano il percorso con Spotify collegato: senza
+# questo stub cadrebbero tutte nel ripiego.
+S.is_linked = lambda: True                    # type: ignore[assignment]
 
 
 def esegui(**args) -> str:
@@ -212,6 +215,53 @@ S.access_token = lambda: (_ for _ in ()).throw(   # type: ignore[assignment]
 r = esegui(action="play")
 check("dice come collegarlo", "setup_spotify.py" in r, r)
 S.access_token = vero_token                        # type: ignore[assignment]
+
+print("--- 12b. senza Client ID fa comunque qualcosa ---")
+# È il caso reale del primo avvio: nessun setup fatto.
+S.is_linked = lambda: False                       # type: ignore[assignment]
+premuti: list[str] = []
+aperti: list[str] = []
+S._apri_uri = lambda u: (aperti.append(u), True)[1]   # type: ignore[assignment]
+
+class _FintoPyAutoGUI:
+    @staticmethod
+    def press(k): premuti.append(k)
+
+import sys as _sys  # noqa: E402
+_sys.modules["pyautogui"] = _FintoPyAutoGUI          # type: ignore[assignment]
+
+r = esegui(action="pause")
+check("la pausa funziona lo stesso", "pausa" in r.lower(), r)
+check("usa il tasto multimediale", "playpause" in premuti, str(premuti))
+check("dice come sbloccare il resto", "setup_spotify.py" in r)
+
+premuti.clear()
+r = esegui(action="next")
+check("traccia successiva funziona", "successiva" in r.lower(), r)
+check("tasto giusto", premuti == ["nexttrack"], str(premuti))
+
+premuti.clear()
+r = esegui(action="previous")
+check("traccia precedente funziona", premuti == ["prevtrack"], str(premuti))
+
+r = esegui(action="play", query="White Trevor")
+check("«metti X» apre la ricerca in Spotify", "White Trevor" in r, r)
+check("usa lo schema spotify:",
+      bool(aperti) and aperti[0].startswith("spotify:search:"),
+      str(aperti))
+check("il titolo e' codificato nell'uri", "White" in aperti[0], aperti[0])
+check("non risponde piu' con 'manca la chiave'", "config/api_keys" not in r, r)
+
+r = esegui(action="volume", value="50")
+check("il volume avvisa che e' quello di sistema",
+      "sistema" in r.lower(), r)
+
+r = esegui(action="playlists")
+check("le azioni impossibili lo dicono chiaramente",
+      "non e" in r.lower().replace("è", "e") and "setup_spotify" in r, r)
+
+S.is_linked = lambda: True                        # type: ignore[assignment]
+del _sys.modules["pyautogui"]
 
 print("--- 13. il tool è dichiarato e instradato ---")
 import ast  # noqa: E402
