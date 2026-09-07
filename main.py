@@ -92,13 +92,12 @@ RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
 
-# Quanto dura l'ascolto dopo il richiamo. E' un tetto, non un'attesa:
-# passati questi secondi V.O.I.D. smette di sentirsi interpellato, che si
-# stia parlando o no. Prima la finestra si riapriva a ogni blocco di voce
-# e l'ascolto poteva restare aperto all'infinito; adesso il conto parte
-# dal richiamo e non si ferma piu'.
-# Il prezzo e' che una frase piu' lunga di questo tempo viene troncata:
-# per dire qualcosa di lungo si richiama e si continua.
+# Quanto dura l'ascolto. Il conto parte due volte:
+#   - al richiamo, e sono i secondi per cominciare a parlare;
+#   - quando V.O.I.D. ha FINITO di rispondere, e sono i secondi per
+#     replicare senza doverlo richiamare.
+# Mentre V.O.I.D. parla il tempo non scorre: una risposta lunga non si
+# mangia la finestra per la controreplica.
 LISTEN_WINDOW_S     = 8.0
 
 def _get_api_key() -> str:
@@ -944,6 +943,13 @@ class JarvisLive:
             print("[VOID]    Senza richiamo l'ascolto resta sempre aperto.")
         self._armed_until = 0.0
 
+        # Vero da quando l'utente chiama fino a quando l'ascolto si chiude
+        # per tempo scaduto. Serve a distinguere una risposta dentro uno
+        # scambio — dopo la quale si resta in ascolto — da qualcosa che
+        # V.O.I.D. dice di sua iniziativa da dormiente, dopo la quale il
+        # microfono deve restare chiuso.
+        self._scambio_aperto = False
+
         # Il richiamo si riconosce a parola finita: senza un pre-rullo, chi
         # dice "ok void" e prosegue senza pause perde le prime parole.
         self._preroll = PreRoll(SEND_SAMPLE_RATE, block_samples=CHUNK_SIZE)
@@ -973,6 +979,21 @@ class JarvisLive:
             self._loop
         )
 
+    def _riapri_dopo_risposta(self) -> None:
+        """V.O.I.D. ha finito di parlare: da qui partono gli otto secondi.
+
+        Solo dentro uno scambio. Se aveva parlato di sua iniziativa da
+        dormiente — un allarme, un saluto — il microfono resta chiuso:
+        risponde quando e' interpellato, non quando ha parlato lui.
+        """
+        if not self._scambio_aperto:
+            return
+        self._armed_until = time.monotonic() + LISTEN_WINDOW_S
+        print(f"[VOID] 👂 Ho finito — {LISTEN_WINDOW_S:.0f}s per rispondere "
+              "senza richiamarmi")
+        if not self.ui.muted:
+            self.ui.set_state("LISTENING")
+
     def set_speaking(self, value: bool):
         with self._speaking_lock:
             self._is_speaking = value
@@ -995,6 +1016,9 @@ class JarvisLive:
                     q.task_done()
             except Exception as e:
                 self.ui.write_log(f"SYS: Errore durante l'interruzione audio: {e}")
+        # Chi interrompe vuole parlare adesso: la finestra riparte da qui,
+        # come se V.O.I.D. avesse finito la frase.
+        self._riapri_dopo_risposta()
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -1538,6 +1562,7 @@ class JarvisLive:
         """Nome riconosciuto: si apre la finestra d'ascolto."""
         gia_sveglio = self._is_armed()
         self._armed_until = time.monotonic() + LISTEN_WINDOW_S
+        self._scambio_aperto = True
 
         # Tutto ciò che è stato detto dopo il richiamo va consegnato
         # adesso, altrimenti la frase arriverebbe monca. Si scarta solo la
@@ -1564,10 +1589,20 @@ class JarvisLive:
                 self.ui.set_state("LISTENING")
 
     def _disarm(self) -> None:
-        """Torna dormiente: da qui in poi il microfono non passa piu'."""
-        if self._wake is None or not self._is_armed():
-            return
+        """Torna dormiente: da qui in poi il microfono non passa piu'.
+
+        Pretendere di essere ancora armati era sbagliato: chi chiude la
+        finestra la chiama proprio quando il tempo e' appena scaduto, e
+        la chiamata usciva subito senza fare niente. Il microfono si
+        richiudeva lo stesso, ma l'interfaccia restava su "IN ASCOLTO" e
+        il riconoscitore non veniva mai ripulito.
+        """
+        if self._wake is None:
+            return                 # senza richiamo l'ascolto e' sempre aperto
+        if not self._armed_until and not self._scambio_aperto:
+            return                 # gia' dormiente: non c'e' niente da chiudere
         self._armed_until = 0.0
+        self._scambio_aperto = False
         self._wake.reset()
         self._preroll.clear()
         print("[VOID] 💤 Dormiente — di' \"ok void\" per parlare")
@@ -1575,9 +1610,17 @@ class JarvisLive:
             self.ui.set_state("DORMANT")
 
     async def _watch_listen_window(self) -> None:
-        """Chiude la finestra d'ascolto quando scade."""
+        """Chiude la finestra d'ascolto quando scade.
+
+        Non mentre V.O.I.D. sta parlando: li' il tempo non conta, perche'
+        la finestra vera comincia quando ha finito.
+        """
         while True:
             await asyncio.sleep(0.4)
+            with self._speaking_lock:
+                sta_parlando = self._is_speaking
+            if sta_parlando:
+                continue
             if self._armed_until and not self._is_armed():
                 self._disarm()
 
@@ -1700,9 +1743,10 @@ class JarvisLive:
                                     }))
                             in_buf = []
 
-                            # Scambio concluso: senza un nuovo richiamo
-                            # V.O.I.D. non ascolta piu'.
-                            self._disarm()
+                            # Qui il modello ha finito di GENERARE, ma
+                            # l'audio e' ancora in riproduzione: la
+                            # finestra si riapre quando finisce di
+                            # parlare, in _riapri_dopo_risposta().
 
                             full_out = " ".join(out_buf).strip()
                             if full_out:
@@ -1804,6 +1848,10 @@ class JarvisLive:
                         self.set_speaking(False)
                         self.ui.silence_voice()
                         self._turn_done_event.clear()
+                        # Ultimo campione riprodotto: la frase e' finita
+                        # davvero, non solo generata. E' questo l'istante
+                        # da cui contare.
+                        self._riapri_dopo_risposta()
                     continue
                 self.set_speaking(True)
                 self._send_voice_envelope(chunk)

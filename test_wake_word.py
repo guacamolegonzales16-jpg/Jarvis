@@ -279,36 +279,77 @@ check("il guadagno si applica una volta sola",
       sorgente.count("self._gain.process(") == 1,
       f"({sorgente.count('self._gain.process(')} volte)")
 
-print("--- 6b. l'ascolto si chiude da solo ---")
+print("--- 6b. gli otto secondi partono a fine risposta ---")
 live2: Any = M.JarvisLive.__new__(M.JarvisLive)
 live2._wake = WakeWordDetector(SR)
 live2._preroll = M.PreRoll(SR, block_samples=BLOCK)
 live2._gain = AutoGain()
 live2._enqueue_audio = lambda b: None
+live2._armed_until = 0.0
+live2._scambio_aperto = False
 live2.ui = type("U", (), {"muted": True, "write_log": lambda self, t: None,
                           "set_state": lambda self, s: None,
                           "wake_ack": lambda self: None})()
 
+# 1) il richiamo apre la finestra per cominciare a parlare
 adesso = M.time.monotonic()
-live2._armed_until = 0.0
 live2._wake.last_wake_at = adesso
 live2._on_wake()
 apertura = live2._armed_until - adesso
-check("dopo il richiamo si apre per otto secondi",
-      7.9 < apertura < 8.2, f"({apertura:.1f}s)")
+check("il richiamo apre per otto secondi", 7.9 < apertura < 8.2,
+      f"({apertura:.1f}s)")
+check("lo scambio risulta aperto", live2._scambio_aperto is True)
 
-# Il punto della modifica: parlare NON sposta la scadenza.
+# 2) parlare non sposta la scadenza: e' un tetto, non un'attesa di silenzio
 scadenza = live2._armed_until
-live2._armed_until = scadenza          # come se fossero passati 5 secondi
 check("parlare non sposta la scadenza", live2._armed_until == scadenza)
 
-live2._armed_until = adesso - 0.1      # tempo scaduto
-check("a tempo scaduto non ascolta piu'", live2._is_armed() is False)
+# 3) il punto della modifica: quando V.O.I.D. finisce, il conto RIPARTE
+#    — anche se la finestra di partenza era gia' scaduta durante una
+#    risposta lunga.
+live2._armed_until = adesso - 5.0            # come dopo una risposta lunga
+check("a quel punto sarebbe scaduta", live2._is_armed() is False)
 
-# Richiamarlo di nuovo riapre: e' cosi' che si dice qualcosa di lungo.
+prima_di_riaprire = M.time.monotonic()
+live2._riapri_dopo_risposta()
+nuova = live2._armed_until - prima_di_riaprire
+check("finita la risposta si riapre", live2._is_armed() is True)
+check("e dura di nuovo otto secondi", 7.9 < nuova < 8.2, f"({nuova:.1f}s)")
+
+# 4) niente da rispondere: passati gli otto secondi si torna dormienti
+live2._armed_until = M.time.monotonic() - 0.1
+check("scaduti gli otto secondi non ascolta piu'", live2._is_armed() is False)
+live2._disarm()
+check("il disarmo chiude anche lo scambio", live2._scambio_aperto is False)
+
+# 5) se non era uno scambio, finire di parlare NON apre il microfono:
+#    un allarme o un saluto d'avvio non contano come essere interpellati.
+live2._armed_until = 0.0
+live2._scambio_aperto = False
+live2._riapri_dopo_risposta()
+check("da dormiente parlare non apre il microfono", live2._is_armed() is False)
+
+# 6) e un nuovo richiamo riapre sempre
 live2._wake.last_wake_at = M.time.monotonic()
 live2._on_wake()
 check("un nuovo richiamo riapre l'ascolto", live2._is_armed() is True)
+
+print("--- 6c. com'e' scritto in main.py ---")
+# Il conto deve partire quando l'ULTIMO campione e' stato riprodotto,
+# non quando il modello ha finito di generare: in mezzo ci sono i secondi
+# in cui V.O.I.D. sta ancora parlando.
+# Le occorrenze sono due: la prima azzera il segnale quando arriva
+# nuovo audio, la seconda e' quella in fondo alla riproduzione. Serve
+# la seconda, quindi si taglia dall'ultima.
+dopo_clear = sorgente.rsplit("self._turn_done_event.clear()", 1)[1][:400]
+check("la finestra riparte a fine riproduzione, non a fine generazione",
+      "self._riapri_dopo_risposta()" in dopo_clear)
+check("a fine turno non si disarma piu'",
+      "V.O.I.D. non ascolta piu'." not in sorgente)
+check("il guardiano non chiude mentre V.O.I.D. parla",
+      "if sta_parlando:" in sorgente and "continue" in sorgente)
+check("chi interrompe riapre la finestra",
+      sorgente.count("self._riapri_dopo_risposta()") == 2)
 
 print("--- 7. l'interfaccia dice come chiamarlo ---")
 sorgente_ui = open("ui.py", encoding="utf-8").read()
