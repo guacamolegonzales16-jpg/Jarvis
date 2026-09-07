@@ -31,6 +31,7 @@ import sounddevice as sd
 from google import genai
 from google.genai import types
 from config import VOICE_NAME
+from core.clap_detector import ClapDetector
 from ui import JarvisUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
@@ -77,6 +78,15 @@ SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
 CHUNK_SIZE          = 1024
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
+
+# Richiamo a battito di mani: quanti secondi V.O.I.D. resta in ascolto
+# dopo un battito se non si sente nulla. Se invece l'utente parla, la
+# finestra si riapre a ogni blocco di voce, così non taglia le frasi.
+LISTEN_WINDOW_S     = 10.0
+
+# Numero di battiti richiesti. 1 e' immediato ma puo' scattare su una
+# porta che sbatte; 2 e' molto piu' selettivo.
+CLAPS_REQUIRED      = 1
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -816,6 +826,12 @@ class JarvisLive:
         self._greeting_sent    = False          # il saluto parte una volta per avvio
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
+
+        # Richiamo a battito: finche' _armed_until e' nel passato il
+        # microfono non arriva a Gemini, quindi V.O.I.D. non puo'
+        # reagire a nulla di quello che si dice.
+        self._clap = ClapDetector(SEND_SAMPLE_RATE, claps_required=CLAPS_REQUIRED)
+        self._armed_until = 0.0
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
 
@@ -1319,6 +1335,40 @@ class JarvisLive:
                 except asyncio.QueueEmpty:
                     return
 
+    # ── Richiamo a battito di mani ──────────────────────────────────────────────
+
+    def _is_armed(self) -> bool:
+        """True se un battito recente autorizza V.O.I.D. ad ascoltare."""
+        return time.monotonic() < self._armed_until
+
+    def _on_clap(self) -> None:
+        """Battito riconosciuto: si apre la finestra d'ascolto."""
+        gia_sveglio = self._is_armed()
+        self._armed_until = time.monotonic() + LISTEN_WINDOW_S
+        if not gia_sveglio:
+            print("[VOID] 👏 Battito — in ascolto")
+            self.ui.write_log("SYS: Battito riconosciuto — in ascolto.")
+            self.ui.clap_ack()
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+
+    def _disarm(self) -> None:
+        """Torna dormiente: da qui in poi il microfono non passa piu'."""
+        if not self._is_armed():
+            return
+        self._armed_until = 0.0
+        self._clap.reset()
+        print("[VOID] 💤 Dormiente — batti le mani per parlare")
+        if not self.ui.muted:
+            self.ui.set_state("DORMANT")
+
+    async def _watch_listen_window(self) -> None:
+        """Chiude la finestra d'ascolto quando scade."""
+        while True:
+            await asyncio.sleep(0.4)
+            if self._armed_until and not self._is_armed():
+                self._disarm()
+
     async def _listen_audio(self):
         print("[VOID] 🎤 Mic started")
         loop = asyncio.get_event_loop()
@@ -1335,6 +1385,20 @@ class JarvisLive:
 
                 if not data:
                     return
+
+                # Il rilevatore gira SEMPRE, anche da dormiente: e' l'unico
+                # modo per accorgersi del battito che risveglia.
+                if self._clap.feed(data):
+                    loop.call_soon_threadsafe(self._on_clap)
+                    return
+
+                if not self._is_armed():
+                    return          # nessun battito recente: audio scartato
+
+                # Mentre l'utente parla la finestra si riapre, altrimenti
+                # scadrebbe a meta' di una frase lunga.
+                if self._clap.is_speech():
+                    self._armed_until = time.monotonic() + LISTEN_WINDOW_S
 
                 mime_type = f"audio/pcm;rate={SEND_SAMPLE_RATE}"
 
@@ -1415,6 +1479,10 @@ class JarvisLive:
                                         "ts": datetime.now().isoformat(),
                                     }))
                             in_buf = []
+
+                            # Scambio concluso: senza un nuovo battito
+                            # V.O.I.D. non ascolta piu'.
+                            self._disarm()
 
                             full_out = " ".join(out_buf).strip()
                             if full_out:
@@ -1587,6 +1655,11 @@ class JarvisLive:
         while True:
             await asyncio.sleep(60)   # evaluate once per minute
 
+            # Da dormiente V.O.I.D. tace: parlare di sua iniziativa
+            # contraddirebbe il richiamo a battito.
+            if not self._is_armed():
+                continue
+
             if not self.session:
                 continue
 
@@ -1715,6 +1788,8 @@ class JarvisLive:
                     self._interrupted          = False
                     self._auto_step_count = 0
                     self._autonomous_context = False
+                    self._armed_until = 0.0
+                    self._clap.reset()
                     print("[VOID] Connected.")
                     self.ui.set_state("LISTENING")
                     self.ui.write_log("SYS: V.O.I.D. online.")
@@ -1726,6 +1801,7 @@ class JarvisLive:
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
                     tg.create_task(self._play_audio())
+                    tg.create_task(self._watch_listen_window())
                     tg.create_task(self._run_system_monitor())
                     tg.create_task(self._run_proactive_mode())
                     if self._dashboard:

@@ -690,11 +690,13 @@ class MainWindow(QMainWindow):
     _camera_sig     = pyqtSignal(bytes)
     _cam_stream_sig = pyqtSignal(bool)
     _phone_sig      = pyqtSignal()
+    _clap_sig       = pyqtSignal()
 
     # Etichette di stato: come Jarvis si presenta all'utente.
     # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
     # deve venire dall'inviluppo della voce, non da un'agitazione costante.
     STATES = {
+        "DORMANT":   ("BATTI LE MANI", 0.00, 0.40),
         "LISTENING": ("IN ASCOLTO",   0.00, 1.00),
         "THINKING":  ("ELABORAZIONE", 0.28, 1.00),
         "SPEAKING":  ("RISPOSTA",     0.08, 1.00),
@@ -781,6 +783,7 @@ class MainWindow(QMainWindow):
         self._phone_sig.connect(
             lambda: self._append_log("SYS: Telefono collegato.")
         )
+        self._clap_sig.connect(self._mesh.surge)
 
         # --- scorciatoie ----------------------------------------------
         for seq, slot in (
@@ -797,7 +800,7 @@ class MainWindow(QMainWindow):
         self._clock_timer.start(1000)
         self._tick_clock()
 
-        self._apply_state("LISTENING")
+        self._apply_state("DORMANT")
         self._prompt.setFocus()
 
         # --- primo avvio ----------------------------------------------
@@ -927,6 +930,10 @@ class MainWindow(QMainWindow):
 
     def notify_phone_connected(self) -> None:
         self._phone_sig.emit()
+
+    def clap_ack(self) -> None:
+        """Riscontro visivo del battito: la massa reagisce subito."""
+        self._clap_sig.emit()
 
     # ------------------------------------------------------------ camera
 
@@ -1100,6 +1107,10 @@ class JarvisUI:
 
     def notify_phone_connected(self) -> None:
         self._win.notify_phone_connected()
+
+    def clap_ack(self) -> None:
+        """Thread-safe: segnala alla mesh che e' arrivato un battito."""
+        self._win.clap_ack()
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)
