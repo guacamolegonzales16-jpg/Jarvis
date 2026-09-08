@@ -62,6 +62,9 @@ REDIRECT_URI = "http://127.0.0.1:8888/callback"
 
 # Tutto ciò che serve per fare a voce quello che si fa cliccando.
 SCOPES = " ".join([
+    # Senza questo /me risponde 403, e V.O.I.D. non riesce nemmeno a
+    # sapere se l'account e' Premium — cioe' quale strada prendere.
+    "user-read-private",
     "user-read-playback-state",
     "user-modify-playback-state",
     "user-read-currently-playing",
@@ -150,6 +153,49 @@ def access_token() -> str:
 #  Chiamate all'API
 # ══════════════════════════════════════════════════════════════════════
 
+def _motivo_di_spotify(r: Any) -> str:
+    """Il messaggio che Spotify stesso allega all'errore."""
+    try:
+        corpo = r.json()
+    except Exception:
+        return (r.text or "")[:200]
+    errore = corpo.get("error")
+    if isinstance(errore, dict):
+        return str(errore.get("reason") or errore.get("message") or "")
+    return str(errore or "")[:200]
+
+
+def _spiega_403(r: Any, percorso: str) -> str:
+    """Un 403 puo' voler dire tre cose diverse, e confonderle disorienta.
+
+    Prima qui c'era scritto sempre "richiede un account Premium". E'
+    vero solo per i comandi di riproduzione: sulla lettura del profilo un
+    403 vuol dire che manca un permesso o che l'applicazione e' ancora in
+    modalita' sviluppo — due problemi che si risolvono in modi opposti, e
+    dire la cosa sbagliata manda a cercare nel posto sbagliato.
+    """
+    motivo = _motivo_di_spotify(r)
+
+    if "PREMIUM_REQUIRED" in motivo.upper():
+        return ("Questo comando lo permette solo Spotify Premium. Col "
+                "gratuito posso far partire un brano aprendo l'app, ma non "
+                "comandare la riproduzione dall'esterno.")
+
+    if any(p in percorso for p in ("/player", "/queue")):
+        return ("Spotify ha rifiutato il comando di riproduzione"
+                + (f": {motivo}" if motivo else
+                   ". Di solito vuol dire che serve Premium."))
+
+    # Lettura di dati, non riproduzione: qui Premium non c'entra.
+    return (f"Spotify ha negato l'accesso a {percorso}"
+            + (f": {motivo}. " if motivo else ". ")
+            + "Di solito manca un permesso nell'autorizzazione, oppure "
+              "l'app su developer.spotify.com è ancora in modalità "
+              "sviluppo e il tuo account non è fra quelli ammessi "
+              "(Settings → User Management → Add new user). "
+              "Dopo averlo sistemato rilancia: python setup_spotify.py")
+
+
 def _api(method: str, path: str, **kw) -> Any:
     """Chiamata all'API con i messaggi d'errore tradotti in italiano."""
     url = path if path.startswith("http") else f"{API}{path}"
@@ -163,10 +209,7 @@ def _api(method: str, path: str, **kw) -> Any:
     if r.status_code == 401:
         raise SpotifyError("Autorizzazione Spotify scaduta. Rilancia setup_spotify.py.")
     if r.status_code == 403:
-        raise SpotifyError(
-            "Spotify ha rifiutato il comando. Il controllo della riproduzione "
-            "richiede un account Premium."
-        )
+        raise SpotifyError(_spiega_403(r, path))
     if r.status_code == 404:
         raise SpotifyError(
             "Nessun dispositivo Spotify attivo. Apri Spotify sul computer o "
@@ -215,6 +258,45 @@ def _active_device() -> str | None:
 # cambia mentre il programma gira, e se cambia basta riavviare.
 _tipo_account: str | None = None
 
+# L'API risponde, oppure e' chiusa in blocco. Sono due cose diverse
+# dall'essere collegati: si puo' avere un token valido e non poter fare
+# NIENTE.
+_api_viva: bool | None = None
+
+# Il motivo per cui e' chiusa, con le parole di Spotify.
+_motivo_chiusura: str = ""
+
+
+def api_utilizzabile() -> bool:
+    """Se l'API risponde davvero, non solo se c'e' un token.
+
+    Spotify richiede che il proprietario dell'applicazione abbia Premium
+    perche' l'API funzioni — non solo per comandare la riproduzione, ma
+    per qualunque cosa, ricerca compresa. Con un account gratuito il
+    token si ottiene e sembra tutto a posto, poi ogni chiamata risponde
+    403. Meglio scoprirlo una volta e prendere l'altra strada, che
+    scoprirlo a ogni richiesta e riferire un errore.
+    """
+    global _api_viva, _motivo_chiusura
+    if _api_viva is not None:
+        return _api_viva
+    if not is_linked():
+        _api_viva = False
+        return False
+    try:
+        _api("GET", "/me")
+        _api_viva = True
+    except SpotifyError as e:
+        _api_viva = False
+        _motivo_chiusura = str(e)
+    except Exception:
+        _api_viva = False
+    return _api_viva
+
+
+def perche_api_chiusa() -> str:
+    return _motivo_chiusura
+
 
 def tipo_account() -> str:
     """'premium', 'free', o '' se non si riesce a saperlo."""
@@ -228,7 +310,7 @@ def tipo_account() -> str:
 
 
 def _ha_premium() -> bool:
-    return tipo_account() == "premium"
+    return _api_viva is not False and tipo_account() == "premium"
 
 
 def _riproduci_con_app(uri: str, descrizione: str) -> str:
@@ -488,8 +570,8 @@ _SUGGERIMENTO = " Per il controllo completo lancia: python setup_spotify.py"
 
 # Quando il ripiego non dipende dal collegamento ma dal tipo di account,
 # consigliare setup_spotify.py sarebbe fuorviante: e' gia' collegato.
-_NOTA_GRATUITO = (" (l'API di Spotify non lascia comandare la riproduzione "
-                  "agli account gratuiti, ma i tasti del lettore sì)")
+_NOTA_GRATUITO = (" (i tasti del lettore funzionano lo stesso, "
+                  "quelli non passano dalle API)")
 
 
 def _apri_uri(uri: str) -> bool:
@@ -521,19 +603,26 @@ def _senza_collegamento(azione: str, query: str, valore: str,
                   "accoda") and query:
         import urllib.parse
         aperta = _apri_uri("spotify:search:" + urllib.parse.quote(query))
+        # Il motivo cambia, il limite no: senza API non si puo' sapere
+        # QUALE brano e' quello giusto, quindi non lo si puo' far partire.
+        motivo = ("non posso usare le API di Spotify"
+                  if gratuito else "Spotify non è collegato")
         if aperta:
-            return (f"Non posso farla partire io: Spotify non è collegato, "
-                    f"e senza collegamento non posso scegliere cosa suonare. "
+            return (f"Non posso farla partire io: {motivo}, e senza "
+                    f"non riesco a sapere quale sia il brano giusto. "
                     f"Ti ho aperto la ricerca di «{query}»: il risultato è "
-                    f"lì, basta un clic." + coda)
-        return ("Spotify non è collegato e non riesco nemmeno ad aprirlo, "
-                f"quindi «{query}» non posso metterla." + coda)
+                    f"lì, basta un clic." + (coda if not gratuito else ""))
+        return (f"Non riesco: {motivo}, e non riesco nemmeno ad aprire "
+                f"l'applicazione, quindi «{query}» non posso metterla."
+                + (coda if not gratuito else ""))
 
     # Se c'era un nome nella richiesta, il tasto multimediale e' la
     # risposta sbagliata: farebbe ripartire tutt'altro.
     if tasto == "playpause" and query:
-        return (f"Non posso mettere «{query}»: senza collegamento so solo "
-                "premere play, e partirebbe l'ultima cosa che ascoltavi." + coda)
+        motivo = ("senza le API di Spotify" if gratuito
+                  else "senza collegamento")
+        return (f"Non posso mettere «{query}»: {motivo} so solo premere "
+                "play, e partirebbe l'ultima cosa che ascoltavi." + coda)
 
     if tasto:
         try:
@@ -646,6 +735,19 @@ def spotify_control(parameters: dict | None = None, response=None,
     # rispondere soltanto che manca una chiave.
     if not is_linked():
         return _senza_collegamento(azione, query, valore)
+
+    # Token valido ma API chiusa (il proprietario dell'app non ha
+    # Premium): non ha senso chiamarla per prendersi un 403. Si fa quello
+    # che si puo' senza, esattamente come da scollegati.
+    if not api_utilizzabile():
+        risposta = _senza_collegamento(azione, query, valore, gratuito=True)
+        if azione in ("play", "riproduci", "metti") and query:
+            risposta += (
+                "\n\nSpotify non mi lascia usare le sue API senza un "
+                "abbonamento Premium sull'account che ha creato "
+                "l'applicazione — nemmeno per cercare. Senza quello non "
+                "posso sapere quale sia il brano giusto.")
+        return risposta
 
     # Con l'account gratuito l'API rifiuta i comandi di riproduzione. Per
     # "metti questa canzone" c'e' la via dell'applicazione (vedi _play);

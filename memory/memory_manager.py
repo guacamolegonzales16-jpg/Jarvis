@@ -117,6 +117,23 @@ def update_memory(memory_update: dict) -> dict:
         print(f"[Memory] 💾 Saved: {list(memory_update.keys())}")
     return memory
 
+# Chiavi che contengono un nome di persona. Non vengono mostrate al
+# modello: il prompt gli dice di rivolgersi all'utente sempre e solo con
+# "signore", e un nome nella memoria e' solo un modo per sbagliarlo.
+#
+# Dirgli "c'e' scritto Simone ma ignoralo" e' una difesa fragile — e'
+# gia' successo che saltasse fuori un nome preso da li' e usato come
+# appellativo. Quello che non si vede non si puo' dire.
+_NOMI_DA_NON_MOSTRARE = ("name", "user_name", "username", "nome",
+                         "nome_utente", "nickname", "soprannome",
+                         "full_name", "first_name", "last_name",
+                         "cognome", "surname")
+
+
+def _e_un_nome(chiave: str) -> bool:
+    return chiave.strip().lower() in _NOMI_DA_NON_MOSTRARE
+
+
 def format_memory_for_prompt(memory: dict | None) -> str:
     if not memory:
         return ""
@@ -124,7 +141,7 @@ def format_memory_for_prompt(memory: dict | None) -> str:
     lines = []
 
     identity  = memory.get("identity", {})
-    id_fields = ["name", "age", "birthday", "city", "job", "language", "school", "nationality"]
+    id_fields = ["age", "birthday", "city", "job", "language", "school", "nationality"]
     for field in id_fields:
         entry = identity.get(field)
         if entry:
@@ -132,7 +149,7 @@ def format_memory_for_prompt(memory: dict | None) -> str:
             if val:
                 lines.append(f"{field.title()}: {val}")
     for key, entry in identity.items():
-        if key in id_fields:
+        if key in id_fields or _e_un_nome(key):
             continue
         val = entry.get("value") if isinstance(entry, dict) else entry
         if val:

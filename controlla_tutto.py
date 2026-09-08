@@ -1,0 +1,284 @@
+"""
+controlla_tutto.py
+-------------------
+Prova sul campo tutte le funzioni di V.O.I.D., su QUESTO computer.
+
+Le suite di test verificano che il codice faccia quello che deve. Questo
+verifica un'altra cosa: che qui e adesso funzioni davvero — che il
+microfono ci sia, che il modello vocale sia scaricato, che i sensori
+rispondano, che Spotify sia collegato, che la matematica torni.
+
+È la differenza fra "il codice è giusto" e "sul tuo computer va".
+Nessuna azione viene eseguita: si guarda e si riferisce.
+
+Uso:
+    python controlla_tutto.py
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+from core.console import assicura_utf8
+
+assicura_utf8()
+
+BENE, MALE, ATTENZIONE = "  ✓", "  ✗", "  !"
+esiti: list[tuple[str, str]] = []
+
+
+def riporta(stato: str, cosa: str, dettaglio: str = "") -> None:
+    esiti.append((stato, cosa))
+    print(f"{stato} {cosa}" + (f" — {dettaglio}" if dettaglio else ""))
+
+
+def titolo(t: str) -> None:
+    print(f"\n── {t} " + "─" * max(0, 58 - len(t)))
+
+
+# ══════════════════════════════════════════════════════════════════════
+
+titolo("Richiamo vocale")
+try:
+    from core.wake_word import (
+        WAKE_PHRASES,
+        WakeWordDetector,
+        describe_model,
+        model_present,
+    )
+    if model_present():
+        riporta(BENE, "modello vocale installato", describe_model())
+        WakeWordDetector(16000)
+        riporta(BENE, "riconoscitore avviabile",
+                f"{len(WAKE_PHRASES)} coppie accettate")
+    else:
+        riporta(MALE, "modello vocale ASSENTE",
+                "lancia: python setup_wakeword.py")
+except Exception as e:
+    riporta(MALE, "richiamo vocale", f"{type(e).__name__}: {e}")
+
+try:
+    import sounddevice as sd
+    ingressi = [d for d in sd.query_devices() if d["max_input_channels"] > 0]
+    if ingressi:
+        riporta(BENE, "microfono", f"{len(ingressi)} ingressi, "
+                f"predefinito: {sd.query_devices(kind='input')['name'][:40]}")
+    else:
+        riporta(MALE, "nessun microfono trovato")
+except Exception as e:
+    riporta(MALE, "microfono", f"{type(e).__name__}")
+
+
+titolo("Monitor di sistema")
+try:
+    from actions.system_monitor import get_metrics_snapshot, sorgente_temperatura
+    t0 = time.perf_counter()
+    m = get_metrics_snapshot()
+    durata = (time.perf_counter() - t0) * 1000
+    presenti = [k for k, v in m.items() if v is not None]
+    assenti = [k for k, v in m.items() if v is None]
+    riporta(BENE if len(presenti) >= 4 else ATTENZIONE,
+            f"misure disponibili: {len(presenti)}/5",
+            ", ".join(f"{k}={m[k]}" for k in presenti))
+    if assenti:
+        riporta(ATTENZIONE, "misure non disponibili", ", ".join(assenti))
+    riporta(BENE if durata < 50 else ATTENZIONE,
+            "costo di una lettura", f"{durata:.1f} ms")
+    riporta(BENE if m.get("cpu_temp_c") is not None else ATTENZIONE,
+            "temperatura CPU", f"fonte: {sorgente_temperatura()}")
+except Exception as e:
+    riporta(MALE, "monitor di sistema", f"{type(e).__name__}: {e}")
+
+
+titolo("Matematica")
+try:
+    from actions.matematica import matematica
+    prove = [
+        ("derivata", {"action": "deriva", "expression": "x^2 sen(x)"},
+         "regola del prodotto"),
+        ("integrale verificato", {"action": "integra", "expression": "x e^x"},
+         "Verificato"),
+        ("equazione", {"action": "risolvi", "expression": "x^2-5x+6=0"},
+         "x = 2"),
+        ("limite", {"action": "limite", "expression": "sen(x)/x",
+                    "from": "0"}, "1"),
+        ("matrice", {"action": "determinante",
+                     "expression": "[[1,2],[3,4]]"}, "-2"),
+        ("differenziale", {"action": "differenziale",
+                           "expression": "y'' + y = 0"}, "sin(x)"),
+    ]
+    for nome, args, atteso in prove:
+        r = matematica(args)
+        riporta(BENE if atteso in r else MALE, nome,
+                "" if atteso in r else r.splitlines()[0][:60])
+except Exception as e:
+    riporta(MALE, "matematica", f"{type(e).__name__}: {e}")
+
+
+titolo("Memoria delle conversazioni")
+try:
+    from core.diario import diario
+    d = diario()
+    quante = d.quante()
+    riporta(BENE, "archivio raggiungibile", f"{quante} battute registrate")
+    riporta(BENE if d.ricerca_piena else ATTENZIONE,
+            "ricerca a parole",
+            "attiva" if d.ricerca_piena else "assente, si cerca con LIKE")
+    if quante:
+        ultima = d.recenti(1)[0]
+        riporta(BENE, "ultima battuta", ultima["quando"][:16].replace("T", " "))
+    else:
+        riporta(ATTENZIONE, "archivio vuoto",
+                "si riempie parlando con V.O.I.D.")
+except Exception as e:
+    riporta(MALE, "diario", f"{type(e).__name__}: {e}")
+
+
+titolo("Spotify")
+try:
+    import actions.spotify_control as SP
+    if not SP.client_id():
+        riporta(MALE, "Client ID assente",
+                "va messo in config/api_keys.json")
+    elif not SP.is_linked():
+        riporta(ATTENZIONE, "Client ID presente ma non autorizzato",
+                "lancia: python setup_spotify.py")
+    else:
+        conto = SP.tipo_account()
+        riporta(BENE, "collegato", f"account {conto or 'sconosciuto'}")
+        if conto != "premium":
+            riporta(ATTENZIONE, "account gratuito",
+                    "le canzoni partono via applicazione, non via API")
+        nomi = SP.known_names(5)
+        riporta(BENE, "vocabolario dei nomi",
+                f"{len(nomi)} artisti noti" if nomi else "vuoto")
+except Exception as e:
+    riporta(MALE, "spotify", f"{type(e).__name__}: {e}")
+
+
+titolo("Regolazioni del computer")
+try:
+    from actions.pc_tweaks import TWEAKS, siamo_amministratori
+    da_fare = a_posto = 0
+    for t in TWEAKS:
+        try:
+            if t.stato()[0] == "da_fare":
+                da_fare += 1
+            elif t.stato()[0] == "a_posto":
+                a_posto += 1
+        except Exception:
+            pass
+    riporta(BENE, f"{len(TWEAKS)} regolazioni conosciute",
+            f"{a_posto} già a posto, {da_fare} da fare")
+    riporta(ATTENZIONE if not siamo_amministratori() else BENE,
+            "permessi",
+            "amministratore" if siamo_amministratori()
+            else "utente normale: alcune restano fuori")
+    from actions.pc_tweaks import DIARIO as DIARIO_TWEAK
+    riporta(BENE, "diario delle modifiche",
+            "presente" if DIARIO_TWEAK.exists() else "vuoto (niente da annullare)")
+except Exception as e:
+    riporta(MALE, "pc_tweaks", f"{type(e).__name__}: {e}")
+
+
+titolo("Messaggistica")
+try:
+    import actions.send_message as SM
+    finestre = SM._finestre()
+    riporta(BENE, "lettura delle finestre", f"{len(finestre)} aperte")
+    for app in ("WhatsApp", "Telegram", "Discord"):
+        if SM._cerca_finestra(app) is not None:
+            riporta(BENE, f"{app} è aperto", "non verrà riaperto")
+    riporta(BENE, "instradamento", "signal→Signal, ig→Instagram"
+            if SM._resolve_platform("signal").__name__ == "_send_signal"
+            else "ROTTO")
+except Exception as e:
+    riporta(MALE, "messaggistica", f"{type(e).__name__}: {e}")
+
+
+titolo("Interfaccia")
+try:
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    import ui as U
+    app = QApplication.instance() or QApplication([])
+    win = U.MainWindow()
+    win.resize(1180, 820)
+    win.show()
+    app.processEvents()
+    riporta(BENE, "finestra costruita", f"scala {win._k:.2f}")
+    riporta(BENE, "pannello di sistema",
+            f"{len(win._barre)} barre: "
+            + ", ".join(b.etichetta for b in win._barre))
+    riporta(BENE, "stato dormiente", U.MainWindow.STATES["DORMANT"][0])
+    riporta(BENE, "cadenza della massa",
+            f"{U.FlowMesh.FRAME_MS} ms attiva, "
+            f"{U.FlowMesh.FRAME_MS_CALMO} ms a riposo")
+    win.close()
+except Exception as e:
+    riporta(MALE, "interfaccia", f"{type(e).__name__}: {e}")
+
+
+titolo("Configurazione e chiavi")
+try:
+    from config import get_config
+    cfg = get_config()
+    riporta(BENE if cfg.get("gemini_api_key") else MALE,
+            "chiave Gemini", "presente" if cfg.get("gemini_api_key") else "ASSENTE")
+    for nome, chiave in (("Spotify", "spotify_client_id"),):
+        riporta(BENE if cfg.get(chiave) else ATTENZIONE, f"chiave {nome}",
+                "presente" if cfg.get(chiave) else "assente")
+    for f in ("config/api_keys.json", "config/spotify_token.json",
+              "memory/conversazioni.db", "config/tweaks_journal.json"):
+        if Path(f).exists():
+            riporta(BENE, f"{f}", "escluso da git" if f in
+                    Path(".gitignore").read_text(encoding="utf-8") else "⚠ VERSIONATO")
+except Exception as e:
+    riporta(MALE, "configurazione", f"{type(e).__name__}: {e}")
+
+
+titolo("Protezioni")
+try:
+    import subprocess
+
+    import main as M
+    riporta(BENE if subprocess.run.__name__ == "_run_con_limite" else MALE,
+            "limite di tempo sui comandi",
+            f"{getattr(M, 'TIMEOUT_COMANDI_S', '?')} s")
+    from core.background import quante_vive
+    riporta(BENE, "attività in sottofondo tracciate", f"{quante_vive()} in corso")
+    from memory.memory_manager import format_memory_for_prompt, load_memory
+    testo = format_memory_for_prompt(load_memory())
+    nomi_visibili = [r for r in testo.splitlines()
+                     if r.lower().startswith(("name:", "user name:", "nome:"))]
+    riporta(BENE if not nomi_visibili else MALE,
+            "nessun nome proprio nel prompt",
+            "" if not nomi_visibili else str(nomi_visibili))
+except Exception as e:
+    riporta(MALE, "protezioni", f"{type(e).__name__}: {e}")
+
+
+# ══════════════════════════════════════════════════════════════════════
+
+buoni = sum(1 for s, _ in esiti if s == BENE)
+avvisi = sum(1 for s, _ in esiti if s == ATTENZIONE)
+rotti = sum(1 for s, _ in esiti if s == MALE)
+
+print(f"\n{'═' * 62}")
+print(f"  {buoni} a posto, {avvisi} da sapere, {rotti} da sistemare")
+if rotti:
+    print("\n  Da sistemare:")
+    for s, cosa in esiti:
+        if s == MALE:
+            print(f"    · {cosa}")
+if avvisi:
+    print("\n  Da sapere:")
+    for s, cosa in esiti:
+        if s == ATTENZIONE:
+            print(f"    · {cosa}")
+print()
+sys.exit(1 if rotti else 0)

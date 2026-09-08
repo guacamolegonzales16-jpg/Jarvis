@@ -2103,14 +2103,24 @@ class JarvisLive:
         from datetime import datetime
         time_str = datetime.now().strftime("%H:%M")
 
-        lang_clause = f" Respond in {lang}." if lang else ""
-        # Nessun nome preso dalla memoria: se il modello ne ha salvato uno
-        # sbagliato lo ripeterebbe a ogni avvio. L'appellativo è uno solo
-        # ed è fissato nel prompt di sistema.
-        name_clause = ""
+        # La lingua: quella salvata, e in mancanza l'italiano. Senza
+        # indicazione il modello saluta in inglese, che e' uno dei modi in
+        # cui il saluto "viene male".
+        lingua = lang or "Italian"
+
+        # Il testo arriva come se lo avesse detto l'utente. Un'istruzione
+        # scritta cosi' ("Greet the user and mention...") ogni tanto non
+        # viene eseguita ma LETTA AD ALTA VOCE: si sente V.O.I.D. che
+        # recita il proprio compito invece di salutare.
+        #
+        # Per questo si usa la stessa forma degli altri messaggi di
+        # servizio — [SYSTEM_ALERT], [PROACTIVE_CHECK] — che il prompt
+        # dichiara di non leggere mai. L'etichetta e' il segnale che
+        # quella riga non e' una frase dell'utente.
         greeting = (
-            f"Greet the user and mention it is {time_str}. "
-            f"One short sentence only. Do not call any tools.{lang_clause}{name_clause}"
+            f"[STARTUP_GREETING] Ora: {time_str}. Lingua: {lingua}. "
+            "Saluta l'utente in una frase breve, nella sua lingua, "
+            "dicendo che ore sono. Nessuno strumento."
         )
 
         await self.session.send_realtime_input(text=greeting)

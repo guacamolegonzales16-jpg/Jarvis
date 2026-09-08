@@ -134,5 +134,51 @@ app = open("dashboard/static/app.html", encoding="utf-8").read()
 check("la dashboard controlla ancora speaker==='jarvis'", "speaker === 'jarvis'" in app)
 check("main.py invia ancora quel valore", '"speaker": "jarvis"' in src)
 
+print("--- il saluto d'avvio ---")
+# Due modi in cui "veniva male": letto ad alta voce come istruzione, e
+# detto in inglese quando la lingua non era in memoria.
+from pathlib import Path as _P  # noqa: E402
+
+_main = _P("main.py").read_text(encoding="utf-8")
+_saluto = _main.split("_send_startup_greeting", 1)[1][:2200]
+check("il saluto è etichettato come messaggio di servizio",
+      "[STARTUP_GREETING]" in _saluto)
+# La frase compare ancora, ma solo nel commento che spiega perché era
+# sbagliata: quello che conta è che non venga più SPEDITA.
+_spedito = _saluto.split("greeting = (", 1)[1].split(")", 1)[0]
+check("non è più un'istruzione in inglese da leggere",
+      "Greet the user" not in _spedito, _spedito[:60])
+check("la lingua ha un valore di riserva",
+      'lang or "Italian"' in _saluto)
+check("e non chiama strumenti", "Nessuno strumento" in _saluto)
+
+_prompt = _P("core/prompt.txt").read_text(encoding="utf-8")
+_unito = " ".join(_prompt.split())
+check("il prompt sa cos'è l'etichetta", "STARTUP GREETING:" in _prompt)
+check("e vieta di leggerla ad alta voce",
+      "NEVER read the tag or the instruction aloud" in _unito)
+check("e ricorda l'appellativo", "never a name" in _unito)
+
+print("--- nessun nome proprio arriva al modello ---")
+# Un nome sbagliato in memoria è già saltato fuori una volta ("Judith").
+# Dirgli "ignoralo" è fragile: quello che non vede non può dirlo.
+from memory.memory_manager import format_memory_for_prompt  # noqa: E402
+
+finta = {
+    "identity": {
+        "user_name": {"value": "Simone"},
+        "name": {"value": "Judith"},
+        "nickname": {"value": "Cip"},
+        "city": {"value": "Bacoli"},
+        "language": {"value": "Italian"},
+    },
+}
+testo = format_memory_for_prompt(finta)
+check("user_name non compare", "Simone" not in testo, testo[:80])
+check("name non compare", "Judith" not in testo)
+check("nickname non compare", "Cip" not in testo)
+check("ma la città sì", "Bacoli" in testo)
+check("e la lingua anche", "Italian" in testo)
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

@@ -457,7 +457,9 @@ for azione, atteso in (("pause", "playpause"), ("next", "nexttrack"),
     check(f"«{azione}» passa dai tasti", premuti == [atteso], str(premuti))
     check("e non consiglia setup_spotify (è già collegato)",
           "setup_spotify" not in r, r[:70])
-    check("ma spiega perché", "gratuit" in r.lower(), r[:70])
+    # La nota adesso dice che i tasti non passano dalle API, che e' il
+    # motivo vero e vale sia col gratuito sia con l'API chiusa.
+    check("ma spiega perché", "API" in r or "gratuit" in r.lower(), r[:70])
 
 # Quello che col gratuito non si può fare va detto, non tentato.
 for azione in ("shuffle", "repeat", "seek"):
@@ -517,6 +519,75 @@ S._tipo_account = _conto                          # type: ignore[assignment]
 if _press is not None:
     import pyautogui as _pg2
     _pg2.press = _press                           # type: ignore[assignment]
+
+print("--- collegato, ma con l'API chiusa ---")
+# Spotify pretende che il proprietario dell'applicazione abbia Premium
+# perche' l'API funzioni — per QUALUNQUE cosa, ricerca compresa. Il token
+# si ottiene lo stesso e sembra tutto a posto, poi ogni chiamata risponde
+# 403. Se non lo si riconosce, V.O.I.D. riferisce errori invece di fare
+# quel poco che puo'.
+_linked2 = S.is_linked
+_apri2 = S._apri_uri
+_api2 = S._api
+
+S.is_linked = lambda: True                        # type: ignore[assignment]
+S._api_viva = None                                # type: ignore[assignment]
+S._tipo_account = None                            # type: ignore[assignment]
+
+
+def _api_chiusa(metodo, percorso, **kw):
+    raise S.SpotifyError("Active premium subscription required for the "
+                         "owner of the app.")
+
+
+S._api = _api_chiusa                              # type: ignore[assignment]
+aperti2: list[str] = []
+S._apri_uri = lambda u: aperti2.append(u) or True  # type: ignore[assignment]
+
+check("riconosce che l'API non risponde", S.api_utilizzabile() is False)
+check("e non la considera Premium", S._ha_premium() is False)
+
+r = S.spotify_control({"action": "play", "query": "Zitti e Buoni"})
+check("non riferisce un errore crudo", "403" not in r and "Error" not in r, r[:60])
+check("apre comunque la ricerca",
+      any("Zitti" in u for u in aperti2), str(aperti2))
+check("dice il motivo vero, non «serve Premium per riprodurre»",
+      "API" in r, r[:70])
+check("e NON dice che non è collegato", "non è collegato" not in r, r[:70])
+
+check("known_names non solleva con l'API chiusa", S.known_names() == [])
+
+print("--- un 403 non vuol dire una cosa sola ---")
+
+
+class _RispostaFinta:
+    def __init__(self, motivo):
+        self._motivo = motivo
+
+    def json(self):
+        return {"error": {"status": 403, "reason": self._motivo,
+                          "message": self._motivo}}
+
+    @property
+    def text(self):
+        return self._motivo
+
+
+msg = S._spiega_403(_RispostaFinta("PREMIUM_REQUIRED"), "/me/player/play")
+check("su un comando di riproduzione parla di Premium",
+      "Premium" in msg, msg[:50])
+msg = S._spiega_403(_RispostaFinta("Insufficient client scope"), "/me")
+check("sulla lettura del profilo parla di permessi",
+      "permesso" in msg or "sviluppo" in msg, msg[:60])
+check("e dice cosa fare", "setup_spotify" in msg)
+
+check("il permesso per leggere il profilo è richiesto",
+      "user-read-private" in S.SCOPES)
+
+S.is_linked = _linked2                            # type: ignore[assignment]
+S._apri_uri = _apri2                              # type: ignore[assignment]
+S._api = _api2                                    # type: ignore[assignment]
+S._api_viva = None                                # type: ignore[assignment]
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
