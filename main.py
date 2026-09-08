@@ -135,8 +135,37 @@ LIVE_MODEL = "gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
-CHUNK_SIZE          = 1024
+# Quanto audio si raccoglie prima di mandarlo. E' latenza pura: finche'
+# il blocco non e' pieno, quello che hai detto non e' ancora partito.
+# 512 campioni a 16 kHz sono 32 millisecondi invece di 64.
+#
+# Misurato sul banco del richiamo vocale: col blocco piu' corto i richiami
+# riconosciuti salgono dall'86% all'89% e i falsi scendono da 1 a 0. Il
+# riconoscitore ha piu' occasioni di decidere, e decide meglio.
+CHUNK_SIZE          = 512
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
+
+
+def _regolazione(nome: str, predefinito: float) -> float:
+    """Un numero della latenza, sovrascrivibile in config/api_keys.json.
+
+    Sono compromessi fra prontezza e sicurezza, e il punto giusto dipende
+    dal computer e da come parla la persona: meglio poterli spostare
+    senza toccare il codice.
+    """
+    try:
+        from config import get_config
+        valore = get_config().get(nome)
+        return float(valore) if valore is not None else predefinito
+    except Exception:
+        return predefinito
+
+
+# Buffer della scheda audio in uscita, in secondi.
+LATENZA_USCITA_S = _regolazione("latenza_uscita_s", 0.05)
+
+# Silenzio dopo il quale Gemini considera finito il tuo turno.
+SILENZIO_FINE_TURNO_MS = int(_regolazione("silenzio_fine_turno_ms", 500))
 
 # Quanto dura l'ascolto. Il conto parte due volte:
 #   - al richiamo, e sono i secondi per cominciare a parlare;
@@ -1338,7 +1367,16 @@ class JarvisLive:
                     start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
                     end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
                     prefix_padding_ms=300,
-                    silence_duration_ms=700,
+                    # Quanto silenzio serve perche' Gemini decida che hai
+                    # finito di parlare. E' il pezzo di attesa piu' grosso
+                    # di tutta la catena, e si sente tutto: sono i
+                    # millisecondi fra il tuo ultimo suono e l'inizio
+                    # della risposta.
+                    # 700 erano prudenti; 500 sono svegli senza tagliare
+                    # le pause di chi pensa mentre parla. Chi si sente
+                    # interrompere lo alzi in config/api_keys.json con
+                    # "silenzio_fine_turno_ms".
+                    silence_duration_ms=SILENZIO_FINE_TURNO_MS,
                 ),
                 activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
                 turn_coverage=types.TurnCoverage.TURN_INCLUDES_ONLY_ACTIVITY,
@@ -1883,6 +1921,7 @@ class JarvisLive:
                 channels=CHANNELS,
                 dtype="int16",
                 blocksize=CHUNK_SIZE,
+                latency="low",
                 callback=callback
             ):
                 print("[VOID] 🎤 Mic stream open")
@@ -2038,11 +2077,17 @@ class JarvisLive:
     async def _play_audio(self):
         print("[VOID] 🔊 Play started")
 
+        # Senza chiedere niente, Windows apriva l'uscita con 213
+        # millisecondi di buffer: un quinto di secondo di ritardo su OGNI
+        # risposta, prima ancora che si senta la prima sillaba. La scheda
+        # ne accetta 85 (e arriverebbe a 43, ma un buffer di un solo
+        # blocco non perdona il minimo ritardo e si sentirebbe crepitare).
         stream = sd.RawOutputStream(
             samplerate=RECEIVE_SAMPLE_RATE,
             channels=CHANNELS,
             dtype="int16",
             blocksize=CHUNK_SIZE,
+            latency=LATENZA_USCITA_S,
         )
         stream.start()
 

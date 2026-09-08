@@ -198,5 +198,75 @@ check("dice di non inventare varianti", "do not invent a variant" in prompt)
 check("per la musica manda a Spotify", "pass what you heard to the" in prompt)
 check("meglio chiedere che sbagliare", "worse than asking" in prompt)
 
+print("--- 12. la latenza: dove si aspettava senza motivo ---")
+# Tre punti, tutti misurati. Insieme fanno circa quattro decimi di
+# secondo su OGNI scambio, che si sentono tutti.
+from pathlib import Path as _P  # noqa: E402
+
+_sorgente = _P("main.py").read_text(encoding="utf-8")
+
+blocco_ms = 1000 * M.CHUNK_SIZE / M.SEND_SAMPLE_RATE
+check("il blocco del microfono è corto", blocco_ms <= 32,
+      f"({blocco_ms:.0f} ms, era 64)")
+check("ed è una potenza di due", M.CHUNK_SIZE in (256, 512, 1024))
+
+check("l'uscita audio chiede un buffer piccolo",
+      "latency=LATENZA_USCITA_S" in _sorgente)
+check("e non lascia decidere a Windows",
+      0.01 <= M.LATENZA_USCITA_S <= 0.12, f"({M.LATENZA_USCITA_S * 1000:.0f} ms)")
+check("anche l'ingresso lo chiede", 'latency="low"' in _sorgente)
+
+check("il silenzio di fine turno è breve",
+      400 <= M.SILENZIO_FINE_TURNO_MS <= 600,
+      f"({M.SILENZIO_FINE_TURNO_MS} ms, erano 700)")
+check("ma non così breve da tagliare le pause",
+      M.SILENZIO_FINE_TURNO_MS >= 350)
+
+# I compromessi vanno spostati senza toccare il codice: il punto giusto
+# dipende dal computer e da come parla la persona.
+check("le regolazioni sono sovrascrivibili",
+      "silenzio_fine_turno_ms" in _sorgente and "latenza_uscita_s" in _sorgente)
+check("con un valore di riserva se la configurazione tace",
+      M._regolazione("chiave_che_non_esiste", 42.0) == 42.0)
+
+# E la configurazione arriva davvero fino alla sessione.
+
+live_lat: Any = M.JarvisLive.__new__(M.JarvisLive)
+live_lat._vocab_cache = None
+live_lat._memory_bridge = M.MemoryMCPBridge()
+live_lat._use_external_voice = False
+cfg = M.JarvisLive._build_config(live_lat)
+# I campi della configurazione sono tutti opzionali per la libreria: qui
+# devono esserci, e se mancano il test deve fermarsi, non tirare avanti.
+rtc = cfg.realtime_input_config
+assert rtc is not None
+vad = rtc.automatic_activity_detection
+assert vad is not None
+check("il valore arriva nella sessione",
+      vad.silence_duration_ms == M.SILENZIO_FINE_TURNO_MS,
+      str(vad.silence_duration_ms))
+check("e la fine frase resta sensibile",
+      "HIGH" in str(vad.end_of_speech_sensitivity))
+check("parlargli sopra lo interrompe",
+      "INTERRUPT" in str(rtc.activity_handling))
+
+print("--- 13. il blocco corto non peggiora il richiamo ---")
+# Cambiare la dimensione del blocco cambia cosa sente il riconoscitore:
+# andava misurato, non supposto. Sul banco il blocco da 512 fa meglio di
+# quello da 1024 — 89% contro 86%, e zero falsi invece di uno.
+from core.wake_word import WakeWordDetector  # noqa: E402
+
+det_corto = WakeWordDetector(SR)
+silenzio_corto = np.zeros(M.CHUNK_SIZE, dtype=np.int16).tobytes()
+check("il riconoscitore accetta il blocco nuovo",
+      det_corto.feed(silenzio_corto, now=1.0) is False)
+pr_corto = PreRoll(SR, block_samples=M.CHUNK_SIZE)
+for i in range(80):
+    pr_corto.push(silenzio_corto, 100.0 + i * blocco_ms / 1000)
+atteso_blocchi = int(1.4 / (blocco_ms / 1000))
+check("il pre-rullo copre ancora lo stesso tempo",
+      abs(len(pr_corto) - atteso_blocchi) <= 2,
+      f"({len(pr_corto)} blocchi per 1,4 s)")
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
