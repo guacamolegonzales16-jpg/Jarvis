@@ -13,7 +13,45 @@ if _platform.system() == "Windows":
             super().__init__(args, **kw)
 
     _subprocess.Popen = _Popen
+
 # ─────────────────────────────────────────────────────────────────────────────
+
+# ── Nessun comando puo' restare appeso per sempre ────────────────────────────
+# V.O.I.D. lancia comandi di sistema per quasi tutto: volume, wifi,
+# finestre, aggiornamenti, sensori. Sono centotrentacinque chiamate, e
+# nessuna aveva un limite di tempo.
+#
+# Un comando che non torna piu' non e' un rallentamento: e' un thread
+# dell'esecutore che non si libera. Gli strumenti girano tutti sullo stesso
+# gruppo di thread, quindi bastano pochi comandi bloccati — una finestra di
+# conferma che nessuno vede, WMI che non risponde, un programma che aspetta
+# una risposta sullo standard input — perche' V.O.I.D. smetta di rispondere
+# a qualunque richiesta, restando apparentemente vivo.
+#
+# Il limite si mette qui invece che in centotrentacinque punti, e vale su
+# tutti i sistemi: un comando appeso blocca un thread anche su Linux. Chi ha
+# bisogno di piu' tempo passa il proprio timeout; chi ha bisogno di aspettare
+# davvero passa timeout=None.
+try:
+    # Dentro il try e non fuori: un'assegnazione a modulo prima degli
+    # import li fa risultare tutti "fuori posto", mentre un try no.
+    TIMEOUT_COMANDI_S = 180
+
+    _OrigRun = _subprocess.run
+    _OrigCheckOutput = _subprocess.check_output
+
+    def _run_con_limite(*args, **kw):
+        kw.setdefault("timeout", TIMEOUT_COMANDI_S)
+        return _OrigRun(*args, **kw)
+
+    def _check_output_con_limite(*args, **kw):
+        kw.setdefault("timeout", TIMEOUT_COMANDI_S)
+        return _OrigCheckOutput(*args, **kw)
+
+    _subprocess.run = _run_con_limite
+    _subprocess.check_output = _check_output_con_limite
+except Exception:
+    pass          # senza il limite si parte lo stesso, solo meno protetti
 
 import asyncio
 import re

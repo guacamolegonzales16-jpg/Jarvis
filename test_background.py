@@ -19,6 +19,7 @@ import asyncio
 import gc
 import io
 import sys
+import time
 from contextlib import redirect_stdout
 
 from core.background import in_sottofondo, quante_vive
@@ -150,6 +151,79 @@ print("--- 5. il consumatore dei comandi è uno solo ---")
 # all'uno o all'altro a caso.
 avvii = conta_avvii("main.py", "_process_dashboard_commands")
 check("avviato una volta sola", avvii == 1, f"({avvii} avvii)")
+
+print("--- 6. nessun comando puo' restare appeso per sempre ---")
+# V.O.I.D. lancia comandi di sistema per quasi tutto, e nessuno aveva un
+# limite di tempo. Un comando che non torna piu' non e' lentezza: e' un
+# thread dell'esecutore che non si libera. Bastano pochi comandi bloccati
+# — una finestra di conferma che nessuno vede, WMI che non risponde —
+# perche' V.O.I.D. smetta di rispondere restando apparentemente vivo.
+import subprocess  # noqa: E402
+
+import main as M  # noqa: E402
+
+check("la patch su subprocess.run e' attiva",
+      subprocess.run.__name__ == "_run_con_limite", subprocess.run.__name__)
+check("e vale su qualunque sistema, non solo Windows",
+      "_platform.system()" not in
+      " ".join(open("main.py", encoding="utf-8").read()
+               .split("TIMEOUT_COMANDI_S")[0].splitlines()[-6:]))
+check("anche check_output e' protetto",
+      subprocess.check_output.__name__ == "_check_output_con_limite")
+check("il limite e' dichiarato e ragionevole",
+      60 <= getattr(M, "TIMEOUT_COMANDI_S", 0) <= 600,
+      str(getattr(M, "TIMEOUT_COMANDI_S", None)))
+
+# Un comando che dorme piu' del limite deve morire, non aspettare.
+t0 = time.perf_counter()
+try:
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Start-Sleep -Seconds 30"],
+                   capture_output=True, timeout=1.5)
+    scaduto = False
+except subprocess.TimeoutExpired:
+    scaduto = True
+durata = time.perf_counter() - t0
+check("un comando bloccato viene interrotto", scaduto, f"({durata:.1f}s)")
+check("e non aspetta la fine", durata < 6.0, f"({durata:.1f}s)")
+
+# I comandi normali non devono accorgersi di niente.
+esito = subprocess.run(["powershell", "-NoProfile", "-Command", "2+2"],
+                       capture_output=True)
+check("i comandi normali passano come prima",
+      esito.returncode == 0 and b"4" in esito.stdout, str(esito.stdout[:20]))
+
+# E chi vuole aspettare per davvero puo' dirlo.
+esito = subprocess.run(["powershell", "-NoProfile", "-Command", "1"],
+                       capture_output=True, timeout=None)
+check("chi passa timeout=None resta senza limite", esito.returncode == 0)
+
+
+print("--- 7. tutti i moduli delle azioni si importano ---")
+# Sono importati all'avvio apposta: un errore in uno di loro deve
+# comparire adesso, non la prima volta che l'utente chiede quella cosa.
+import importlib  # noqa: E402
+import pathlib  # noqa: E402
+
+moduli = sorted(f.stem for f in pathlib.Path("actions").glob("*.py")
+                if f.stem != "__init__")
+rotti = []
+for nome in moduli:
+    try:
+        importlib.import_module(f"actions.{nome}")
+    except Exception as e:
+        rotti.append(f"{nome}: {type(e).__name__} {e}")
+check(f"tutti e {len(moduli)} si importano", not rotti, "; ".join(rotti)[:120])
+
+nucleo = sorted(f.stem for f in pathlib.Path("core").glob("*.py")
+                if f.stem != "__init__")
+rotti = []
+for nome in nucleo:
+    try:
+        importlib.import_module(f"core.{nome}")
+    except Exception as e:
+        rotti.append(f"{nome}: {type(e).__name__} {e}")
+check(f"e tutti e {len(nucleo)} moduli di core", not rotti, "; ".join(rotti)[:120])
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
