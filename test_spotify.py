@@ -86,6 +86,9 @@ S.access_token = lambda: "token-finto"        # type: ignore[assignment]
 # Le prove da 1 a 12 verificano il percorso con Spotify collegato: senza
 # questo stub cadrebbero tutte nel ripiego.
 S.is_linked = lambda: True                    # type: ignore[assignment]
+# E con Premium: senza dirlo, l'account risulterebbe gratuito e i comandi
+# di riproduzione prenderebbero la strada dei tasti multimediali.
+S._tipo_account = "premium"                   # type: ignore[assignment]
 
 
 def esegui(**args) -> str:
@@ -201,10 +204,24 @@ check("rete assente non solleva",
 S.requests.request = _finto_request                 # type: ignore[assignment]
 
 print("--- 10. nessun dispositivo acceso ---")
+# Prima rispondeva "apri Spotify e riprova". Adesso il brano lo trova
+# lo stesso e lo fa partire aprendo l'applicazione: e' quello che
+# l'utente avrebbe fatto a mano, fatto da lui.
+_apri_10 = S._apri_uri
+aperti_10: list[str] = []
+S._apri_uri = lambda u: aperti_10.append(u) or True  # type: ignore[assignment]
+_search_10 = S._search
+S._search = lambda q, t="track", limit=5: (          # type: ignore[assignment]
+    [{"uri": "spotify:track:abc", "name": "Qualcosa",
+      "artists": [{"name": "Tizio"}]}] if t == "track" else [])
 S.requests.request = lambda m, u, **k: (            # type: ignore[assignment]
     _Resp(200, {"devices": []}) if "devices" in u else _Resp(204))
 r = esegui(action="play", query="qualcosa")
-check("lo spiega invece di fallire", "Apri Spotify" in r, r)
+check("senza dispositivo apre l'applicazione",
+      aperti_10 == ["spotify:track:abc"], str(aperti_10))
+check("e la fa partire lo stesso", "in riproduzione" in r.lower(), r)
+S._apri_uri = _apri_10                              # type: ignore[assignment]
+S._search = _search_10                              # type: ignore[assignment]
 check("elenco vuoto gestito", "nessun dispositivo" in esegui(action="devices").lower())
 S.requests.request = _finto_request                 # type: ignore[assignment]
 
@@ -389,6 +406,117 @@ prompt_txt = open("core/prompt.txt", encoding="utf-8").read()
 check("il prompt ha la regola sulla musica", "MUSIC — one rule" in prompt_txt)
 check("che vieta la query vuota con un titolo",
       "empty query" in prompt_txt)
+
+print("--- l'account gratuito ---")
+# L'API di Spotify rifiuta i comandi di riproduzione a chi non ha
+# Premium. Ma la RICERCA la concede, e l'applicazione installata obbedisce
+# ai propri indirizzi: si cerca con l'una e si fa partire con l'altra.
+
+_linked = S.is_linked
+_apri = S._apri_uri
+_search = S._search
+_conto = S._tipo_account
+
+S.is_linked = lambda: True                        # type: ignore[assignment]
+S._tipo_account = "free"                          # type: ignore[assignment]
+aperti: list[str] = []
+S._apri_uri = lambda u: aperti.append(u) or True  # type: ignore[assignment]
+S._search = lambda q, t="track", limit=5: (       # type: ignore[assignment]
+    [{"uri": "spotify:track:7hQ", "name": "Zitti e Buoni",
+      "artists": [{"name": "Maneskin"}]}] if t == "track" else [])
+
+premuti: list[str] = []
+try:
+    import pyautogui as _pg2
+    _press = _pg2.press
+    _pg2.press = lambda t, *a, **k: premuti.append(t)   # type: ignore[assignment]
+except Exception:
+    _press = None
+
+aperti.clear()
+premuti.clear()
+r = S.spotify_control({"action": "play", "query": "Zitti e Buoni"})
+check("col gratuito la canzone parte davvero",
+      "in riproduzione" in r.lower(), r[:60])
+check("e parte QUELLA canzone", aperti == ["spotify:track:7hQ"], str(aperti))
+check("senza premere il tasto play", "playpause" not in premuti, str(premuti))
+check("il nome riportato è quello trovato", "Zitti e Buoni" in r)
+
+# Senza titolo "play" vuol dire riprendi: il tasto va benissimo.
+aperti.clear()
+premuti.clear()
+r = S.spotify_control({"action": "play"})
+check("riprendere usa il tasto", "playpause" in premuti, str(premuti))
+check("e non apre niente", aperti == [])
+
+# Pausa e cambio traccia: l'API direbbe 403, i tasti funzionano.
+for azione, atteso in (("pause", "playpause"), ("next", "nexttrack"),
+                       ("previous", "prevtrack")):
+    premuti.clear()
+    r = S.spotify_control({"action": azione})
+    check(f"«{azione}» passa dai tasti", premuti == [atteso], str(premuti))
+    check("e non consiglia setup_spotify (è già collegato)",
+          "setup_spotify" not in r, r[:70])
+    check("ma spiega perché", "gratuit" in r.lower(), r[:70])
+
+# Quello che col gratuito non si può fare va detto, non tentato.
+for azione in ("shuffle", "repeat", "seek"):
+    r = S.spotify_control({"action": azione, "value": "on"})
+    check(f"«{azione}» viene rifiutato con chiarezza",
+          "gratuito" in r.lower() and "premium" in r.lower(), r[:60])
+
+r = S.spotify_control({"action": "queue", "query": "Bohemian Rhapsody"})
+check("accodare lo dice, e offre l'alternativa",
+      "premium" in r.lower() and "metti" in r.lower(), r[:80])
+
+print("--- e con Premium resta tutto come prima ---")
+S._tipo_account = "premium"                       # type: ignore[assignment]
+chiamate_premium: list[tuple] = []
+_vero_api = S._api
+
+
+def _finta_api(metodo, percorso, **kw):
+    chiamate_premium.append((metodo, percorso, kw.get("json")))
+    if percorso == "/me/player":
+        return {"device": {"id": "abc"}, "is_playing": True}
+    if percorso == "/me/player/devices":
+        return {"devices": [{"id": "abc", "is_active": True, "name": "PC"}]}
+    return {}
+
+
+S._api = _finta_api                               # type: ignore[assignment]
+aperti.clear()
+r = S.spotify_control({"action": "play", "query": "Zitti e Buoni"})
+check("con Premium comanda l'API",
+      any(p == "/me/player/play" for _, p, _ in chiamate_premium),
+      str(chiamate_premium))
+check("e non serve aprire l'applicazione", aperti == [], str(aperti))
+check("chiedendo il brano giusto",
+      any(j == {"uris": ["spotify:track:7hQ"]} for _, _, j in chiamate_premium),
+      str([j for _, _, j in chiamate_premium]))
+
+# Se l'API dice di no lo stesso, si ripiega invece di arrendersi.
+def _api_che_rifiuta(metodo, percorso, **kw):
+    if "player/play" in percorso:
+        raise S.SpotifyError("Nessun dispositivo attivo.")
+    return _finta_api(metodo, percorso, **kw)
+
+
+S._api = _api_che_rifiuta                         # type: ignore[assignment]
+aperti.clear()
+r = S.spotify_control({"action": "play", "query": "Zitti e Buoni"})
+check("se l'API rifiuta si passa all'applicazione",
+      aperti == ["spotify:track:7hQ"], str(aperti))
+check("e la canzone parte comunque", "in riproduzione" in r.lower(), r[:50])
+
+S._api = _vero_api                                # type: ignore[assignment]
+S.is_linked = _linked                             # type: ignore[assignment]
+S._apri_uri = _apri                               # type: ignore[assignment]
+S._search = _search                               # type: ignore[assignment]
+S._tipo_account = _conto                          # type: ignore[assignment]
+if _press is not None:
+    import pyautogui as _pg2
+    _pg2.press = _press                           # type: ignore[assignment]
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

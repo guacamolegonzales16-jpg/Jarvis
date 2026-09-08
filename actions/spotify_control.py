@@ -16,9 +16,20 @@ Un Client ID gratuito da developer.spotify.com, con
 registrato fra i Redirect URI dell'app. Poi `python setup_spotify.py`.
 
 LIMITE DI SPOTIFY, NON DI QUESTO CODICE
-Il controllo della riproduzione via API richiede Spotify Premium: con un
-account gratuito le chiamate rispondono 403. La ricerca e la lettura di
-cosa sta suonando funzionano comunque.
+SENZA PREMIUM
+L'API di Spotify rifiuta i comandi di riproduzione a chi ha l'account
+gratuito: /me/player/play risponde 403 e basta. La ricerca invece
+funziona benissimo anche col gratuito.
+
+Da questa asimmetria esce la via d'uscita. Quello che manca al gratuito
+non e' sapere QUALE brano — quello lo dice la ricerca — ma poter ordinare
+all'app di suonarlo dall'esterno. E c'e' un secondo modo di ordinarglielo
+che non passa dall'API: aprire l'indirizzo "spotify:track:<id>", che
+l'applicazione installata gestisce da sola e riproduce.
+
+Quindi: si cerca con l'API (permesso), si prende l'identificativo esatto,
+e si fa partire con l'indirizzo (permesso anche quello). Il risultato per
+chi ascolta e' lo stesso: chiedi una canzone, parte quella canzone.
 """
 
 from __future__ import annotations
@@ -200,6 +211,39 @@ def _active_device() -> str | None:
     return dispositivi[0].get("id")
 
 
+# "premium" oppure "free". Si chiede una volta: il tipo di account non
+# cambia mentre il programma gira, e se cambia basta riavviare.
+_tipo_account: str | None = None
+
+
+def tipo_account() -> str:
+    """'premium', 'free', o '' se non si riesce a saperlo."""
+    global _tipo_account
+    if _tipo_account is None:
+        try:
+            _tipo_account = str((_api("GET", "/me") or {}).get("product", ""))
+        except Exception:
+            _tipo_account = ""
+    return _tipo_account
+
+
+def _ha_premium() -> bool:
+    return tipo_account() == "premium"
+
+
+def _riproduci_con_app(uri: str, descrizione: str) -> str:
+    """Fa partire un contenuto passando dall'applicazione, non dall'API.
+
+    E' la strada per gli account gratuiti: l'app installata gestisce gli
+    indirizzi spotify: e riproduce quello che le si indica, senza chiedere
+    permessi che il gratuito non ha.
+    """
+    if _apri_uri(uri):
+        return f"In riproduzione: {descrizione}."
+    return (f"Ho trovato {descrizione}, ma non riesco ad aprire "
+            "l'applicazione Spotify per farla partire.")
+
+
 def _ensure_device() -> str:
     dev = _active_device()
     if not dev:
@@ -243,10 +287,12 @@ def _descrivi(item: dict, tipo: str) -> str:
 # ══════════════════════════════════════════════════════════════════════
 
 def _play(query: str = "", tipo: str = "") -> str:
-    device = _ensure_device()
-
     if not query:
-        _api("PUT", "/me/player/play", params={"device_id": device})
+        # "Riprendi" senza altro: con Premium lo fa l'API, senza si preme
+        # il tasto play, che per riprendere va benissimo.
+        if not _ha_premium():
+            return _senza_collegamento("play", "", "")
+        _api("PUT", "/me/player/play", params={"device_id": _ensure_device()})
         return "Riproduzione ripresa."
 
     # Senza indicazione si cerca prima fra i brani: è quello che si chiede
@@ -257,13 +303,24 @@ def _play(query: str = "", tipo: str = "") -> str:
         if not risultati:
             continue
         item = risultati[0]
-        if t == "track":
-            corpo = {"uris": [item["uri"]]}
-        else:
-            corpo = {"context_uri": item["uri"]}
-        _api("PUT", "/me/player/play",
-             params={"device_id": device}, json=corpo)
-        return f"In riproduzione: {_descrivi(item, t)}."
+        descrizione = _descrivi(item, t)
+
+        # Account gratuito: l'API non lo lascia comandare la riproduzione,
+        # ma l'applicazione obbedisce al proprio indirizzo.
+        if not _ha_premium():
+            return _riproduci_con_app(item["uri"], descrizione)
+
+        corpo = ({"uris": [item["uri"]]} if t == "track"
+                 else {"context_uri": item["uri"]})
+        try:
+            _api("PUT", "/me/player/play",
+                 params={"device_id": _ensure_device()}, json=corpo)
+        except SpotifyError:
+            # Premium risultava, ma l'API ha detto di no lo stesso (niente
+            # dispositivo attivo, o account cambiato): si ripiega
+            # sull'applicazione invece di arrendersi.
+            return _riproduci_con_app(item["uri"], descrizione)
+        return f"In riproduzione: {descrizione}."
 
     return f"Non ho trovato nulla per «{query}» su Spotify."
 
@@ -429,6 +486,11 @@ _TASTI = {
 
 _SUGGERIMENTO = " Per il controllo completo lancia: python setup_spotify.py"
 
+# Quando il ripiego non dipende dal collegamento ma dal tipo di account,
+# consigliare setup_spotify.py sarebbe fuorviante: e' gia' collegato.
+_NOTA_GRATUITO = (" (l'API di Spotify non lascia comandare la riproduzione "
+                  "agli account gratuiti, ma i tasti del lettore sì)")
+
 
 def _apri_uri(uri: str) -> bool:
     """Apre uno schema spotify: nell'app installata."""
@@ -439,7 +501,8 @@ def _apri_uri(uri: str) -> bool:
         return False
 
 
-def _senza_collegamento(azione: str, query: str, valore: str) -> str:
+def _senza_collegamento(azione: str, query: str, valore: str,
+                        gratuito: bool = False) -> str:
     """Fa il possibile con i tasti multimediali e lo schema spotify:.
 
     Con un limite dichiarato: senza collegamento NON si puo' scegliere
@@ -449,6 +512,7 @@ def _senza_collegamento(azione: str, query: str, valore: str) -> str:
     ignorato la richiesta invece che non aver potuto eseguirla.
     """
     tasto = _TASTI.get(azione)
+    coda = _NOTA_GRATUITO if gratuito else _SUGGERIMENTO
 
     # "metti <qualcosa>": senza API non si può cercare. Si apre la ricerca
     # dentro Spotify, che è a un clic dal risultato, e si dice CHIARAMENTE
@@ -461,27 +525,26 @@ def _senza_collegamento(azione: str, query: str, valore: str) -> str:
             return (f"Non posso farla partire io: Spotify non è collegato, "
                     f"e senza collegamento non posso scegliere cosa suonare. "
                     f"Ti ho aperto la ricerca di «{query}»: il risultato è "
-                    f"lì, basta un clic." + _SUGGERIMENTO)
+                    f"lì, basta un clic." + coda)
         return ("Spotify non è collegato e non riesco nemmeno ad aprirlo, "
-                f"quindi «{query}» non posso metterla." + _SUGGERIMENTO)
+                f"quindi «{query}» non posso metterla." + coda)
 
     # Se c'era un nome nella richiesta, il tasto multimediale e' la
     # risposta sbagliata: farebbe ripartire tutt'altro.
     if tasto == "playpause" and query:
         return (f"Non posso mettere «{query}»: senza collegamento so solo "
-                "premere play, e partirebbe l'ultima cosa che ascoltavi."
-                + _SUGGERIMENTO)
+                "premere play, e partirebbe l'ultima cosa che ascoltavi." + coda)
 
     if tasto:
         try:
             import pyautogui
             pyautogui.press(tasto)
         except Exception:
-            return "Spotify non è collegato." + _SUGGERIMENTO
+            return "Non riesco a premere i tasti del lettore." + coda
         etichette = {"playpause": "Play o pausa.",
                      "nexttrack": "Traccia successiva.",
                      "prevtrack": "Traccia precedente."}
-        return etichette[tasto] + _SUGGERIMENTO
+        return etichette[tasto] + coda
 
     if azione in ("volume", "volume_set"):
         try:
@@ -492,13 +555,14 @@ def _senza_collegamento(azione: str, query: str, valore: str) -> str:
             tasto_vol = "volumedown" if su in ("giu", "giù", "down", "abbassa") else "volumeup"
             for _ in range(5):
                 pyautogui.press(tasto_vol)
-            return ("Ho regolato il volume del sistema, non quello di Spotify."
-                    + _SUGGERIMENTO)
+            return ("Ho regolato il volume del sistema, non quello di Spotify." + coda)
         except Exception:
             pass
 
+    if gratuito:
+        return "Posso solo mettere in pausa e cambiare traccia." + coda
     return ("Spotify non è ancora collegato, quindi posso solo mettere in "
-            "pausa e cambiare traccia." + _SUGGERIMENTO)
+            "pausa e cambiare traccia." + coda)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -551,6 +615,17 @@ def known_names(limit: int = 60) -> list[str]:
 #  Punto d'ingresso
 # ══════════════════════════════════════════════════════════════════════
 
+# Azioni che l'API concede solo a Premium e che si possono fare lo stesso
+# in un altro modo. "play" non e' qui: con un titolo passa dalla ricerca
+# piu' l'indirizzo dell'app, che funziona anche col gratuito.
+_SOLO_PREMIUM = {
+    "pause", "pausa", "stop",
+    "next", "prossimo", "avanti", "skip",
+    "previous", "precedente", "indietro",
+    "volume", "volume_set",
+}
+
+
 def spotify_control(parameters: dict | None = None, response=None,
                     player=None) -> str:
     """Esegue un'azione su Spotify. Vedi TOOL_DECLARATIONS in main.py."""
@@ -572,6 +647,15 @@ def spotify_control(parameters: dict | None = None, response=None,
     if not is_linked():
         return _senza_collegamento(azione, query, valore)
 
+    # Con l'account gratuito l'API rifiuta i comandi di riproduzione. Per
+    # "metti questa canzone" c'e' la via dell'applicazione (vedi _play);
+    # per pausa, traccia avanti e indietro bastano i tasti del lettore,
+    # che funzionano uguale. Chiedere all'API e prendersi un 403 da
+    # riferire all'utente sarebbe solo un modo peggiore di fare la stessa
+    # cosa.
+    if azione in _SOLO_PREMIUM and not _ha_premium():
+        return _senza_collegamento(azione, query, valore, gratuito=True)
+
     try:
         if azione in ("play", "riproduci", "metti", "resume"):
             return _play(query, tipo)
@@ -585,11 +669,26 @@ def spotify_control(parameters: dict | None = None, response=None,
             _api("POST", "/me/player/previous", params={"device_id": _ensure_device()})
             return "Traccia precedente. " + _current(verboso=False)
         if azione in ("queue", "coda", "accoda"):
+            if not _ha_premium():
+                return ("Accodare un brano lo permette solo Premium. Posso "
+                        "farlo partire adesso, se vuoi: dimmi «metti "
+                        f"{query}»." if query else
+                        "Accodare un brano lo permette solo Premium.")
             return _queue(query)
         if azione in ("current", "now_playing", "cosa_suona"):
             return _current()
         if azione in ("volume", "volume_set"):
             return _volume(valore or query)
+        if azione in ("shuffle", "casuale", "repeat", "ripeti",
+                      "seek", "vai_a") and not _ha_premium():
+            nomi = {"shuffle": "la riproduzione casuale",
+                    "casuale": "la riproduzione casuale",
+                    "repeat": "la ripetizione", "ripeti": "la ripetizione",
+                    "seek": "lo spostamento dentro il brano",
+                    "vai_a": "lo spostamento dentro il brano"}
+            return (f"Con l'account gratuito non posso comandare "
+                    f"{nomi[azione]}: quella la lascia fare solo a Premium. "
+                    "Dall'app però si fa in un clic.")
         if azione in ("shuffle", "casuale"):
             return _shuffle(valore or "on")
         if azione in ("repeat", "ripeti"):
