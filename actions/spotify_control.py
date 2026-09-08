@@ -440,17 +440,37 @@ def _apri_uri(uri: str) -> bool:
 
 
 def _senza_collegamento(azione: str, query: str, valore: str) -> str:
-    """Fa il possibile con i tasti multimediali e lo schema spotify:."""
+    """Fa il possibile con i tasti multimediali e lo schema spotify:.
+
+    Con un limite dichiarato: senza collegamento NON si puo' scegliere
+    cosa suonare. I tasti multimediali sanno dire "play", non "play
+    questa": premerli quando e' stata chiesta una canzone precisa fa
+    ripartire l'ultima ascoltata, e all'utente sembra che V.O.I.D. abbia
+    ignorato la richiesta invece che non aver potuto eseguirla.
+    """
     tasto = _TASTI.get(azione)
 
-    # "metti <qualcosa>": senza API non si può cercare, ma si può aprire
-    # la ricerca dentro Spotify, che è a un clic dal risultato.
-    if azione in ("play", "riproduci", "metti") and query:
+    # "metti <qualcosa>": senza API non si può cercare. Si apre la ricerca
+    # dentro Spotify, che è a un clic dal risultato, e si dice CHIARAMENTE
+    # che l'ultimo passo non l'ha fatto V.O.I.D.
+    if azione in ("play", "riproduci", "metti", "resume", "queue", "coda",
+                  "accoda") and query:
         import urllib.parse
-        if _apri_uri("spotify:search:" + urllib.parse.quote(query)):
-            return (f"Ho aperto la ricerca di «{query}» su Spotify: "
-                    "l'ultimo tocco tocca a te." + _SUGGERIMENTO)
-        return "Spotify non è collegato e non riesco ad aprirlo." + _SUGGERIMENTO
+        aperta = _apri_uri("spotify:search:" + urllib.parse.quote(query))
+        if aperta:
+            return (f"Non posso farla partire io: Spotify non è collegato, "
+                    f"e senza collegamento non posso scegliere cosa suonare. "
+                    f"Ti ho aperto la ricerca di «{query}»: il risultato è "
+                    f"lì, basta un clic." + _SUGGERIMENTO)
+        return ("Spotify non è collegato e non riesco nemmeno ad aprirlo, "
+                f"quindi «{query}» non posso metterla." + _SUGGERIMENTO)
+
+    # Se c'era un nome nella richiesta, il tasto multimediale e' la
+    # risposta sbagliata: farebbe ripartire tutt'altro.
+    if tasto == "playpause" and query:
+        return (f"Non posso mettere «{query}»: senza collegamento so solo "
+                "premere play, e partirebbe l'ultima cosa che ascoltavi."
+                + _SUGGERIMENTO)
 
     if tasto:
         try:

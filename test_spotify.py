@@ -297,5 +297,98 @@ esito = subprocess.run(["git", "check-ignore", "config/spotify_token.json"],
                        capture_output=True, text=True)
 check("spotify_token.json è ignorato da git", esito.returncode == 0)
 
+print("--- la canzone giusta, o niente ---")
+# Il difetto: chiedere un brano preciso faceva ripartire l'ultima
+# canzone ascoltata. Il tasto multimediale sa dire "play", non "play
+# questa": premerlo quando e' stato chiesto un titolo e' la risposta
+# sbagliata, e sembra che V.O.I.D. non abbia capito.
+
+import actions.pc_control as PC  # noqa: E402
+
+_vero_apri = S._apri_uri
+_vero_linked = S.is_linked
+S.is_linked = lambda: False                      # type: ignore[assignment]
+aperture: list[str] = []
+S._apri_uri = lambda u: aperture.append(u) or True   # type: ignore[assignment]
+
+_tasti: list[str] = []
+try:
+    import pyautogui as _pg
+    _vero_press = _pg.press
+    _pg.press = lambda t, *a, **k: _tasti.append(t)   # type: ignore[assignment]
+except Exception:
+    _vero_press = None
+
+aperture.clear()
+_tasti.clear()
+r = S.spotify_control({"action": "play", "query": "Zitti e Buoni"})
+check("con un titolo NON preme play", "playpause" not in _tasti, str(_tasti))
+check("lo dice chiaramente", "non posso farla partire io" in r.lower(), r[:60])
+check("e non si prende il merito", "in riproduzione" not in r.lower())
+check("apre la ricerca di quel titolo",
+      any("Zitti" in u for u in aperture), str(aperture))
+check("e dice come risolvere", "setup_spotify" in r)
+
+# Anche se la ricerca non si apre, non deve ripiegare sul tasto play.
+aperture.clear()
+_tasti.clear()
+S._apri_uri = lambda u: False                    # type: ignore[assignment]
+r = S.spotify_control({"action": "play", "query": "Maneskin"})
+check("se non riesce ad aprire, comunque non preme play",
+      "playpause" not in _tasti, str(_tasti))
+check("e lo ammette", "non posso metterla" in r.lower(), r[:70])
+
+# Senza titolo, "play" vuol dire davvero "riprendi": quello va bene.
+_tasti.clear()
+S._apri_uri = _vero_apri                         # type: ignore[assignment]
+r = S.spotify_control({"action": "play"})
+check("senza titolo riprendere è giusto", "playpause" in _tasti, str(_tasti))
+
+# E accodare un brano preciso ha lo stesso limite.
+aperture.clear()
+_tasti.clear()
+S._apri_uri = lambda u: aperture.append(u) or True   # type: ignore[assignment]
+r = S.spotify_control({"action": "queue", "query": "Bohemian Rhapsody"})
+check("anche accodare un titolo non preme play",
+      "playpause" not in _tasti, str(_tasti))
+
+S._apri_uri = _vero_apri                         # type: ignore[assignment]
+S.is_linked = _vero_linked                       # type: ignore[assignment]
+
+print("--- il tasto multimediale non finge di saper scegliere ---")
+_tasti.clear()
+r = PC.controlla_musica("Zitti e Buoni")
+check("un titolo non diventa un play", "playpause" not in _tasti, str(_tasti))
+check("e viene rimandato a spotify", "spotify" in r.lower(), r[:70])
+_tasti.clear()
+r = PC.controlla_musica("play_pausa")
+check("i comandi veri passano ancora", "playpause" in _tasti, str(_tasti))
+_tasti.clear()
+check("e anche prossimo", "nexttrack" in (PC.controlla_musica("prossimo"), _tasti)[1]
+      or "nexttrack" in _tasti)
+
+if _vero_press is not None:
+    import pyautogui as _pg
+    _pg.press = _vero_press                       # type: ignore[assignment]
+
+print("--- Gemini viene istruito a passare il titolo ---")
+import re as _re  # noqa: E402
+
+with open("main.py", encoding="utf-8") as _f:
+    sorgente_main = _f.read()
+# Le descrizioni sono scritte come stringhe adiacenti su piu' righe: per
+# cercarci dentro una frase intera vanno prima ricongiunte.
+unito = _re.sub(r'"\s*\n\s*"', "", sorgente_main)
+check("la dichiarazione di spotify insiste sulla query",
+      "metti quel nome in 'query'" in unito)
+check("e spiega cosa succede se non lo fa",
+      "riparte la canzone di prima" in unito)
+check("controlla_musica dichiara di non saper scegliere",
+      "NON sa scegliere cosa suonare" in unito)
+prompt_txt = open("core/prompt.txt", encoding="utf-8").read()
+check("il prompt ha la regola sulla musica", "MUSIC — one rule" in prompt_txt)
+check("che vieta la query vuota con un titolo",
+      "empty query" in prompt_txt)
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

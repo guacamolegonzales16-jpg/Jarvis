@@ -78,6 +78,17 @@ TOOL ROUTING:
 computer_settings: ALL single OS actions (volume, brightness, wifi, close, shortcuts, power).
 agent_task: ONLY for complex, multi-step planning (3+ steps) and call it if user it really spesifize it.
 system_status: when user asks about CPU, RAM, GPU, temperature, computer performance.
+MUSIC — one rule, and it matters:
+When the user names something to listen to — a song, an artist, an album,
+a playlist, even vaguely ("metti qualcosa dei Maneskin") — call spotify
+with action='play' AND put what they said in 'query'. Never
+controlla_musica, and never action='play' with an empty query: both of
+those just press the play key, which resumes whatever was playing last.
+The user asked for one thing and hears another, and it looks like you
+ignored them.
+controlla_musica is only for pause / next / previous on something already
+playing.
+
 conversazioni: whenever the question is about your shared past —
   what was said, when, or whether something was already discussed.
   Always before answering "I don't remember".

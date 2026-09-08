@@ -70,12 +70,34 @@ def regola_volume(azione: str, valore: int = 10):
         
     return "Azione volume non riconosciuta."
 
+# Quello che il tasto multimediale NON puo' fare, per quanto glielo si
+# chieda: scegliere. Se arriva qui il titolo di una canzone o il nome di
+# un artista, premere play riprende l'ultima cosa ascoltata — che e'
+# esattamente cio' che l'utente non aveva chiesto, e sembra un capriccio
+# invece che un limite.
+def _sembra_una_richiesta_di_contenuto(comando: str) -> bool:
+    """True se qui dentro c'e' il nome di qualcosa, non un comando."""
+    noti = {
+        "play_pausa", "pausa", "play", "pause", "stop", "toggle",
+        "prossimo", "avanti", "next", "skip",
+        "precedente", "indietro", "prev", "previous", "back",
+    }
+    return comando.strip().lower() not in noti
+
+
 def controlla_musica(comando: str):
     """
     Controlla la riproduzione multimediale (Spotify, YouTube, ecc.).
     I comandi supportati sono: 'play_pausa', 'prossimo', 'precedente'.
+
+    Non sa scegliere COSA suonare: per quello serve Spotify collegato.
     """
     cmd = comando.lower()
+    if _sembra_una_richiesta_di_contenuto(comando):
+        return (f"«{comando}» non e' un comando del lettore: da qui posso "
+                "solo mettere in pausa o cambiare traccia. Per far partire "
+                "una canzone o un artista in particolare serve lo strumento "
+                "spotify.")
     if cmd in ["play_pausa", "pausa", "play"]:
         pyautogui.press("playpause")
         return "Riproduzione messa in pausa o avviata."

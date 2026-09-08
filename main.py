@@ -330,7 +330,16 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "controlla_musica",
-        "description": "Gestisce la musica o i video in esecuzione (metti in pausa, vai avanti o indietro di una traccia).",
+        "description": (
+            "Preme i tasti multimediali della tastiera: pausa, traccia "
+            "successiva, traccia precedente. Vale su qualunque cosa stia "
+            "gia' suonando (Spotify, YouTube, un video).\n"
+            "NON sa scegliere cosa suonare. Se l'utente nomina una "
+            "canzone, un artista, un album o una playlist — anche solo "
+            "'metti qualcosa dei Maneskin' — usa il tool 'spotify', mai "
+            "questo: da qui 'play' riprende l'ultima cosa ascoltata, che "
+            "non e' quello che ha chiesto."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -371,7 +380,12 @@ TOOL_DECLARATIONS = [
             "nell'app. Usa questo tool per QUALSIASI richiesta su musica, "
             "canzoni, artisti, album, playlist, volume della musica, o su "
             "cosa sta suonando. Preferiscilo sempre a computer_settings e a "
-            "controlla_musica quando si parla di Spotify o di musica."
+            "controlla_musica quando si parla di Spotify o di musica.\n"
+            "SEMPRE, quando l'utente nomina qualcosa da ascoltare, metti "
+            "quel nome in 'query'. action='play' senza query vuol dire "
+            "soltanto 'riprendi quello che stavi ascoltando': se l'utente "
+            "ha detto un titolo o un artista e tu non lo passi, riparte la "
+            "canzone di prima e sembra che tu non abbia capito."
         ),
         "parameters": {
             "type": "OBJECT",
