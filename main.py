@@ -83,6 +83,7 @@ from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
 from actions.conversazioni     import conversazioni
+from actions.matematica        import matematica
 from actions.pc_tweaks         import pc_tweaks
 from actions.spotify_control   import known_names, spotify_control
 from actions.weather_report    import weather_action
@@ -614,6 +615,86 @@ TOOL_DECLARATIONS = [
             "kamerayı kapat, kapat, creepy, etc."
         ),
         "parameters": {"type": "OBJECT", "properties": {}, "required": []}
+    },
+    {
+        "name": "matematica",
+        "description": (
+            "Calcolo simbolico ESATTO: derivate, integrali, limiti, "
+            "equazioni, sistemi, matrici, serie, equazioni differenziali. "
+            "Copre il liceo e l'universita'.\n"
+            "USALO SEMPRE per qualunque conto che non sia banale, e in "
+            "particolare per OGNI esercizio: tu la matematica la scrivi, "
+            "questo strumento la fa. Quando sbagli un conto lo scrivi con "
+            "la stessa sicurezza di quando hai ragione, e chi studia non "
+            "ha modo di accorgersene. Non fidarti di te: chiedi qui.\n"
+            "Lo strumento restituisce anche QUALE REGOLA si applica e come "
+            "si decompone il problema, e dove puo' VERIFICA il risultato "
+            "(deriva l'integrale, sostituisce le soluzioni). Usa quel "
+            "materiale per spiegare il perche' — non ricordartelo a "
+            "memoria, e' li' ed e' controllato.\n"
+            "Se l'esercizio e' su un'immagine dello schermo: leggilo, "
+            "passa qui l'espressione cosi' com'e' scritta (accetta x^2, "
+            "sen, √, |x|, e^x, la virgola decimale), e poi spiega."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "calcola | deriva | integra | limite | risolvi | "
+                        "sistema | semplifica | fattorizza | espandi | "
+                        "serie | matrice | determinante | inversa | "
+                        "autovalori | rango | differenziale | verifica"
+                    ),
+                },
+                "expression": {
+                    "type": "STRING",
+                    "description": (
+                        "L'espressione, scritta come la scrive l'utente. "
+                        "Equazioni con l'uguale: «x^2-5x+6=0». Sistemi con "
+                        "il punto e virgola: «2x+y=5; x-y=1». Matrici: "
+                        "«[[1,2],[3,4]]». Derivate nelle equazioni "
+                        "differenziali: «y''+y=0»."
+                    ),
+                },
+                "variable": {
+                    "type": "STRING",
+                    "description": (
+                        "La variabile su cui operare. Vuoto se ce n'e' una "
+                        "sola. Per le matrici, qui va l'operazione."
+                    ),
+                },
+                "from": {
+                    "type": "STRING",
+                    "description": (
+                        "Estremo inferiore di un integrale definito, punto "
+                        "a cui tende un limite, centro di uno sviluppo in "
+                        "serie."
+                    ),
+                },
+                "to": {
+                    "type": "STRING",
+                    "description": (
+                        "Estremo superiore di un integrale definito. Per i "
+                        "limiti: 'destra' o 'sinistra' per il limite "
+                        "unilaterale."
+                    ),
+                },
+                "order": {
+                    "type": "STRING",
+                    "description": "Ordine della derivata o dello sviluppo in serie.",
+                },
+                "expected": {
+                    "type": "STRING",
+                    "description": (
+                        "Con action='verifica': il risultato da controllare. "
+                        "Serve per «il mio risultato e' giusto?»."
+                    ),
+                },
+            },
+            "required": ["action", "expression"],
+        },
     },
     {
         "name": "conversazioni",
@@ -1507,6 +1588,10 @@ class JarvisLive:
 
                 r = await loop.run_in_executor(None, _reasoning_call)
                 result = r or "Non sono riuscito a elaborare una risposta."
+            elif name == "matematica":
+                r = await loop.run_in_executor(None, lambda: matematica(parameters=args, player=self.ui))
+                result = r or "Done."
+
             elif name == "conversazioni":
                 r = await loop.run_in_executor(None, lambda: conversazioni(parameters=args, player=self.ui))
                 result = r or "Done."
