@@ -1076,7 +1076,11 @@ TOOL_DECLARATIONS = [
             "Call this silently whenever the user reveals something worth remembering: "
             "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
             "Do NOT call for: weather, reminders, searches, or one-time commands. "
+            "Do NOT call for passing conversation state either — the last thing said, today's mood, "
+            "the command just executed: that is not a fact about the person, it is noise. "
             "Do NOT announce that you are saving — just call it silently. "
+            "This writes to the SAME store as memory_set / memory_get / memory_search: "
+            "never save the same fact through both. "
             "Values must be in English regardless of the conversation language."
         ),
         "parameters": {
@@ -1337,15 +1341,20 @@ class JarvisLive:
         except Exception as e:
             print(f"[VOID] ⚠️  Diario non disponibile: {e}")
 
-        # Tool di memoria persistente esposti via MCP (SQLite + FTS5).
+        # Tool di memoria persistente esposti via MCP. Scrivono nello stesso
+        # database di save_memory: dal 2026-09-08 la memoria e' una sola.
         mcp_declarations = self._memory_bridge.declarations
         if mcp_declarations:
             parts.append(
                 "[MEMORIA PERSISTENTE]\n"
                 "Hai una memoria a lungo termine che sopravvive al riavvio, accessibile con i tool "
-                f"{', '.join(sorted(self._memory_bridge.tool_names))}.\n"
-                "Usa memory_set quando l'utente condivide qualcosa che vale la pena ricordare fra una "
-                "conversazione e l'altra (nomi, preferenze, decisioni, progetti in corso). "
+                f"{', '.join(sorted(self._memory_bridge.tool_names))} e con save_memory.\n"
+                "save_memory e memory_set scrivono nello stesso identico posto: usa save_memory "
+                "quando la categoria e' una di quelle note (identity, preferences, projects, "
+                "relationships, wishes, notes), memory_set quando te ne serve una tua. Non salvare "
+                "la stessa cosa con tutti e due.\n"
+                "Quello che salvi adesso te lo ritrovi scritto qui sopra, in "
+                "[WHAT YOU KNOW ABOUT THIS PERSON], alla prossima connessione.\n"
                 "Usa memory_search quando ti serve un dettaglio del passato e non ricordi la chiave "
                 "esatta. Salva in silenzio, senza annunciarlo ogni volta.\n\n"
             )

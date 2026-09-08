@@ -168,7 +168,11 @@ Mark XLVIII/
 │   ├── dev_agent.py         # Developer task agent
 │   ├── desktop.py           # Desktop and taskbar control
 │   └── proactive.py        # Proactive silence-break suggestions
-├── memory/                  # Persistent key-value memory store
+├── memory_db.py             # Long-term memory: one SQLite store (FTS5 search)
+├── memory_mcp_server.py     # …exposed as MCP tools: memory_set/get/search/delete
+├── memory_bridge.py         # …wired into the Gemini Live session
+├── memory/
+│   └── memory_manager.py    # …and viewed by category, for the system prompt
 ├── core/
 │   ├── prompt.txt           # V.O.I.D. personality and tool-routing rules
 │   ├── wake_word.py         # Offline "ok void" spotting (vosk)

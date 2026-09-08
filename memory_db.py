@@ -59,6 +59,12 @@ class MemoryDB:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # WAL: lettori e scrittore non si bloccano a vicenda. Serve perche'
+        # la sessione Live scrive mentre il prompt legge.
+        try:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.DatabaseError:
+            pass  # filesystem che non supporta WAL (rete, alcune sandbox)
         self._fts_enabled = self._init_schema()
 
     # ------------------------------------------------------------------
@@ -177,6 +183,16 @@ class MemoryDB:
             ).fetchall()
         return [self._row_to_entry(r) for r in rows]
 
+    def all(self, limit: int = 500) -> list[MemoryEntry]:
+        """Tutti i ricordi, dal piu' recente. Serve alla vista a categorie
+        di memory/memory_manager.py, che li impagina nel prompt di sistema."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memories ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._row_to_entry(r) for r in rows]
+
     # ------------------------------------------------------------------
     # Ricerca
     # ------------------------------------------------------------------
@@ -235,3 +251,47 @@ class MemoryDB:
 
     def close(self) -> None:
         self._conn.close()
+
+
+# ----------------------------------------------------------------------
+# Istanza condivisa
+# ----------------------------------------------------------------------
+# Prima esistevano due memorie separate: questo database SQLite (usato dai
+# tool MCP memory_set/memory_get/memory_search/memory_delete) e un file
+# JSON (memory/long_term.json, usato dal tool nativo save_memory e dal
+# prompt di sistema). Gemini vedeva entrambi i set di tool e sceglieva a
+# caso, quindi poteva salvare un fatto in un posto e cercarlo nell'altro.
+#
+# Ora c'e' una sola tana: entrambe le strade passano di qui. Serve una
+# sola istanza per processo, perche' due connessioni sqlite sullo stesso
+# file possono scontrarsi ("database is locked") quando la sessione Live
+# e lo scheduler scrivono insieme.
+
+_shared_db: MemoryDB | None = None
+_shared_lock = threading.Lock()
+
+
+def default_db_path() -> Path:
+    """Percorso ASSOLUTO del database, anche impacchettato con PyInstaller.
+
+    Con un percorso relativo il file veniva creato nella working directory
+    del processo: avviare Jarvis da una cartella diversa faceva "sparire"
+    tutti i ricordi.
+    """
+    import sys
+
+    if getattr(sys, "frozen", False):
+        base = Path(sys.executable).parent
+    else:
+        base = Path(__file__).resolve().parent
+    return base / "mark_xlviii_memory.db"
+
+
+def get_shared_db() -> MemoryDB:
+    """La MemoryDB condivisa da tutto il processo. Creata alla prima chiamata."""
+    global _shared_db
+    if _shared_db is None:
+        with _shared_lock:
+            if _shared_db is None:
+                _shared_db = MemoryDB(default_db_path())
+    return _shared_db

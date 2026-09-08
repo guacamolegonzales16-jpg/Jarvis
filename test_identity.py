@@ -76,11 +76,22 @@ check("vieta i nomi propri", "Never use a personal name" in prompt)
 check("vieta anche quelli presi dalla memoria", "in memory" in prompt)
 check("nessun altro appellativo", "efendim" not in prompt.lower())
 
-import json as _json  # noqa: E402
-_mem = _json.loads(open("memory/long_term.json", encoding="utf-8").read())
+# La memoria non e' piu' un file JSON dal 2026-09-08: si legge dal database
+# unico attraverso la stessa vista che usa il prompt di sistema.
+from memory.memory_manager import format_memory_for_prompt  # noqa: E402
+from memory.memory_manager import load_memory as _load_memory  # noqa: E402
+_mem = _load_memory()
 check("il nome sbagliato non e' piu' in memoria",
       "name" not in _mem.get("identity", {}),
       str(list(_mem.get("identity", {}))))
+
+# Non basta che la chiave "name" non ci sia: qualunque chiave che sappia di
+# nome proprio, in qualunque categoria, non deve arrivare al prompt.
+_mem_prompt = format_memory_for_prompt(_mem)
+_sospette = [f"{cat}/{k}" for cat, voci in _mem.items() for k in voci
+             if any(p in k.lower() for p in ("name", "nome", "creator", "nick"))
+             and (voci[k].get("value") or "") in _mem_prompt]
+check("nessun nome salvato finisce nel prompt", not _sospette, str(_sospette))
 _main_src = open("main.py", encoding="utf-8").read()
 check("il saluto non pesca piu' nomi dalla memoria",
       'Address the user as' not in _main_src)
@@ -162,7 +173,6 @@ check("e ricorda l'appellativo", "never a name" in _unito)
 print("--- nessun nome proprio arriva al modello ---")
 # Un nome sbagliato in memoria è già saltato fuori una volta ("Judith").
 # Dirgli "ignoralo" è fragile: quello che non vede non può dirlo.
-from memory.memory_manager import format_memory_for_prompt  # noqa: E402
 
 finta = {
     "identity": {
