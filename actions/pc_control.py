@@ -1,4 +1,6 @@
-import pyautogui
+# pyautogui pesa 174 ms all'avvio e serve solo se si clicca
+# davvero: si carica al primo uso (vedi core/pigro.py).
+from core.pigro import pyautogui
 import time
 import urllib.parse
 import webbrowser

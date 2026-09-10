@@ -12,12 +12,9 @@ from typing import Any, Optional, cast
 import numpy as np
 import sounddevice as sd
 
-try:
-    import cv2
-    _CV2 = True
-except ImportError:
-    cv2 = cast(Any, None)
-    _CV2 = False
+# OpenCV pesa 82 ms e serve solo quando si apre la webcam:
+# si carica al primo uso (vedi core/pigro.py).
+from core.pigro import CV2_C_E as _CV2, cv2
 
 try:
     import mss

@@ -8,12 +8,9 @@ from datetime import datetime
 from urllib.parse import quote_plus
 from typing import Any, cast
 
-try:
-    import pyautogui
-    _PYAUTOGUI = True
-except ImportError:
-    pyautogui = cast(Any, None)
-    _PYAUTOGUI = False
+# pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
+# si carica al primo uso (vedi core/pigro.py).
+from core.pigro import PYAUTOGUI_C_E as _PYAUTOGUI, pyautogui
 
 try:
     import numpy as np
