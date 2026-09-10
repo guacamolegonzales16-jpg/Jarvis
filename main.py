@@ -74,7 +74,7 @@ from core.console import assicura_utf8
 from core.diario import diario
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
-from ui import JarvisUI
+from ui import VoidUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
 )
@@ -86,6 +86,7 @@ from actions.conversazioni     import conversazioni
 from actions.matematica        import matematica
 from actions.pc_tweaks         import pc_tweaks
 from actions.spotify_control   import known_names, spotify_control
+from actions.gmail_control     import gmail_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -485,6 +486,99 @@ TOOL_DECLARATIONS = [
                 "type": {
                     "type": "STRING",
                     "description": "track | artist | album | playlist. Lascialo vuoto se non specificato.",
+                },
+            },
+            "required": ["action"],
+        }
+    },
+    {
+        "name": "gmail",
+        "description": (
+            "La posta di Gmail: leggere, cercare, inviare, archiviare. "
+            "Usa questo tool per QUALSIASI richiesta su email, posta, "
+            "messaggi di posta, allegati — e per 'mandagli una mail'. "
+            "NON usare send_message per le email: quello è automazione "
+            "della tastiera su WhatsApp e Telegram, cioè scrive in una "
+            "finestra, non spedisce davvero.\n"
+            "CONFERMA PRIMA DI INVIARE. 'send' è l'unica azione di questo "
+            "tool che esce dal computer e non si può disfare. Prima di "
+            "chiamarla: rileggi all'utente destinatario, oggetto e testo, "
+            "e aspetta un sì esplicito. Il fatto che abbia dettato il "
+            "testo NON è il permesso di spedirlo — la dettatura è la "
+            "bozza. Se manca un pezzo, l'indirizzo o l'oggetto, chiedilo: "
+            "non inventarlo e non ricavarlo dalla memoria.\n"
+            "Per 'search', scrivi 'query' nella sintassi di Gmail, non in "
+            "italiano: 'from:amazon', 'subject:fattura', 'is:unread', "
+            "'has:attachment', 'newer_than:7d', 'after:2026/01/01'. "
+            "Tradurre 'le mail di Amazon' in 'from:amazon' è compito tuo.\n"
+            "'read', 'archive', 'trash', 'mark_read' e 'mark_unread' "
+            "agiscono sull'ULTIMO elenco mostrato: se l'utente dice 'la "
+            "seconda', passa index=2 senza richiamare prima inbox. Se non "
+            "hai appena elencato qualcosa, non inventare un indice: "
+            "richiama prima action='inbox' o 'unread'.\n"
+            "Leggere una mail NON la segna come letta, a meno che tu non "
+            "passi mark_read=true — e fallo solo se l'utente l'ha "
+            "chiesto, perché cambierebbe lo stato anche sul suo telefono."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "inbox (ultime in arrivo) | unread (non lette) | "
+                        "read (legge una mail) | search (cerca) | send (invia) | "
+                        "archive (toglie dalla posta in arrivo, non cancella) | "
+                        "trash (sposta nel cestino, recuperabile 30 giorni) | "
+                        "mark_read | mark_unread | count (quante) | labels"
+                    ),
+                },
+                "query": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'search': la ricerca in sintassi Gmail "
+                        "('from:amazon is:unread'). Con 'read': un testo per "
+                        "trovare la mail da leggere, se non usi index."
+                    ),
+                },
+                "index": {
+                    "type": "STRING",
+                    "description": (
+                        "Il numero della mail nell'elenco appena mostrato "
+                        "('la seconda' → 2). Vale per read, archive, trash, "
+                        "mark_read, mark_unread."
+                    ),
+                },
+                "to": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'send': l'indirizzo del destinatario, e solo "
+                        "quello che l'utente ha detto."
+                    ),
+                },
+                "cc": {
+                    "type": "STRING",
+                    "description": "Con 'send': eventuali destinatari in copia.",
+                },
+                "subject": {
+                    "type": "STRING",
+                    "description": "Con 'send': l'oggetto della mail.",
+                },
+                "body": {
+                    "type": "STRING",
+                    "description": "Con 'send': il testo della mail, come dettato.",
+                },
+                "mark_read": {
+                    "type": "BOOLEAN",
+                    "description": (
+                        "Con 'read': true segna la mail come letta dopo averla "
+                        "letta. Default false: leggere non deve cambiare lo "
+                        "stato della casella senza che sia stato chiesto."
+                    ),
+                },
+                "count": {
+                    "type": "INTEGER",
+                    "description": "Quante mail elencare (default 5, massimo 20).",
                 },
             },
             "required": ["action"],
@@ -1117,9 +1211,9 @@ TOOL_DECLARATIONS = [
 # --- Plugin system ---
 
 
-class JarvisLive:
+class VoidLive:
 
-    def __init__(self, ui: JarvisUI):
+    def __init__(self, ui: VoidUI):
         self.ui             = ui
         self.session: Any         = None
         self.audio_in_queue       = asyncio.Queue()
@@ -1702,6 +1796,15 @@ class JarvisLive:
                 )
                 result = r or "Fatto."
 
+            elif name == "gmail":
+                # IMAP e SMTP sono chiamate di rete bloccanti: in
+                # esecuzione diretta fermerebbero il ciclo degli eventi
+                # della sessione Live, e l'audio si spezzerebbe.
+                r = await loop.run_in_executor(
+                    None, lambda: gmail_control(parameters=args, player=self.ui)
+                )
+                result = r or "Fatto."
+
             elif name == "web_search":
                 r = await loop.run_in_executor(None, lambda: web_search_action(parameters=args, player=self.ui))
                 result = r or "Done."
@@ -1887,9 +1990,9 @@ class JarvisLive:
                 print(f"[VOID] Audio status: {status}")
 
             with self._speaking_lock:
-                jarvis_speaking = self._is_speaking
+                void_speaking = self._is_speaking
 
-            if not jarvis_speaking and not self.ui.muted and not self._phone_active:
+            if not void_speaking and not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
 
                 if not data:
@@ -2015,7 +2118,7 @@ class JarvisLive:
                                 self._annota("void", full_out)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "jarvis",
+                                        "type": "log", "speaker": "void",
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
                                     }))
@@ -2032,7 +2135,7 @@ class JarvisLive:
                                 await self.session.send_realtime_input(text=question)
                                 # Mark next turn_complete behaviour depending on angle
                                 if self._vision_cam_active:
-                                    # Camera: keep busy until JARVIS finishes speaking the answer
+                                    # Camera: keep busy until V.O.I.D. finishes speaking the answer
                                     self._vision_cam_active    = False
                                     self._vision_close_pending = True
                                 else:
@@ -2067,7 +2170,7 @@ class JarvisLive:
 
         Un valore RMS ogni VIS_WINDOW campioni (~21 ms): la mesh ne consuma
         uno per frame, quindi la massa si muove a tempo con la voce invece
-        di limitarsi ad agitarsi mentre Jarvis parla.
+        di limitarsi ad agitarsi mentre V.O.I.D. parla.
         """
         try:
             samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
@@ -2436,13 +2539,13 @@ class JarvisLive:
             await asyncio.sleep(delay)
 
 def main():
-    ui = JarvisUI("face.png")
+    ui = VoidUI("face.png")
 
     def runner():
         ui.wait_for_api_key()
-        jarvis = JarvisLive(ui)
+        void = VoidLive(ui)
         try:
-            asyncio.run(jarvis.run())
+            asyncio.run(void.run())
         except KeyboardInterrupt:
             print("\n🔴 Shutting down...")
 

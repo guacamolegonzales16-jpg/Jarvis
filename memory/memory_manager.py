@@ -56,7 +56,7 @@ def _entry_to_view(entry: MemoryEntry) -> dict:
 def load_memory() -> dict:
     """Tutti i ricordi, raggruppati per categoria.
 
-    Non solleva mai: se il database e' irraggiungibile Jarvis deve partire
+    Non solleva mai: se il database e' irraggiungibile V.O.I.D. deve partire
     lo stesso, semplicemente senza ricordarsi nulla.
     """
     memory = _empty_memory()
@@ -219,7 +219,7 @@ def format_memory_for_prompt(memory: dict | None) -> str:
 
     # "notes" piu' tutte le categorie libere create dai tool MCP (che hanno
     # "general" come default): prima finivano nel database e non arrivavano
-    # mai al prompt, quindi Jarvis salvava e poi non sapeva.
+    # mai al prompt, quindi V.O.I.D. salvava e poi non sapeva.
     altre = [c for c in memory if c not in BASE_CATEGORIES]
     note_righe = []
     for categoria in ["notes", *sorted(altre)]:

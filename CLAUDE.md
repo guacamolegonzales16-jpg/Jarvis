@@ -7,9 +7,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **V.O.I.D. ("Mark XLVIII")** — assistente vocale personale in tempo reale, in italiano, per questo computer (Windows 11). Si appoggia al Gemini Live API (streaming audio nativo) con un HUD PyQt6. È un fork locale di `FatihMakes/Mark-XLVIII`; il remote è `guacamolegonzales16-jpg/Jarvis`, branch `main`.
 
 - La UI e i log di rete ereditati dall'upstream sono in inglese/turco; **i commenti e le docstring scritti qui sono in italiano e spiegano il perché**, non solo il cosa — mantieni questo stile.
-- L'identità del modello è **V.O.I.D.** (`ASSISTANT_NAME` in `config/__init__.py`), non "Jarvis".
+- L'identità del modello è **V.O.I.D.** (`ASSISTANT_NAME` in `config/__init__.py`): il vecchio nome dell'upstream non si usa più, in nessuna stringa rivolta all'utente.
 - Con l'utente si parla in italiano.
-- I comandi qui sotto si eseguono dalla radice del repo (`C:\Users\Alber\Desktop\jarvis\Jarvis`).
+- I comandi qui sotto si eseguono dalla radice del repo (`C:\Users\Alber\Desktop\VOID\A.B.Y.S.S. v0.1`).
 
 ## Comandi
 
@@ -27,15 +27,15 @@ Tutto passa dal venv di progetto `.venv` (Python **3.14.7**; il readme che cita 
 
 - **Test**: non c'è pytest. Le suite `test_*.py` sono script standalone (assert + stampa `OK`/`FAIL`, exit code ≠ 0 se falliscono); `run_tests.py` le lancia in sottoprocesso e riassume (aggiungi `-v` per vedere anche l'uscita di chi passa). Alcune sintetizzano voce vera e durano minuti.
 - **Standard del progetto: zero errori pyright e ruff pulito** prima di un commit. Ruff è configurato da `ruff.toml` (line-length 120, `target-version = "py312"`), pyright da `pyrightconfig.json` (modalità standard); entrambi escludono `.venv` e i file `*.bak*.py`.
-- Configurazione iniziale (rara): `python setup.py` installa dipendenze, browser Playwright e modello wake-word; `setup_wakeword.py` scarica da solo il modello offline (~41 MB, va in `models/`, gitignored) — senza, V.O.I.D. resta sempre in ascolto invece di aspettare "ok void". `setup_spotify.py` collega Spotify.
+- Configurazione iniziale (rara): `python setup.py` installa dipendenze, browser Playwright e modello wake-word; `setup_wakeword.py` scarica da solo il modello offline (~41 MB, va in `models/`, gitignored) — senza, V.O.I.D. resta sempre in ascolto invece di aspettare "ok void". `setup_spotify.py` collega Spotify; `setup_gmail.py` verifica la posta (IMAP/SMTP con password per le app, anch'essa in `config/api_keys.json`).
 
 ## Architettura
 
 Una sola sessione Gemini Live al centro, dentro `main.py` (il monolite: sessione, audio I/O, dispatch dei tool, riconnessione con backoff esponenziale, briefing di avvio).
 
 - **All'import del modulo**, prima di qualunque altro codice, due monkey-patch globali su Windows: ogni `Popen` riceve `CREATE_NO_WINDOW` (zero finestre terminale) e ogni `subprocess.run`/`check_output` ha di default `timeout=180s` (`TIMEOUT_COMANDI_S`) — nessun comando di sistema può restare appeso e bloccare il pool di thread degli strumenti.
-- `main()` crea la UI PyQt6 (`ui.py`, classe `JarvisUI`) sul thread principale e avvia `JarvisLive` in un thread daemon con `asyncio.run(...)`. L'audio è spezzato in chunk di ~50 ms perché l'interrupt (ESC o pulsante) sia quasi immediato.
-- Gemini chiama come *tool* le funzioni di `actions/*.py`, una per capacità: `open_app`, `web_search` (Grounded + DDG in parallelo), `screen_processor` (visione schermo/webcam), `system_monitor` (CPU/RAM/GPU/temperature), `computer_settings`, `computer_control`, `pc_control` (tastiera/mouse/appunti), `pc_tweaks` (reversibili, con journal su `config/`), `spotify_control`, `youtube_video`, `browser_control`, `desktop`, `reminder` (programmazione OS nativa), `file_controller`/`file_processor`, `code_helper`, `dev_agent`, `game_updater`, `flight_finder`, `send_message`, `proactive`, `matematica` (calcolo con SymPy, verificato), `conversazioni` (rileggere il passato). Le nuove capacità si aggiungono qui, come funzione esposta a Gemini.
+- `main()` crea la UI PyQt6 (`ui.py`, classe `VoidUI`) sul thread principale e avvia `VoidLive` in un thread daemon con `asyncio.run(...)`. L'audio è spezzato in chunk di ~50 ms perché l'interrupt (ESC o pulsante) sia quasi immediato.
+- Gemini chiama come *tool* le funzioni di `actions/*.py`, una per capacità: `open_app`, `web_search` (Grounded + DDG in parallelo), `screen_processor` (visione schermo/webcam), `system_monitor` (CPU/RAM/GPU/temperature), `computer_settings`, `computer_control`, `pc_control` (tastiera/mouse/appunti), `pc_tweaks` (reversibili, con journal su `config/`), `spotify_control`, `youtube_video`, `browser_control`, `desktop`, `reminder` (programmazione OS nativa), `file_controller`/`file_processor`, `code_helper`, `dev_agent`, `game_updater`, `flight_finder`, `send_message`, `gmail_control` (posta: lettura, ricerca in sintassi Gmail, invio, archivia, cestina), `proactive`, `matematica` (calcolo con SymPy, verificato), `conversazioni` (rileggere il passato). Le nuove capacità si aggiungono qui, come funzione esposta a Gemini.
 - `core/` sono i pezzi condivisi: `prompt.txt` (personalità e regole di routing del modello), `wake_word.py` (vosk offline, "ok void"), `mic_preprocess.py` (PreRoll + autogain + `WAKE_SKIP_S`), `background.py` (`in_sottofondo`, tiene vivi i task fire-and-forget), `console.py` (`assicura_utf8`, da chiamare prima di qualunque print con emoji), `diario.py` (registro delle conversazioni). `dashboard/` è un dashboard HTTP locale opzionale (FastAPI/uvicorn, porta 8000).
 
 ## Memoria: una sola, su SQLite (decisione chiusa)

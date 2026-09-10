@@ -7,7 +7,7 @@ import pyperclip
 
 def digita_testo(testo: str):
     """
-    Questa funzione fa sì che JARVIS digiti del testo sulla tastiera
+    Questa funzione fa sì che V.O.I.D. digiti del testo sulla tastiera
     e prema 'Invio' subito dopo.
     """
     # Diamo un secondo di tempo prima di iniziare a digitare

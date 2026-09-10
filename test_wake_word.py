@@ -247,7 +247,7 @@ check("il reset ripulisce il testo", d.last_text == "")
 print("--- 6. come lo usa V.O.I.D. ---")
 import main as M  # noqa: E402
 
-live: Any = M.JarvisLive.__new__(M.JarvisLive)
+live: Any = M.VoidLive.__new__(M.VoidLive)
 live._wake = None
 check("senza riconoscitore l'ascolto resta aperto", live._is_armed() is True)
 
@@ -280,7 +280,7 @@ check("il guadagno si applica una volta sola",
       f"({sorgente.count('self._gain.process(')} volte)")
 
 print("--- 6b. gli otto secondi partono a fine risposta ---")
-live2: Any = M.JarvisLive.__new__(M.JarvisLive)
+live2: Any = M.VoidLive.__new__(M.VoidLive)
 live2._wake = WakeWordDetector(SR)
 live2._preroll = M.PreRoll(SR, block_samples=BLOCK)
 live2._gain = AutoGain()

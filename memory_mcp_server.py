@@ -25,7 +25,7 @@ from fastmcp import FastMCP
 from memory_db import default_db_path, get_shared_db
 
 # Percorso ASSOLUTO: con un percorso relativo il database veniva creato
-# nella working directory del processo, quindi avviare Jarvis da una
+# nella working directory del processo, quindi avviare V.O.I.D. da una
 # cartella diversa faceva "sparire" tutti i ricordi.
 DB_PATH = str(default_db_path())
 

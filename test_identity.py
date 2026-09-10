@@ -45,11 +45,11 @@ check("la sessione vision usa la stessa voce", SP.VOICE_NAME == VOICE_NAME,
       f"(vision {SP.VOICE_NAME} = principale {VOICE_NAME})")
 
 print("--- 2. il config reale della sessione Live ---")
-live: Any = M.JarvisLive.__new__(M.JarvisLive)
+live: Any = M.VoidLive.__new__(M.VoidLive)
 live._memory_bridge = M.MemoryMCPBridge()
 # Vocabolario gia' pronto: il test non deve chiamare la rete.
 live._vocab_cache = ""
-cfg = M.JarvisLive._build_config(live)
+cfg = M.VoidLive._build_config(live)
 
 sc: Any = cfg.speech_config
 voce = sc.voice_config.prebuilt_voice_config.voice_name
@@ -140,10 +140,14 @@ check("log di avvio aggiornato", "SYS: V.O.I.D. online." in src)
 check("nessun prefisso [JARVIS] nei print", "[JARVIS]" not in src)
 check("le risposte nel log sono etichettate V.O.I.D.", 'f"V.O.I.D.: {full_out}"' in src)
 
-print("--- 7. il protocollo della dashboard NON e' stato toccato ---")
+print("--- 7. il protocollo della dashboard e' allineato ---")
+# Questo blocco diceva l'opposto: che il valore NON era stato toccato. Dal
+# 2026-09-10 il protocollo e' stato rinominato insieme al resto, sui due
+# lati insieme — Python e JavaScript — perche' se cambia uno solo la
+# dashboard smette di mostrare le risposte.
 app = open("dashboard/static/app.html", encoding="utf-8").read()
-check("la dashboard controlla ancora speaker==='jarvis'", "speaker === 'jarvis'" in app)
-check("main.py invia ancora quel valore", '"speaker": "jarvis"' in src)
+check("la dashboard controlla speaker==='void'", "speaker === 'void'" in app)
+check("main.py invia quel valore", '"speaker": "void"' in src)
 
 print("--- il saluto d'avvio ---")
 # Due modi in cui "veniva male": letto ad alta voce come istruzione, e

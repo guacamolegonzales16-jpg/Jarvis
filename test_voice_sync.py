@@ -57,7 +57,7 @@ class StubUI:
         levels_captured.append("SILENZIO")
 
 
-live: Any = M.JarvisLive.__new__(M.JarvisLive)
+live: Any = M.VoidLive.__new__(M.VoidLive)
 live.ui = StubUI()
 
 pcm, env = speech_like(1.0)
@@ -84,7 +84,7 @@ check("blocco corto gestito col padding", len(levels_captured) == 1,
       f"({len(levels_captured)})")
 
 print("--- 3. la mesh consuma l'inviluppo ---")
-jui = U.JarvisUI("face.png")
+jui = U.VoidUI("face.png")
 app, win = jui._app, jui._win
 win.resize(1000, 760)
 win.show()

@@ -275,7 +275,7 @@ def default_db_path() -> Path:
     """Percorso ASSOLUTO del database, anche impacchettato con PyInstaller.
 
     Con un percorso relativo il file veniva creato nella working directory
-    del processo: avviare Jarvis da una cartella diversa faceva "sparire"
+    del processo: avviare V.O.I.D. da una cartella diversa faceva "sparire"
     tutti i ricordi.
     """
     import sys

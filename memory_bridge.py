@@ -14,7 +14,7 @@ Gemini Live di main.py. E' il pezzo che mancava fra i due mondi:
 
 Il bridge e' volutamente tollerante ai guasti: se fastmcp non e' installato
 o il server non parte, `start()` restituisce False, `declarations` resta
-vuota e Jarvis continua a funzionare con i suoi tool normali.
+vuota e V.O.I.D. continua a funzionare con i suoi tool normali.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ class MemoryMCPBridge:
         """Apre il client MCP e costruisce le FunctionDeclaration.
 
         Restituisce True se almeno un tool e' stato registrato.
-        Non solleva mai: un fallimento qui non deve impedire l'avvio di Jarvis.
+        Non solleva mai: un fallimento qui non deve impedire l'avvio di V.O.I.D..
         """
         if self._client is not None:
             return bool(self._declarations)
