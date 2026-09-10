@@ -121,8 +121,8 @@ d = WakeWordDetector(SR)
 check("last_wake_at esiste da subito", hasattr(d, "last_wake_at"))
 check("parte a zero", d.last_wake_at == 0.0)
 
-print("--- 8. la catena in JarvisLive ---")
-live: Any = M.JarvisLive.__new__(M.JarvisLive)
+print("--- 8. la catena in VoidLive ---")
+live: Any = M.VoidLive.__new__(M.VoidLive)
 live._wake = WakeWordDetector(SR)
 live._armed_until = 0.0
 live._preroll = PreRoll(SR, block_samples=BLOCK)
@@ -173,21 +173,21 @@ SP._api = _esplode                    # type: ignore[assignment]
 check("se Spotify cade non solleva", SP.known_names() == [])
 
 print("--- 10. il vocabolario entra nel prompt ---")
-live2: Any = M.JarvisLive.__new__(M.JarvisLive)
+live2: Any = M.VoidLive.__new__(M.VoidLive)
 live2._vocab_cache = None
 live2._memory_bridge = M.MemoryMCPBridge()
 live2._use_external_voice = False
 SP.is_linked = lambda: True           # type: ignore[assignment]
 SP._api = lambda m, p, **k: {"items": [{"name": "Wais"}]}   # type: ignore[assignment]
 
-hint = M.JarvisLive._vocabulary_hint(live2)
+hint = M.VoidLive._vocabulary_hint(live2)
 check("l'artista finisce nel vocabolario", "Wais" in hint, hint[:80])
 check("spiega al modello cosa farne", "invece" in hint and "orecchio" in hint)
 check("la seconda chiamata usa la cache",
-      M.JarvisLive._vocabulary_hint(live2) is live2._vocab_cache)
+      M.VoidLive._vocabulary_hint(live2) is live2._vocab_cache)
 
 live2._vocab_cache = None
-cfg = M.JarvisLive._build_config(live2)
+cfg = M.VoidLive._build_config(live2)
 check("arriva nel prompt di sistema",
       "NOMI CONOSCIUTI" in str(cfg.system_instruction))
 
@@ -231,11 +231,11 @@ check("con un valore di riserva se la configurazione tace",
 
 # E la configurazione arriva davvero fino alla sessione.
 
-live_lat: Any = M.JarvisLive.__new__(M.JarvisLive)
+live_lat: Any = M.VoidLive.__new__(M.VoidLive)
 live_lat._vocab_cache = None
 live_lat._memory_bridge = M.MemoryMCPBridge()
 live_lat._use_external_voice = False
-cfg = M.JarvisLive._build_config(live_lat)
+cfg = M.VoidLive._build_config(live_lat)
 # I campi della configurazione sono tutti opzionali per la libreria: qui
 # devono esserci, e se mancano il test deve fermarsi, non tirare avanti.
 rtc = cfg.realtime_input_config

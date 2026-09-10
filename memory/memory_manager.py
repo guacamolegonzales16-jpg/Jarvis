@@ -1,82 +1,72 @@
-import json
+"""
+memory/memory_manager.py
+------------------------
+La memoria a lungo termine di Mark-XLVIII, vista "a categorie".
+
+Fino al 2026-09-08 questo modulo teneva i ricordi in un file JSON
+(`memory/long_term.json`) mentre i tool MCP (`memory_set`, `memory_get`,
+`memory_search`, `memory_delete`) scrivevano in un database SQLite
+separato. Gemini vedeva tutti e due i set di strumenti e sceglieva a
+caso: poteva salvare un fatto in un posto e cercarlo nell'altro, senza
+trovarlo mai piu'.
+
+Adesso il magazzino e' uno solo — il database SQLite di `memory_db.py`,
+condiviso via `get_shared_db()`. Questo modulo resta come *vista*: espone
+i ricordi nella forma annidata `{categoria: {chiave: {"value", "updated"}}}`
+che il prompt di sistema e il resto di main.py si aspettano, e li
+riscrive nel database. Le funzioni pubbliche non hanno cambiato firma.
+
+Conseguenza pratica: qualunque strada usi Gemini per salvare — il tool
+nativo `save_memory` o il tool MCP `memory_set` — il fatto finisce nello
+stesso posto, ed entra nel prompt della connessione successiva.
+"""
+
+from __future__ import annotations
+
 from datetime import datetime
-from threading import Lock
-from pathlib import Path
-import sys
 
+from memory_db import MemoryEntry, get_shared_db
 
-def get_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
-
-BASE_DIR         = get_base_dir()
-MEMORY_PATH      = BASE_DIR / "memory" / "long_term.json"
-_lock            = Lock()
 MAX_VALUE_LENGTH = 380
-MEMORY_MAX_CHARS = 2200
+
+# Le categorie che il prompt di sistema sa presentare, nell'ordine in cui
+# le mostra. Il database ne accetta di libere (i tool MCP hanno "general"
+# come default): quelle finiscono in fondo, sotto "Other notes", cosi'
+# nulla di salvato resta invisibile al modello.
+BASE_CATEGORIES = (
+    "identity",
+    "preferences",
+    "projects",
+    "relationships",
+    "wishes",
+    "notes",
+)
+
 
 def _empty_memory() -> dict:
-    return {
-        "identity":      {},
-        "preferences":   {},
-        "projects":      {},
-        "relationships": {},
-        "wishes":        {},
-        "notes":         {},
-    }
+    return {name: {} for name in BASE_CATEGORIES}
+
+
+def _entry_to_view(entry: MemoryEntry) -> dict:
+    # Il database tiene un timestamp ISO completo in UTC; la vista storica
+    # espone solo la data, che e' quanto il prompt mostrava da sempre.
+    return {"value": entry.value, "updated": (entry.updated_at or "")[:10]}
+
 
 def load_memory() -> dict:
-    if not MEMORY_PATH.exists():
+    """Tutti i ricordi, raggruppati per categoria.
+
+    Non solleva mai: se il database e' irraggiungibile V.O.I.D. deve partire
+    lo stesso, semplicemente senza ricordarsi nulla.
+    """
+    memory = _empty_memory()
+    try:
+        for entry in get_shared_db().all():
+            memory.setdefault(entry.category, {})[entry.key] = _entry_to_view(entry)
+    except Exception as e:
+        print(f"[Memory] ⚠️ Load error: {e}")
         return _empty_memory()
-    with _lock:
-        try:
-            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                base = _empty_memory()
-                for key in base:
-                    if key not in data:
-                        data[key] = {}
-                return data
-            return _empty_memory()
-        except Exception as e:
-            print(f"[Memory] ⚠️ Load error: {e}")
-            return _empty_memory()
-
-def _all_entries(memory: dict) -> list[tuple]:
-    entries = []
-    for cat, items in memory.items():
-        if not isinstance(items, dict):
-            continue
-        for key, entry in items.items():
-            if isinstance(entry, dict) and "value" in entry:
-                entries.append((cat, key, entry))
-    return entries
-
-
-def _trim_to_limit(memory: dict) -> dict:
-    if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
-        return memory
-    entries = _all_entries(memory)
-    entries.sort(key=lambda t: t[2].get("updated", "0000-00-00"))
-    for cat, key, _ in entries:
-        if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
-            break
-        del memory[cat][key]
-        print(f"[Memory] 🗑️  Trimmed {cat}/{key}")
     return memory
-
-def save_memory(memory: dict) -> None:
-    if not isinstance(memory, dict):
-        return
-    memory = _trim_to_limit(memory)
-    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with _lock:
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
 
 
 def _truncate_value(val: str) -> str:
@@ -85,37 +75,75 @@ def _truncate_value(val: str) -> str:
     return val
 
 
-def _recursive_update(target: dict, updates: dict) -> bool:
-    changed = False
+def _flatten(updates: dict, prefix: str = "") -> list[tuple[str, str]]:
+    """Appiattisce le chiavi di una categoria in coppie (chiave, valore).
+
+    Accetta sia `{"citta": "Bacoli"}` sia la forma con involucro
+    `{"citta": {"value": "Bacoli"}}`, e un eventuale annidamento piu'
+    profondo, che diventa una chiave puntata (`casa.citta`). Prima
+    l'annidamento profondo creava sotto-dizionari che il prompt non
+    sapeva leggere: erano ricordi scritti e mai piu' mostrati.
+    """
+    pairs: list[tuple[str, str]] = []
     for key, value in updates.items():
         if value is None:
             continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        if isinstance(value, dict) and "value" not in value:
-            if key not in target or not isinstance(target[key], dict):
-                target[key] = {}
-                changed = True
-            if _recursive_update(target[key], value):
-                changed = True
+        name = f"{prefix}{key}"
+        if isinstance(value, dict):
+            if "value" in value:
+                raw = value["value"]
+            else:
+                pairs.extend(_flatten(value, prefix=f"{name}."))
+                continue
         else:
-            new_val  = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
-            entry    = {"value": new_val, "updated": datetime.now().strftime("%Y-%m-%d")}
-            existing = target.get(key, {})
-            if not isinstance(existing, dict) or existing.get("value") != new_val:
-                target[key] = entry
-                changed = True
-    return changed
+            raw = value
+        text = _truncate_value(str(raw)).strip()
+        if text:
+            pairs.append((name, text))
+    return pairs
 
 
 def update_memory(memory_update: dict) -> dict:
+    """Salva o aggiorna i ricordi passati e restituisce la memoria completa.
+
+    Forma attesa: `{categoria: {chiave: valore}}`. Le voci gia' presenti
+    con lo stesso valore non vengono riscritte, cosi' `updated` continua a
+    dire *quando l'informazione e' cambiata*, non quando e' stata ripetuta.
+    """
     if not isinstance(memory_update, dict) or not memory_update:
         return load_memory()
-    memory = load_memory()
-    if _recursive_update(memory, memory_update):
-        save_memory(memory)
-        print(f"[Memory] 💾 Saved: {list(memory_update.keys())}")
-    return memory
+
+    db = get_shared_db()
+    salvate: list[str] = []
+    for category, items in memory_update.items():
+        if not isinstance(items, dict):
+            continue
+        cat = str(category).strip() or "notes"
+        for key, value in _flatten(items):
+            try:
+                esistente = db.get(key, category=cat)
+                if esistente is not None and esistente.value == value:
+                    continue
+                db.set(key, value, category=cat)
+                salvate.append(f"{cat}/{key}")
+            except Exception as e:
+                print(f"[Memory] ⚠️ Save error su {cat}/{key}: {e}")
+
+    if salvate:
+        print(f"[Memory] \U0001f4be Saved: {salvate}")
+    return load_memory()
+
+
+def save_memory(memory: dict) -> None:
+    """Scrive in blocco una memoria nella forma annidata.
+
+    Attenzione: aggiunge e aggiorna, **non** cancella le chiavi assenti
+    dal dizionario passato. Per togliere un ricordo si usa `forget()`.
+    """
+    if not isinstance(memory, dict):
+        return
+    update_memory(memory)
+
 
 # Chiavi che contengono un nome di persona. Non vengono mostrate al
 # modello: il prompt gli dice di rivolgersi all'utente sempre e solo con
@@ -124,14 +152,27 @@ def update_memory(memory_update: dict) -> dict:
 # Dirgli "c'e' scritto Simone ma ignoralo" e' una difesa fragile — e'
 # gia' successo che saltasse fuori un nome preso da li' e usato come
 # appellativo. Quello che non si vede non si puo' dire.
-_NOMI_DA_NON_MOSTRARE = ("name", "user_name", "username", "nome",
-                         "nome_utente", "nickname", "soprannome",
-                         "full_name", "first_name", "last_name",
-                         "cognome", "surname")
+# Il controllo e' per *parola*, non sulla chiave intera: i tool di
+# memoria inventano chiavi composte, e "creator_simone" e' pericoloso
+# quanto "name" — solo che un elenco di chiavi esatte non lo prendeva.
+_PAROLE_DA_NON_MOSTRARE = {
+    "name", "names", "username", "user", "nome", "nomi", "utente",
+    "nickname", "soprannome", "cognome", "surname", "firstname",
+    "lastname", "fullname", "creator", "creatore", "appellativo",
+}
+
+_SEPARATORI = str.maketrans("._- /", "     ")
 
 
 def _e_un_nome(chiave: str) -> bool:
-    return chiave.strip().lower() in _NOMI_DA_NON_MOSTRARE
+    parole = chiave.strip().lower().translate(_SEPARATORI).split()
+    return any(parola in _PAROLE_DA_NON_MOSTRARE for parola in parole)
+
+
+def _valore(entry: object) -> str:
+    if isinstance(entry, dict):
+        return str(entry.get("value") or "")
+    return str(entry or "")
 
 
 def format_memory_for_prompt(memory: dict | None) -> str:
@@ -140,65 +181,61 @@ def format_memory_for_prompt(memory: dict | None) -> str:
 
     lines = []
 
-    identity  = memory.get("identity", {})
+    identity = memory.get("identity", {})
     id_fields = ["age", "birthday", "city", "job", "language", "school", "nationality"]
     for field in id_fields:
         entry = identity.get(field)
         if entry:
-            val = entry.get("value") if isinstance(entry, dict) else entry
+            val = _valore(entry)
             if val:
                 lines.append(f"{field.title()}: {val}")
     for key, entry in identity.items():
         if key in id_fields or _e_un_nome(key):
             continue
-        val = entry.get("value") if isinstance(entry, dict) else entry
+        val = _valore(entry)
         if val:
             lines.append(f"{key.replace('_', ' ').title()}: {val}")
 
-    prefs = memory.get("preferences", {})
-    if prefs:
-        lines.append("")
-        lines.append("Preferences:")
-        for key, entry in list(prefs.items())[:15]:
-            val = entry.get("value") if isinstance(entry, dict) else entry
+    def _blocco(categoria: str, titolo: str, quante: int) -> None:
+        voci = memory.get(categoria, {})
+        if not isinstance(voci, dict) or not voci:
+            return
+        righe = []
+        for key, entry in list(voci.items())[:quante]:
+            if _e_un_nome(key):
+                continue
+            val = _valore(entry)
             if val:
-                lines.append(f"  - {key.replace('_', ' ').title()}: {val}")
+                righe.append(f"  - {key.replace('_', ' ').title()}: {val}")
+        if righe:
+            lines.append("")
+            lines.append(titolo)
+            lines.extend(righe)
 
-    projects = memory.get("projects", {})
-    if projects:
-        lines.append("")
-        lines.append("Active Projects / Goals:")
-        for key, entry in list(projects.items())[:8]:
-            val = entry.get("value") if isinstance(entry, dict) else entry
+    _blocco("preferences", "Preferences:", 15)
+    _blocco("projects", "Active Projects / Goals:", 8)
+    _blocco("relationships", "People in their life:", 10)
+    _blocco("wishes", "Wishes / Plans / Wants:", 8)
+
+    # "notes" piu' tutte le categorie libere create dai tool MCP (che hanno
+    # "general" come default): prima finivano nel database e non arrivavano
+    # mai al prompt, quindi V.O.I.D. salvava e poi non sapeva.
+    altre = [c for c in memory if c not in BASE_CATEGORIES]
+    note_righe = []
+    for categoria in ["notes", *sorted(altre)]:
+        voci = memory.get(categoria, {})
+        if not isinstance(voci, dict):
+            continue
+        for key, entry in list(voci.items())[:8]:
+            if _e_un_nome(key):
+                continue
+            val = _valore(entry)
             if val:
-                lines.append(f"  - {key.replace('_', ' ').title()}: {val}")
-
-    rels = memory.get("relationships", {})
-    if rels:
-        lines.append("")
-        lines.append("People in their life:")
-        for key, entry in list(rels.items())[:10]:
-            val = entry.get("value") if isinstance(entry, dict) else entry
-            if val:
-                lines.append(f"  - {key.replace('_', ' ').title()}: {val}")
-
-    wishes = memory.get("wishes", {})
-    if wishes:
-        lines.append("")
-        lines.append("Wishes / Plans / Wants:")
-        for key, entry in list(wishes.items())[:8]:
-            val = entry.get("value") if isinstance(entry, dict) else entry
-            if val:
-                lines.append(f"  - {key.replace('_', ' ').title()}: {val}")
-
-    notes = memory.get("notes", {})
-    if notes:
+                note_righe.append(f"  - {key}: {val}")
+    if note_righe:
         lines.append("")
         lines.append("Other notes:")
-        for key, entry in list(notes.items())[:8]:
-            val = entry.get("value") if isinstance(entry, dict) else entry
-            if val:
-                lines.append(f"  - {key}: {val}")
+        lines.extend(note_righe[:16])
 
     if not lines:
         return ""
@@ -210,23 +247,27 @@ def format_memory_for_prompt(memory: dict | None) -> str:
 
     return result + "\n"
 
+
 def remember(key: str, value: str, category: str = "notes") -> str:
-    valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
-    if category not in valid:
+    if category not in set(BASE_CATEGORIES):
         category = "notes"
-    update_memory({category: {key: {"value": value}}})
+    update_memory({category: {key: value}})
     return f"Remembered: {category}/{key} = {value}"
 
 
 def forget(key: str, category: str = "notes") -> str:
-    memory = load_memory()
-    cat    = memory.get(category, {})
-    if key in cat:
-        del cat[key]
-        memory[category] = cat
-        save_memory(memory)
+    try:
+        cancellati = get_shared_db().delete(key, category=category or None)
+    except Exception as e:
+        return f"Errore cancellando {category}/{key}: {e}"
+    if cancellati:
         return f"Forgotten: {category}/{key}"
     return f"Not found: {category}/{key}"
 
 
 forget_memory = forget
+
+
+def oggi() -> str:
+    """La data di oggi nel formato usato dal campo `updated`."""
+    return datetime.now().strftime("%Y-%m-%d")

@@ -9,7 +9,11 @@ config/certs/
 .env
 
 # Dati personali / memoria persistente (mai versionare)
+# long_term.json non viene piu' scritto da nessuno dal 2026-09-08 (la
+# memoria e' passata a SQLite), ma il file archiviato dalla migrazione
+# contiene ancora dati veri: resta fuori dal repository.
 memory/long_term.json
+memory/long_term.json.migrato
 # Tutto quello che vi siete detti: sta su questo computer e basta
 memory/conversazioni.db
 memory/conversazioni.db-wal
@@ -34,3 +38,11 @@ dist/
 
 # Modello del richiamo vocale: ~41 MB, si scarica con setup_wakeword.py
 models/
+
+# Claude Code
+# I passaggi di consegne fra sessioni (.claude/handoff/) sono storia del
+# progetto e vengono versionati apposta: raccontano come ci si e' arrivati.
+# Impostazioni e permessi locali no: valgono solo su questo computer.
+.claude/settings.local.json
+.claude/*.local.json
+.remember/

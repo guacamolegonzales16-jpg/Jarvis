@@ -6,7 +6,7 @@ Prova sul campo tutte le funzioni di V.O.I.D., su QUESTO computer.
 Le suite di test verificano che il codice faccia quello che deve. Questo
 verifica un'altra cosa: che qui e adesso funzioni davvero — che il
 microfono ci sia, che il modello vocale sia scaricato, che i sensori
-rispondano, che Spotify sia collegato, che la matematica torni.
+rispondano, che Spotify e Gmail siano collegati, che la matematica torni.
 
 È la differenza fra "il codice è giusto" e "sul tuo computer va".
 Nessuna azione viene eseguita: si guarda e si riferisce.
@@ -158,6 +158,34 @@ except Exception as e:
     riporta(MALE, "spotify", f"{type(e).__name__}: {e}")
 
 
+titolo("Gmail")
+try:
+    from actions.gmail_control import indirizzo, is_linked, stato
+    if not is_linked():
+        # Due casi diversi, e vanno detti diversi: "non l'hai collegata"
+        # e "l'hai collegata a metà" si risolvono in modi diversi.
+        riporta(ATTENZIONE, "non collegata",
+                "lancia: python setup_gmail.py")
+    else:
+        esito = stato()
+        if not esito.get("imap"):
+            riporta(MALE, "collegata ma non risponde",
+                    str(esito.get("errore", ""))[:80])
+        else:
+            riporta(BENE, "collegata", indirizzo())
+            non_letti = esito.get("non_letti") or 0
+            riporta(BENE if not non_letti else ATTENZIONE, "posta in arrivo",
+                    f"{non_letti} non lette su {esito.get('in_arrivo')} "
+                    f"in arrivo")
+            riporta(BENE, "cartella «Tutti i messaggi»",
+                    str(esito.get("cartella_tutti", "?")))
+            riporta(BENE if esito.get("smtp") else MALE, "invio",
+                    "collegato" if esito.get("smtp")
+                    else str(esito.get("errore", ""))[:80])
+except Exception as e:
+    riporta(MALE, "gmail", f"{type(e).__name__}: {e}")
+
+
 titolo("Regolazioni del computer")
 try:
     from actions.pc_tweaks import TWEAKS, siamo_amministratori
@@ -275,7 +303,9 @@ try:
     cfg = get_config()
     riporta(BENE if cfg.get("gemini_api_key") else MALE,
             "chiave Gemini", "presente" if cfg.get("gemini_api_key") else "ASSENTE")
-    for nome, chiave in (("Spotify", "spotify_client_id"),):
+    for nome, chiave in (("Spotify", "spotify_client_id"),
+                         ("Gmail", "gmail_address"),
+                         ("Gmail (password per le app)", "gmail_app_password")):
         riporta(BENE if cfg.get(chiave) else ATTENZIONE, f"chiave {nome}",
                 "presente" if cfg.get(chiave) else "assente")
     for f in ("config/api_keys.json", "config/spotify_token.json",

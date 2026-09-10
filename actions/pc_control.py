@@ -1,4 +1,6 @@
-import pyautogui
+# pyautogui pesa 174 ms all'avvio e serve solo se si clicca
+# davvero: si carica al primo uso (vedi core/pigro.py).
+from core.pigro import pyautogui
 import time
 import urllib.parse
 import webbrowser
@@ -7,7 +9,7 @@ import pyperclip
 
 def digita_testo(testo: str):
     """
-    Questa funzione fa sì che JARVIS digiti del testo sulla tastiera
+    Questa funzione fa sì che V.O.I.D. digiti del testo sulla tastiera
     e prema 'Invio' subito dopo.
     """
     # Diamo un secondo di tempo prima di iniziare a digitare

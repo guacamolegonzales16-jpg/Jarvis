@@ -20,28 +20,22 @@ tool_call da Gemini la giri a client.call_tool(name, args). Quella parte
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 from fastmcp import FastMCP
 
-from memory_db import MemoryDB
-
-
-def _base_dir() -> Path:
-    """Cartella del progetto, anche quando impacchettato con PyInstaller."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent
-
+from memory_db import default_db_path, get_shared_db
 
 # Percorso ASSOLUTO: con un percorso relativo il database veniva creato
-# nella working directory del processo, quindi avviare Jarvis da una
+# nella working directory del processo, quindi avviare V.O.I.D. da una
 # cartella diversa faceva "sparire" tutti i ricordi.
-DB_PATH = str(_base_dir() / "mark_xlviii_memory.db")
+DB_PATH = str(default_db_path())
 
 mcp = FastMCP("mark-xlviii-memory")
-db = MemoryDB(DB_PATH)
+
+# La stessa istanza che usa memory/memory_manager.py per costruire il
+# prompt: una sola connessione, un solo lock, un solo magazzino. Prima
+# erano due (questo database e un file JSON) e Gemini scriveva a caso
+# nell'uno o nell'altro.
+db = get_shared_db()
 
 
 @mcp.tool

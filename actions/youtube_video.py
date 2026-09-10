@@ -8,12 +8,9 @@ from datetime import datetime
 from urllib.parse import quote_plus
 from typing import Any, cast
 
-try:
-    import pyautogui
-    _PYAUTOGUI = True
-except ImportError:
-    pyautogui = cast(Any, None)
-    _PYAUTOGUI = False
+# pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
+# si carica al primo uso (vedi core/pigro.py).
+from core.pigro import PYAUTOGUI_C_E as _PYAUTOGUI, pyautogui
 
 try:
     import numpy as np
@@ -181,7 +178,7 @@ def _summarize_with_gemini(transcript: str, video_url: str) -> str:
         contents=f"Please summarize this YouTube video transcript:\n\n{truncated}",
         config=types.GenerateContentConfig(
             system_instruction=(
-                "You are JARVIS, an AI assistant. "
+                "You are V.O.I.D., an AI assistant. "
                 "Summarize YouTube video transcripts clearly and concisely. "
                 "Structure: 1-sentence overview, then 3-5 key points. "
                 "Be direct. Address the user as 'sir'. "
@@ -200,7 +197,7 @@ def _save_summary(content: str, video_url: str) -> str:
     filepath = desktop / filename
 
     header = (
-        f"JARVIS — YouTube Summary\n"
+        f"V.O.I.D. — YouTube Summary\n"
         f"{'─' * 50}\n"
         f"URL    : {video_url}\n"
         f"Date   : {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"

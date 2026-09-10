@@ -11,7 +11,7 @@ Composizione:
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
-L'API pubblica di JarvisUI è identica alla versione precedente: main.py
+L'API pubblica di VoidUI è identica alla versione precedente: main.py
 non richiede modifiche.
 
 Scorciatoie:  F2 chiave remota · F4 muto · F11 schermo intero · Esc interrompi
@@ -866,7 +866,7 @@ class SetupVeil(Veil):
 #  Finestra
 # ══════════════════════════════════════════════════════════════════════
 class MainWindow(QMainWindow):
-    # Tutti i segnali servono a passare dal thread di JarvisLive a quello Qt.
+    # Tutti i segnali servono a passare dal thread di VoidLive a quello Qt.
     _state_sig      = pyqtSignal(str)
     _log_sig        = pyqtSignal(str)
     _content_sig    = pyqtSignal(str, str)
@@ -877,7 +877,7 @@ class MainWindow(QMainWindow):
     _metrics_sig    = pyqtSignal(dict)
     _wake_sig       = pyqtSignal()
 
-    # Etichette di stato: come Jarvis si presenta all'utente.
+    # Etichette di stato: come V.O.I.D. si presenta all'utente.
     # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
     # deve venire dall'inviluppo della voce, non da un'agitazione costante.
     STATES = {
@@ -904,7 +904,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setStyleSheet("QMainWindow { background: #000000; }")
 
-        # --- callback verso JarvisLive -------------------------------
+        # --- callback verso VoidLive -------------------------------
         self.on_text_command = None
         self.on_remote_clicked = None
         self.on_interrupt = None
@@ -1216,7 +1216,7 @@ class MainWindow(QMainWindow):
             self.on_text_command(line)
 
     def _on_escape(self) -> None:
-        # Prima chiude ciò che è aperto; se non c'è nulla, interrompe Jarvis.
+        # Prima chiude ciò che è aperto; se non c'è nulla, interrompe V.O.I.D..
         for veil in (self._content_veil, self._remote_veil):
             if veil.isVisible():
                 veil.hide()
@@ -1372,7 +1372,7 @@ class _RootShim:
         pass
 
 
-class JarvisUI:
+class VoidUI:
     def __init__(self, face_path: str = "", size=None):
         existing = QApplication.instance()
         self._app = (existing if isinstance(existing, QApplication)
@@ -1483,5 +1483,5 @@ class JarvisUI:
 
 
 if __name__ == "__main__":
-    ui = JarvisUI()
+    ui = VoidUI()
     ui.root.mainloop()

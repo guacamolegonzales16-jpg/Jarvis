@@ -104,7 +104,7 @@ async def main() -> int:
             failed += 1
             print(f"  FAIL {label} {extra}".rstrip())
 
-    live: Any = M.JarvisLive.__new__(M.JarvisLive)
+    live: Any = M.VoidLive.__new__(M.VoidLive)
     live.ui = _FakeUI()
     live._memory_bridge = M.MemoryMCPBridge()
     # Vocabolario gia' pronto: il test non deve chiamare la rete.
@@ -114,10 +114,10 @@ async def main() -> int:
 
     def call_tool(name: str, args: dict):
         fc = _pytypes.SimpleNamespace(id="fc-test", name=name, args=args)
-        return M.JarvisLive._execute_tool(live, fc)
+        return M.VoidLive._execute_tool(live, fc)
 
     print("--- 1. config senza bridge ---")
-    cfg_before = M.JarvisLive._build_config(live)
+    cfg_before = M.VoidLive._build_config(live)
     native = _names(cfg_before)
     check("il config si costruisce anche senza bridge", len(native) > 0, f"({len(native)} tool)")
     check("nessun tool MCP presente", not (native & MCP_TOOLS))
@@ -129,7 +129,7 @@ async def main() -> int:
           str(sorted(live._memory_bridge.tool_names)))
 
     print("--- 3. config con bridge ---")
-    cfg = M.JarvisLive._build_config(live)
+    cfg = M.VoidLive._build_config(live)
     decls = _declarations(cfg)
     names = _names(cfg)
     check("i tool MCP sono nel config", names >= MCP_TOOLS)
@@ -183,7 +183,7 @@ async def main() -> int:
     r = await call_tool("memory_set", {"key": "a", "value": "b"})
     check("dopo stop() il tool non e' piu instradato", "Unknown tool" in _result(r))
     check("il config torna ai soli tool nativi",
-          not (_names(M.JarvisLive._build_config(live)) & MCP_TOOLS))
+          not (_names(M.VoidLive._build_config(live)) & MCP_TOOLS))
 
     print(f"\n{passed} superati, {failed} falliti")
     if failed:

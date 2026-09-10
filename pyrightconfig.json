@@ -1,5 +1,9 @@
 {
-  "include": ["."],
+  "venvPath": ".",
+  "venv": ".venv",
+  "include": [
+    "."
+  ],
   "exclude": [
     "**/__pycache__",
     "**/*.bak.py",

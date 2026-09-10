@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Cos'è questo progetto
+
+**V.O.I.D. ("Mark XLVIII")** — assistente vocale personale in tempo reale, in italiano, per questo computer (Windows 11). Si appoggia al Gemini Live API (streaming audio nativo) con un HUD PyQt6. È un fork locale di `FatihMakes/Mark-XLVIII`; il remote è `guacamolegonzales16-jpg/Jarvis`, branch `main`.
+
+- La UI e i log di rete ereditati dall'upstream sono in inglese/turco; **i commenti e le docstring scritti qui sono in italiano e spiegano il perché**, non solo il cosa — mantieni questo stile.
+- L'identità del modello è **V.O.I.D.** (`ASSISTANT_NAME` in `config/__init__.py`): il vecchio nome dell'upstream non si usa più, in nessuna stringa rivolta all'utente.
+- Con l'utente si parla in italiano.
+- I comandi qui sotto si eseguono dalla radice del repo (`C:\Users\Alber\Desktop\VOID\A.B.Y.S.S. v0.1`).
+
+## Comandi
+
+Tutto passa dal venv di progetto `.venv` (Python **3.14.7**; il readme che cita 3.11/3.12 è obsoleto):
+
+| Cosa | Comando |
+|---|---|
+| Avvio app | `.venv\Scripts\python.exe main.py` |
+| Verifica ambiente reale (microfono, sensori, modello vocale, Spotify — **non esegue azioni**) | `.venv\Scripts\python.exe controlla_tutto.py` |
+| Tutti i test | `.venv\Scripts\python.exe run_tests.py` |
+| Solo alcune suite (filtro sul nome) | `.venv\Scripts\python.exe run_tests.py wake` |
+| Una singola suite | `.venv\Scripts\python.exe test_identity.py` |
+| Lint | `.venv\Scripts\python.exe -m ruff check .` |
+| Type check | `.venv\Scripts\python.exe -m pyright` |
+
+- **Test**: non c'è pytest. Le suite `test_*.py` sono script standalone (assert + stampa `OK`/`FAIL`, exit code ≠ 0 se falliscono); `run_tests.py` le lancia in sottoprocesso e riassume (aggiungi `-v` per vedere anche l'uscita di chi passa). Alcune sintetizzano voce vera e durano minuti.
+- **Standard del progetto: zero errori pyright e ruff pulito** prima di un commit. Ruff è configurato da `ruff.toml` (line-length 120, `target-version = "py312"`), pyright da `pyrightconfig.json` (modalità standard); entrambi escludono `.venv` e i file `*.bak*.py`.
+- Configurazione iniziale (rara): `python setup.py` installa dipendenze, browser Playwright e modello wake-word; `setup_wakeword.py` scarica da solo il modello offline (~41 MB, va in `models/`, gitignored) — senza, V.O.I.D. resta sempre in ascolto invece di aspettare "ok void". `setup_spotify.py` collega Spotify; `setup_gmail.py` verifica la posta (IMAP/SMTP con password per le app, anch'essa in `config/api_keys.json`).
+
+## Architettura
+
+Una sola sessione Gemini Live al centro, dentro `main.py` (il monolite: sessione, audio I/O, dispatch dei tool, riconnessione con backoff esponenziale, briefing di avvio).
+
+- **All'import del modulo**, prima di qualunque altro codice, due monkey-patch globali su Windows: ogni `Popen` riceve `CREATE_NO_WINDOW` (zero finestre terminale) e ogni `subprocess.run`/`check_output` ha di default `timeout=180s` (`TIMEOUT_COMANDI_S`) — nessun comando di sistema può restare appeso e bloccare il pool di thread degli strumenti.
+- `main()` crea la UI PyQt6 (`ui.py`, classe `VoidUI`) sul thread principale e avvia `VoidLive` in un thread daemon con `asyncio.run(...)`. L'audio è spezzato in chunk di ~50 ms perché l'interrupt (ESC o pulsante) sia quasi immediato.
+- Gemini chiama come *tool* le funzioni di `actions/*.py`, una per capacità: `open_app`, `web_search` (Grounded + DDG in parallelo), `screen_processor` (visione schermo/webcam), `system_monitor` (CPU/RAM/GPU/temperature), `computer_settings`, `computer_control`, `pc_control` (tastiera/mouse/appunti), `pc_tweaks` (reversibili, con journal su `config/`), `spotify_control`, `youtube_video`, `browser_control`, `desktop`, `reminder` (programmazione OS nativa), `file_controller`/`file_processor`, `code_helper`, `dev_agent`, `game_updater`, `flight_finder`, `send_message`, `gmail_control` (posta: lettura, ricerca in sintassi Gmail, invio, archivia, cestina), `proactive`, `matematica` (calcolo con SymPy, verificato), `conversazioni` (rileggere il passato). Le nuove capacità si aggiungono qui, come funzione esposta a Gemini.
+- `core/` sono i pezzi condivisi: `prompt.txt` (personalità e regole di routing del modello), `wake_word.py` (vosk offline, "ok void"), `mic_preprocess.py` (PreRoll + autogain + `WAKE_SKIP_S`), `background.py` (`in_sottofondo`, tiene vivi i task fire-and-forget), `console.py` (`assicura_utf8`, da chiamare prima di qualunque print con emoji), `diario.py` (registro delle conversazioni). `dashboard/` è un dashboard HTTP locale opzionale (FastAPI/uvicorn, porta 8000).
+
+## Memoria: una sola, su SQLite (decisione chiusa)
+
+Dal 2026-09-09 il magazzino dei fatti è **unico**: il database SQLite `mark_xlviii_memory.db` (radice del repo, gitignored), gestito da `memory_db.py`.
+
+- `MemoryDB` mappa `(category, key) → value` con timestamp, indice **FTS5** (fallback LIKE automatico se FTS5 non è compilato), WAL, thread-safe. **Una sola istanza per processo** via `get_shared_db()`; il percorso è assoluto (`default_db_path()`), mai relativo — un percorso relativo creava il file nella working directory e "faceva sparire" i ricordi.
+- `memory/memory_manager.py` è rimasto come **vista a categorie** per il prompt di sistema (`identity, preferences, projects, relationships, wishes, notes` + "Other notes"); stessa forma annidata e stesse firme pubbliche di prima, ma legge e scrive nel DB. I valori sono troncati a 380 caratteri.
+- I tool MCP `memory_set/get/search/delete` sono definiti in `memory_mcp_server.py` (FastMCP) e collegati in-process alla sessione Live da `memory_bridge.py` (`MemoryMCPBridge`, usato in main.py): stesso processo, stesso event loop, nessuna porta.
+
+Non reintrodurre il vecchio file JSON `memory/long_term.json` (archiviato come `.migrato`): la scelta "quale memoria tenere" è già stata fatta. Il diario delle conversazioni (`core/diario.py`, dati in `memory/conversazioni.db`) è **separato** dai fatti: è il registro di ciò che è stato detto, non una memoria di conclusioni.
+
+## Configurazione
+
+`config/api_keys.json` (gitignored) contiene la Gemini key e le impostazioni; si legge solo tramite `config.get_config()`, che tiene una copia in cache e la rilegge se cambia l'mtime del file. `config/__init__.py` espone `VOICE_NAME`, `ASSISTANT_NAME` e `is_windows()/is_mac()/is_linux()`. La voce va scelta tra le 30 ammesse dall'API e tenuta **identica** tra sessione Live e sessione vision (altrimenti V.O.I.D. cambia timbro quando descrive un'immagine).
+
+## File `*.bak*.py`
+
+Versioni archiviate di vecchie UI: **esclusi da ruff e pyright**. Non trattarli come codice attivo e non lintarli.
+
+## Dati personali
+
+I database di memoria e conversazioni contengono dati veri dell'utente: sono gitignored e non vanno mai committati. I documenti in `.claude/handoff/` (passaggi di consegna tra sessioni, generati dalla skill `/handoff`) invece si versionano apposta: raccontano come si è arrivati a una soluzione.

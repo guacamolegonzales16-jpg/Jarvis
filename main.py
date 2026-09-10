@@ -74,7 +74,7 @@ from core.console import assicura_utf8
 from core.diario import diario
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
-from ui import JarvisUI
+from ui import VoidUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
 )
@@ -87,12 +87,14 @@ from actions.conversazioni     import conversazioni
 from actions.matematica        import matematica
 from actions.pc_tweaks         import pc_tweaks
 from actions.spotify_control   import known_names, spotify_control
+from actions.gmail_control     import gmail_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.youtube_video     import youtube_video
+from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
 from actions.file_controller   import file_controller
@@ -492,6 +494,99 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "gmail",
+        "description": (
+            "La posta di Gmail: leggere, cercare, inviare, archiviare. "
+            "Usa questo tool per QUALSIASI richiesta su email, posta, "
+            "messaggi di posta, allegati — e per 'mandagli una mail'. "
+            "NON usare send_message per le email: quello è automazione "
+            "della tastiera su WhatsApp e Telegram, cioè scrive in una "
+            "finestra, non spedisce davvero.\n"
+            "CONFERMA PRIMA DI INVIARE. 'send' è l'unica azione di questo "
+            "tool che esce dal computer e non si può disfare. Prima di "
+            "chiamarla: rileggi all'utente destinatario, oggetto e testo, "
+            "e aspetta un sì esplicito. Il fatto che abbia dettato il "
+            "testo NON è il permesso di spedirlo — la dettatura è la "
+            "bozza. Se manca un pezzo, l'indirizzo o l'oggetto, chiedilo: "
+            "non inventarlo e non ricavarlo dalla memoria.\n"
+            "Per 'search', scrivi 'query' nella sintassi di Gmail, non in "
+            "italiano: 'from:amazon', 'subject:fattura', 'is:unread', "
+            "'has:attachment', 'newer_than:7d', 'after:2026/01/01'. "
+            "Tradurre 'le mail di Amazon' in 'from:amazon' è compito tuo.\n"
+            "'read', 'archive', 'trash', 'mark_read' e 'mark_unread' "
+            "agiscono sull'ULTIMO elenco mostrato: se l'utente dice 'la "
+            "seconda', passa index=2 senza richiamare prima inbox. Se non "
+            "hai appena elencato qualcosa, non inventare un indice: "
+            "richiama prima action='inbox' o 'unread'.\n"
+            "Leggere una mail NON la segna come letta, a meno che tu non "
+            "passi mark_read=true — e fallo solo se l'utente l'ha "
+            "chiesto, perché cambierebbe lo stato anche sul suo telefono."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "inbox (ultime in arrivo) | unread (non lette) | "
+                        "read (legge una mail) | search (cerca) | send (invia) | "
+                        "archive (toglie dalla posta in arrivo, non cancella) | "
+                        "trash (sposta nel cestino, recuperabile 30 giorni) | "
+                        "mark_read | mark_unread | count (quante) | labels"
+                    ),
+                },
+                "query": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'search': la ricerca in sintassi Gmail "
+                        "('from:amazon is:unread'). Con 'read': un testo per "
+                        "trovare la mail da leggere, se non usi index."
+                    ),
+                },
+                "index": {
+                    "type": "STRING",
+                    "description": (
+                        "Il numero della mail nell'elenco appena mostrato "
+                        "('la seconda' → 2). Vale per read, archive, trash, "
+                        "mark_read, mark_unread."
+                    ),
+                },
+                "to": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'send': l'indirizzo del destinatario, e solo "
+                        "quello che l'utente ha detto."
+                    ),
+                },
+                "cc": {
+                    "type": "STRING",
+                    "description": "Con 'send': eventuali destinatari in copia.",
+                },
+                "subject": {
+                    "type": "STRING",
+                    "description": "Con 'send': l'oggetto della mail.",
+                },
+                "body": {
+                    "type": "STRING",
+                    "description": "Con 'send': il testo della mail, come dettato.",
+                },
+                "mark_read": {
+                    "type": "BOOLEAN",
+                    "description": (
+                        "Con 'read': true segna la mail come letta dopo averla "
+                        "letta. Default false: leggere non deve cambiare lo "
+                        "stato della casella senza che sia stato chiesto."
+                    ),
+                },
+                "count": {
+                    "type": "INTEGER",
+                    "description": "Quante mail elencare (default 5, massimo 20).",
+                },
+            },
+            "required": ["action"],
+        }
+    },
+    {
         "name": "web_search",
         "description": (
             "Searches the web. Use for ANY question about current facts, events, prices, "
@@ -558,6 +653,53 @@ TOOL_DECLARATIONS = [
                 "message": {"type": "STRING", "description": "Reminder message text"}
             },
             "required": ["date", "time", "message"]
+        }
+    },
+    {
+        "name": "tiktok_control",
+        "description": (
+            "Controlla TikTok dentro il browser dell'utente, dove la sua "
+            "sessione e' gia' aperta. Usalo quando l'utente nomina TikTok: "
+            "aprirlo, cercare qualcosa, aprire un profilo o un video, "
+            "passare al video successivo, mettere in pausa, togliere "
+            "l'audio, mettere mi piace, vedere le proprie analitiche. "
+            "Dopo le azioni 'analytics' e 'describe' devi chiamare "
+            "screen_process per guardare lo schermo: questo strumento apre "
+            "la pagina, ma non sa leggerla da solo."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "open | search | profile | video | next | previous | "
+                        "pause | play | mute | unmute | like | forward | "
+                        "rewind | analytics | analytics_save | "
+                        "analytics_history | describe | following | explore | "
+                        "upload  (predefinita: open)"
+                    ),
+                },
+                "query": {"type": "STRING", "description": "Cosa cercare, per l'azione search"},
+                "user":  {"type": "STRING", "description": "Nome utente, per l'azione profile"},
+                "url":   {"type": "STRING", "description": "Indirizzo del video, per l'azione video"},
+                "periodo": {"type": "STRING", "description": "Periodo mostrato dalle analitiche, es. '7 giorni' o '28 giorni'"},
+                "visualizzazioni": {"type": "STRING", "description": "Visualizzazioni lette a schermo, come le vedi: '12,3K' va bene"},
+                "follower": {"type": "STRING", "description": "Follower letti a schermo"},
+                "mi_piace": {"type": "STRING", "description": "Mi piace letti a schermo"},
+                "commenti": {"type": "STRING", "description": "Commenti letti a schermo"},
+                "condivisioni": {"type": "STRING", "description": "Condivisioni lette a schermo"},
+                "confirm": {
+                    "type": "BOOLEAN",
+                    "description": (
+                        "Serve solo per l'azione like, che lascia un segno "
+                        "sul profilo dell'utente. Chiedi prima il permesso a "
+                        "voce e passa true solo dopo che l'utente ha detto "
+                        "di si'. Non passarlo mai di tua iniziativa."
+                    ),
+                },
+            },
+            "required": []
         }
     },
     {
@@ -1077,7 +1219,11 @@ TOOL_DECLARATIONS = [
             "Call this silently whenever the user reveals something worth remembering: "
             "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
             "Do NOT call for: weather, reminders, searches, or one-time commands. "
+            "Do NOT call for passing conversation state either — the last thing said, today's mood, "
+            "the command just executed: that is not a fact about the person, it is noise. "
             "Do NOT announce that you are saving — just call it silently. "
+            "This writes to the SAME store as memory_set / memory_get / memory_search: "
+            "never save the same fact through both. "
             "Values must be in English regardless of the conversation language."
         ),
         "parameters": {
@@ -1114,9 +1260,9 @@ TOOL_DECLARATIONS = [
 # --- Plugin system ---
 
 
-class JarvisLive:
+class VoidLive:
 
-    def __init__(self, ui: JarvisUI):
+    def __init__(self, ui: VoidUI):
         self.ui             = ui
         self.session: Any         = None
         self.audio_in_queue       = asyncio.Queue()
@@ -1338,15 +1484,20 @@ class JarvisLive:
         except Exception as e:
             print(f"[VOID] ⚠️  Diario non disponibile: {e}")
 
-        # Tool di memoria persistente esposti via MCP (SQLite + FTS5).
+        # Tool di memoria persistente esposti via MCP. Scrivono nello stesso
+        # database di save_memory: dal 2026-09-08 la memoria e' una sola.
         mcp_declarations = self._memory_bridge.declarations
         if mcp_declarations:
             parts.append(
                 "[MEMORIA PERSISTENTE]\n"
                 "Hai una memoria a lungo termine che sopravvive al riavvio, accessibile con i tool "
-                f"{', '.join(sorted(self._memory_bridge.tool_names))}.\n"
-                "Usa memory_set quando l'utente condivide qualcosa che vale la pena ricordare fra una "
-                "conversazione e l'altra (nomi, preferenze, decisioni, progetti in corso). "
+                f"{', '.join(sorted(self._memory_bridge.tool_names))} e con save_memory.\n"
+                "save_memory e memory_set scrivono nello stesso identico posto: usa save_memory "
+                "quando la categoria e' una di quelle note (identity, preferences, projects, "
+                "relationships, wishes, notes), memory_set quando te ne serve una tua. Non salvare "
+                "la stessa cosa con tutti e due.\n"
+                "Quello che salvi adesso te lo ritrovi scritto qui sopra, in "
+                "[WHAT YOU KNOW ABOUT THIS PERSON], alla prossima connessione.\n"
                 "Usa memory_search quando ti serve un dettaglio del passato e non ricordi la chiave "
                 "esatta. Salva in silenzio, senza annunciarlo ogni volta.\n\n"
             )
@@ -1530,6 +1681,9 @@ class JarvisLive:
                 r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
                 result = r or "Reminder set."
 
+            elif name == "tiktok_control":
+                result = await loop.run_in_executor(
+                    None, lambda: tiktok_control(parameters=args, player=self.ui))
             elif name == "youtube_video":
                 r = await loop.run_in_executor(None, lambda: youtube_video(parameters=args, response=None, player=self.ui))
                 result = r or "Done."
@@ -1691,6 +1845,15 @@ class JarvisLive:
             elif name == "spotify":
                 r = await loop.run_in_executor(
                     None, lambda: spotify_control(parameters=args, player=self.ui)
+                )
+                result = r or "Fatto."
+
+            elif name == "gmail":
+                # IMAP e SMTP sono chiamate di rete bloccanti: in
+                # esecuzione diretta fermerebbero il ciclo degli eventi
+                # della sessione Live, e l'audio si spezzerebbe.
+                r = await loop.run_in_executor(
+                    None, lambda: gmail_control(parameters=args, player=self.ui)
                 )
                 result = r or "Fatto."
 
@@ -1879,9 +2042,9 @@ class JarvisLive:
                 print(f"[VOID] Audio status: {status}")
 
             with self._speaking_lock:
-                jarvis_speaking = self._is_speaking
+                void_speaking = self._is_speaking
 
-            if not jarvis_speaking and not self.ui.muted and not self._phone_active:
+            if not void_speaking and not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
 
                 if not data:
@@ -2007,7 +2170,7 @@ class JarvisLive:
                                 self._annota("void", full_out)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
-                                        "type": "log", "speaker": "jarvis",
+                                        "type": "log", "speaker": "void",
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
                                     }))
@@ -2024,7 +2187,7 @@ class JarvisLive:
                                 await self.session.send_realtime_input(text=question)
                                 # Mark next turn_complete behaviour depending on angle
                                 if self._vision_cam_active:
-                                    # Camera: keep busy until JARVIS finishes speaking the answer
+                                    # Camera: keep busy until V.O.I.D. finishes speaking the answer
                                     self._vision_cam_active    = False
                                     self._vision_close_pending = True
                                 else:
@@ -2059,7 +2222,7 @@ class JarvisLive:
 
         Un valore RMS ogni VIS_WINDOW campioni (~21 ms): la mesh ne consuma
         uno per frame, quindi la massa si muove a tempo con la voce invece
-        di limitarsi ad agitarsi mentre Jarvis parla.
+        di limitarsi ad agitarsi mentre V.O.I.D. parla.
         """
         try:
             samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
@@ -2433,13 +2596,13 @@ class JarvisLive:
             await asyncio.sleep(delay)
 
 def main():
-    ui = JarvisUI("face.png")
+    ui = VoidUI("face.png")
 
     def runner():
         ui.wait_for_api_key()
-        jarvis = JarvisLive(ui)
+        void = VoidLive(ui)
         try:
-            asyncio.run(jarvis.run())
+            asyncio.run(void.run())
         except KeyboardInterrupt:
             print("\n🔴 Shutting down...")
 

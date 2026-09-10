@@ -9,14 +9,9 @@ from pathlib import Path
 from typing import Any, cast
 from collections.abc import Callable
 
-try:
-    import pyautogui
-    pyautogui.FAILSAFE = True
-    pyautogui.PAUSE    = 0.05
-    _PYAUTOGUI = True
-except ImportError:
-    pyautogui = cast(Any, None)
-    _PYAUTOGUI = False
+# pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
+# si carica al primo uso. FAILSAFE e PAUSE stanno in core/pigro.py.
+from core.pigro import PYAUTOGUI_C_E as _PYAUTOGUI, pyautogui
 
 try:
     import pyperclip

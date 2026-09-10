@@ -10,12 +10,9 @@ from pathlib import Path
 from datetime import datetime
 from typing import Any, cast
 
-try:
-    import pyautogui
-    _PYAUTOGUI = True
-except ImportError:
-    pyautogui = cast(Any, None)
-    _PYAUTOGUI = False
+# pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
+# si carica al primo uso. FAILSAFE e PAUSE stanno in core/pigro.py.
+from core.pigro import PYAUTOGUI_C_E as _PYAUTOGUI, pyautogui
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -96,7 +93,7 @@ def _execute_generated_code(code: str, player=None) -> str:
     sandbox["__builtins__"]["print"] = lambda *a: output_lines.append(" ".join(str(x) for x in a))
 
     try:
-        exec(compile(code, "<jarvis_desktop>", "exec"), sandbox)
+        exec(compile(code, "<void_desktop>", "exec"), sandbox)
         return "\n".join(output_lines) if output_lines else "Done."
     except Exception as e:
         print(f"[Desktop] Exec error: {e}\nCode:\n{code[:300]}")
