@@ -396,19 +396,86 @@ def _powershell(comando: str, secondi: int = 8) -> str:
         return ""
 
 
-def _temp_da_acpi() -> float | None:
-    """La zona termica ACPI. Su molti computer fissi non risponde."""
+# ── La zona termica ACPI, e perche' non ci si fida a scatola chiusa ──
+# La classe MsAcpi_ThermalZoneTemperature vuole i privilegi di
+# amministratore: senza, risponde "Accesso negato" e basta. V.O.I.D. gira
+# da utente normale, quindi quella strada da sola non porta mai a niente.
+# Il contatore di prestazioni espone la stessa zona senza elevazione, ed
+# e' da li' che conviene leggere.
+#
+# Ma il problema piu' serio e' un altro, ed e' misurato: su parecchi
+# computer fissi la zona termica **non e' la CPU**. Su questo, per dire,
+# resta inchiodata a 27,9 gradi mentre il processore passa dal 7 all'85
+# per cento di carico. E' una zona dichiarata dal firmware e mai
+# aggiornata: un numero che sembra una temperatura, sta nell'intervallo
+# giusto, e non misura niente.
+#
+# Mostrarlo come "temperatura della CPU" sarebbe la stessa bugia del
+# vecchio 38 + carico x 0.3 che questo file ha gia' buttato via una
+# volta. Quindi la zona non si crede sulla parola: si guarda se si
+# muove. Finche' non l'ha fatto almeno una volta, vale None; se dopo un
+# certo numero di letture e' ancora ferma allo stesso decimo, viene
+# bocciata e non la si interroga piu'.
+_ZONA_LETTURE_PER_GIUDIZIO = 6
+_ZONA_MOVIMENTO_MINIMO = 0.2       # gradi
+
+_zona_storico: list[float] = []
+_zona_bocciata = False
+
+
+def _zona_grezza() -> float | None:
+    """Il valore della zona termica piu' calda, senza giudicarlo."""
+    # I decimi di kelvin escono come interi: un numero formattato
+    # passerebbe per la virgola decimale italiana e andrebbe riletto.
     uscita = _powershell(
-        '(Get-CimInstance -Namespace root/WMI '
-        '-ClassName MsAcpi_ThermalZoneTemperature '
-        '-ErrorAction SilentlyContinue).CurrentTemperature')
+        '$g=@(); '
+        'try { Get-CimInstance '
+        'Win32_PerfFormattedData_Counters_ThermalZoneInformation '
+        '-ErrorAction Stop | ForEach-Object '
+        '{ $g += $_.HighPrecisionTemperature } } catch {}; '
+        'try { Get-CimInstance -Namespace root/WMI '
+        '-ClassName MSAcpi_ThermalZoneTemperature '
+        '-ErrorAction Stop | ForEach-Object '
+        '{ $g += $_.CurrentTemperature } } catch {}; '
+        '$g | ForEach-Object { [int]$_ }')
+
+    gradi: list[float] = []
     for riga in uscita.splitlines():
         cifre = "".join(filter(str.isdigit, riga))
-        if cifre:
-            # Decimi di kelvin, portati in gradi.
-            gradi = round(float(cifre) / 10.0 - 273.15, 1)
-            if 5.0 < gradi < 120.0:
-                return gradi
+        if not cifre:
+            continue
+        valore = round(float(cifre) / 10.0 - 273.15, 1)
+        if 5.0 < valore < 120.0:
+            gradi.append(valore)
+    # La piu' calda: fra una zona di sistema e una vicina al processore,
+    # e' quest'ultima ad avere qualche speranza di riguardare la CPU.
+    return max(gradi) if gradi else None
+
+
+def _temp_da_acpi() -> float | None:
+    """La zona termica ACPI, ma solo se ha dimostrato di essere viva."""
+    global _zona_bocciata
+
+    if _zona_bocciata:
+        return None
+
+    valore = _zona_grezza()
+    if valore is None:
+        return None
+
+    _zona_storico.append(valore)
+    del _zona_storico[:-_ZONA_LETTURE_PER_GIUDIZIO]
+
+    if max(_zona_storico) - min(_zona_storico) >= _ZONA_MOVIMENTO_MINIMO:
+        return valore                  # si muove: e' un sensore vero
+
+    if len(_zona_storico) < _ZONA_LETTURE_PER_GIUDIZIO:
+        return None                    # troppo presto per dire qualcosa
+
+    _zona_bocciata = True
+    print(f"[sysmon] zona termica ACPI ferma a {valore}° per "
+          f"{_ZONA_LETTURE_PER_GIUDIZIO} letture: non misura la CPU, "
+          f"non la uso.")
     return None
 
 
@@ -447,12 +514,19 @@ def _get_cpu_temp() -> float | None:
 
 
 def sorgente_temperatura() -> str:
-    """Da dove arriva la temperatura, per poterlo dire all'utente."""
+    """Da dove arriva la temperatura, e se non arriva, perche'."""
     if _temp_da_monitor() is not None:
         return "LibreHardwareMonitor"
     if _temp_da_acpi() is not None:
         return "sensore ACPI"
-    return "nessuna"
+    if _zona_bocciata:
+        return ("nessuna — la zona termica ACPI di questo computer e' ferma, "
+                "non misura la CPU")
+    if _zona_storico:
+        return "nessuna — sto ancora verificando se la zona termica e' viva"
+    return ("nessuna — su Windows la temperatura del processore si legge "
+            "solo con un driver in kernel, che nessun programma di "
+            "monitoraggio sta fornendo adesso")
 
 
 # ── Temperatura della GPU ─────────────────────────────────────────────
