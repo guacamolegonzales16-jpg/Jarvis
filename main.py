@@ -93,6 +93,7 @@ from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.youtube_video     import youtube_video
+from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.browser_control   import browser_control
 from actions.file_controller   import file_controller
@@ -651,6 +652,53 @@ TOOL_DECLARATIONS = [
                 "message": {"type": "STRING", "description": "Reminder message text"}
             },
             "required": ["date", "time", "message"]
+        }
+    },
+    {
+        "name": "tiktok_control",
+        "description": (
+            "Controlla TikTok dentro il browser dell'utente, dove la sua "
+            "sessione e' gia' aperta. Usalo quando l'utente nomina TikTok: "
+            "aprirlo, cercare qualcosa, aprire un profilo o un video, "
+            "passare al video successivo, mettere in pausa, togliere "
+            "l'audio, mettere mi piace, vedere le proprie analitiche. "
+            "Dopo le azioni 'analytics' e 'describe' devi chiamare "
+            "screen_process per guardare lo schermo: questo strumento apre "
+            "la pagina, ma non sa leggerla da solo."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "open | search | profile | video | next | previous | "
+                        "pause | play | mute | unmute | like | forward | "
+                        "rewind | analytics | analytics_save | "
+                        "analytics_history | describe | following | explore | "
+                        "upload  (predefinita: open)"
+                    ),
+                },
+                "query": {"type": "STRING", "description": "Cosa cercare, per l'azione search"},
+                "user":  {"type": "STRING", "description": "Nome utente, per l'azione profile"},
+                "url":   {"type": "STRING", "description": "Indirizzo del video, per l'azione video"},
+                "periodo": {"type": "STRING", "description": "Periodo mostrato dalle analitiche, es. '7 giorni' o '28 giorni'"},
+                "visualizzazioni": {"type": "STRING", "description": "Visualizzazioni lette a schermo, come le vedi: '12,3K' va bene"},
+                "follower": {"type": "STRING", "description": "Follower letti a schermo"},
+                "mi_piace": {"type": "STRING", "description": "Mi piace letti a schermo"},
+                "commenti": {"type": "STRING", "description": "Commenti letti a schermo"},
+                "condivisioni": {"type": "STRING", "description": "Condivisioni lette a schermo"},
+                "confirm": {
+                    "type": "BOOLEAN",
+                    "description": (
+                        "Serve solo per l'azione like, che lascia un segno "
+                        "sul profilo dell'utente. Chiedi prima il permesso a "
+                        "voce e passa true solo dopo che l'utente ha detto "
+                        "di si'. Non passarlo mai di tua iniziativa."
+                    ),
+                },
+            },
+            "required": []
         }
     },
     {
@@ -1632,6 +1680,9 @@ class VoidLive:
                 r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
                 result = r or "Reminder set."
 
+            elif name == "tiktok_control":
+                result = await loop.run_in_executor(
+                    None, lambda: tiktok_control(parameters=args, player=self.ui))
             elif name == "youtube_video":
                 r = await loop.run_in_executor(None, lambda: youtube_video(parameters=args, response=None, player=self.ui))
                 result = r or "Done."
