@@ -2,6 +2,9 @@ import time
 import subprocess
 import platform
 import shutil
+from pathlib import Path
+
+from actions.app_launcher import prova_lancio
 
 try:
     import psutil  # noqa: F401  (serve solo a rilevare la disponibilita)
@@ -79,12 +82,25 @@ def _normalize(raw: str) -> str:
     return raw  
 
 def _launch_windows(app_name: str) -> bool:
+    """
+    Ripiego per Windows: solo lanci diretti, mai la ricerca del menu Start.
 
-    if shutil.which(app_name) or shutil.which(app_name.split(".", maxsplit=1)[0]):
+    Qui si arriva quando l'indice delle applicazioni non ha trovato
+    niente (vedi actions/app_launcher.py). Restano due strade oneste: il
+    programma è nel PATH, oppure quello chiesto è un indirizzo di sistema
+    tipo "ms-settings:". Se non è nessuna delle due si dice di no.
+
+    Quello che NON si fa più è premere il tasto Windows e scrivere il
+    nome: rubava la tastiera all'utente, dipendeva da attese a tempo, e
+    riferiva "aperto" anche quando aveva solo cercato su Bing.
+    """
+    binario = (shutil.which(app_name)
+               or shutil.which(app_name.split(".", maxsplit=1)[0]))
+    if binario:
         try:
             subprocess.Popen(
-                app_name,
-                shell=True,
+                [binario],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -93,26 +109,20 @@ def _launch_windows(app_name: str) -> bool:
         except Exception as e:
             print(f"[open_app] subprocess failed: {e}")
 
-    if ":" in app_name:
+    # "ms-settings:", "mailto:", "spotify:" — li apre la shell, ma per
+    # indirizzo esplicito: nessuna ricerca di mezzo.
+    if ":" in app_name and not Path(app_name).drive:
         try:
-            subprocess.Popen(f"start {app_name}", shell=True)
+            subprocess.Popen(
+                ["explorer.exe", app_name],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             time.sleep(1.0)
             return True
         except Exception:
             pass
-
-    try:
-        import pyautogui
-        pyautogui.PAUSE = 0.1
-        pyautogui.press("win")
-        time.sleep(0.7)
-        pyautogui.write(app_name, interval=0.05)
-        time.sleep(0.9)
-        pyautogui.press("enter")
-        time.sleep(2.5)
-        return True
-    except Exception as e:
-        print(f"[open_app] Start Menu search failed: {e}")
 
     return False
 
@@ -243,13 +253,29 @@ def open_app(
     if player:
         player.write_log(f"[open_app] {app_name}")
 
+    # ── Prima l'indice dei programmi installati ──────────────────────
+    # È la strada che sa dire davvero se ha aperto qualcosa. Si prova
+    # con il nome come l'ha detto l'utente e, se non basta, con il nome
+    # tecnico dell'alias: "vs code" da solo non somiglia a "visual
+    # studio code", ma l'alias lo porta a "code", che ci sta dentro.
+    perche_no = ""
+    for tentativo in (app_name, normalized):
+        riuscito, messaggio = prova_lancio(tentativo)
+        if riuscito:
+            return messaggio
+        perche_no = perche_no or messaggio      # il primo motivo è il più pertinente
+        if normalized.lower() == app_name.lower():
+            break
+
     try:
         if launcher(normalized):
             return f"Opened {app_name}."
         if normalized.lower() != app_name.lower():
             if launcher(app_name):
                 return f"Opened {app_name}."
-        return (
+        # Il motivo dell'indice dice qualcosa di utile ("non c'è fra i 177
+        # installati", "il file non esiste più"); quello generico no.
+        return perche_no or (
             f"Could not confirm that {app_name} launched. "
             f"It may still be loading, or it might not be installed."
         )

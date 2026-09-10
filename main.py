@@ -82,6 +82,7 @@ from memory.memory_manager import (
 from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
+from actions.app_launcher      import avvia_indicizzazione
 from actions.conversazioni     import conversazioni
 from actions.matematica        import matematica
 from actions.pc_tweaks         import pc_tweaks
@@ -2300,6 +2301,11 @@ class JarvisLive:
 
     async def run(self):
         self._loop = asyncio.get_event_loop()
+
+        # L'elenco dei programmi installati: si costruisce adesso in un
+        # thread suo e si rinfresca da solo ogni mezz'ora. Torna subito,
+        # quindi non ritarda di nulla la connessione alla sessione.
+        avvia_indicizzazione()
 
         # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
         try:
