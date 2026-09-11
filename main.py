@@ -962,14 +962,19 @@ TOOL_DECLARATIONS = [
             "Controls the computer: volume, brightness, window management, keyboard shortcuts, "
             "typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, "
             "scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. "
-            "Use for ANY single computer control command."
+            "Use for ANY single computer control command. "
+            "To close an app use action='close_app' with value = the app name "
+            "(e.g. 'Discord'); with no value it closes the window in the foreground. "
+            "Report to the user exactly what the tool answers: it can say the app "
+            "is still open or still running in the tray."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "action":      {"type": "STRING", "description": "The action to perform"},
                 "description": {"type": "STRING", "description": "Natural language description of what to do"},
-                "value":       {"type": "STRING", "description": "Optional value: volume level, text to type, etc."}
+                "value":       {"type": "STRING", "description": "Optional value: volume level, text to type, the name of the app to close for close_app, etc."},
+                "force":       {"type": "BOOLEAN", "description": "Only for close_app: true only if the user explicitly asks to force-quit or kill the app. Never set it on your own."}
             },
             "required": []
         }

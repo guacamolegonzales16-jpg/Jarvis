@@ -595,6 +595,7 @@ Rules:
 - For type_text: value is the exact text to type.
 - For press_key: value is the key name (e.g. "f5", "tab", "enter").
 - For reload_n: value is an integer (number of times to reload).
+- For close_app: value is the name of the app to close (e.g. "Discord"), or null to close the window in the foreground.
 - If no clear match, pick the closest action.
 - Return ONLY the JSON, no explanation, no markdown."""
 
@@ -679,6 +680,15 @@ def computer_settings(
     if action == "scroll_down":
         scroll_down(int(value or 500))
         return "Scrolled down."
+
+    # Chiudere un'app si fa per nome (vedi actions/app_closer.py). Prima
+    # qui c'era Alt+F4 alla cieca: chiudeva la finestra che aveva il fuoco,
+    # qualunque fosse, e rispondeva "Done" in ogni caso.
+    if action in ("close_app", "quit_app", "close_application", "kill_app") and _OS == "Windows":
+        from actions.app_closer import chiudi_app, chiudi_finestra_in_primo_piano
+        nome = str(value or params.get("app_name") or "").strip()
+        forza = str(params.get("force", "")).lower() in ("true", "1", "yes")
+        return chiudi_app(nome, forza=forza) if nome else chiudi_finestra_in_primo_piano()
 
     func = ACTION_MAP.get(action)
     if not func:
