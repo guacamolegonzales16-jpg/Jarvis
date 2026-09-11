@@ -22,7 +22,7 @@ Ci si costruisce l'elenco dei programmi installati e li si lancia per
 percorso, direttamente. Nessuna finestra di mezzo, nessuna simulazione di
 tastiera, un esito vero da riferire.
 
-L'elenco si ricava incrociando due fonti che Windows tiene già aggiornate:
+L'elenco si ricava incrociando tre fonti che Windows tiene già aggiornate:
 
   1. **le scorciatoie del menu Start** — quelle di tutti gli utenti in
      ProgramData e quelle del solo utente corrente in AppData. È l'elenco
@@ -32,14 +32,22 @@ L'elenco si ricava incrociando due fonti che Windows tiene già aggiornate:
      percorsi dichiarati dai programmi al momento dell'installazione,
      anche quando la scorciatoia nel menu Start non c'è più.
 
-Le due fonti si coprono a vicenda: la prima ha i nomi buoni, la seconda i
-percorsi affidabili.
+  3. **le app del menu Start moderno**, che Windows elenca con
+     Get-StartApps. È l'unico posto dove compaiono le app dello Store —
+     TikTok, WhatsApp, Calcolatrice, Blocco note — che non hanno né una
+     scorciatoia .lnk né una voce in App Paths: senza questa fonte, per
+     V.O.I.D. non esistevano. Si aprono con explorer e il loro
+     identificativo (shell:AppsFolder\\...), che è un lancio per nome
+     esatto, non una ricerca.
+
+Le fonti si coprono a vicenda: la prima ha i nomi buoni, la seconda i
+percorsi affidabili, la terza le app che le altre due non vedono.
 
 QUANDO SI COSTRUISCE
 Una volta all'avvio e poi ogni mezz'ora, in un thread suo. Leggere due
-alberi di cartelle e un ramo di registro costa qualche decimo di secondo:
-poco, ma abbastanza da far inciampare l'audio se lo si facesse nel ciclo
-principale. Il thread è daemon — non tiene in vita il programma alla
+alberi di cartelle, un ramo di registro e l'elenco delle app dello Store
+costa circa un secondo: poco, ma abbastanza da far inciampare l'audio se
+lo si facesse nel ciclo principale. Il thread è daemon — non tiene in vita il programma alla
 chiusura — e l'indice si sostituisce tutto in una volta, così chi lo
 legge nel frattempo trova sempre un elenco intero, mai mezzo riscritto.
 
@@ -55,6 +63,7 @@ programma sbagliato è peggio che dire "non l'ho trovato".
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import platform
 import re
@@ -311,6 +320,58 @@ def _dal_registro() -> dict[str, str]:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Fonte 3 — le app del menu Start moderno, Store compreso
+# ══════════════════════════════════════════════════════════════════════
+
+_PREFISSO_APPSFOLDER = "shell:AppsFolder\\"
+
+
+def _dalle_app_start() -> dict[str, str]:
+    """
+    Tutte le app che il menu Start elenca, comprese quelle dello Store.
+
+    Get-StartApps e' l'unico modo diretto per saperlo: le app dello Store
+    vivono in cartelle protette, senza scorciatoie, e il loro "percorso"
+    e' un identificativo (BytedancePte.Ltd.TikTok_...!App). Costa circa
+    settecento millisecondi, che nel thread dell'indice non pesano a
+    nessuno.
+    """
+    if not _WINDOWS:
+        return {}
+
+    comando = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+               "Get-StartApps | Select-Object Name, AppID | "
+               "ConvertTo-Json -Compress")
+    try:
+        esito = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", comando],
+            capture_output=True, timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # utf-8-sig: con l'uscita in UTF-8 PowerShell 5 ci mette davanti
+        # il BOM, e json.loads lo rifiuterebbe.
+        dati = json.loads(esito.stdout.decode("utf-8-sig", "replace") or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+    if isinstance(dati, dict):           # una voce sola: niente lista
+        dati = [dati]
+
+    trovati: dict[str, str] = {}
+    for voce in dati if isinstance(dati, list) else []:
+        nome = str(voce.get("Name") or "").strip()
+        app_id = str(voce.get("AppID") or "").strip()
+        if not nome or not app_id or _nome_da_scartare(nome):
+            continue
+        # Un'app classica a volte ha come identificativo il suo stesso
+        # .exe: meglio lanciare quello, come per le altre fonti.
+        if app_id.lower().endswith(".exe") and Path(app_id).is_file():
+            trovati.setdefault(nome.lower(), app_id)
+        else:
+            trovati.setdefault(nome.lower(), _PREFISSO_APPSFOLDER + app_id)
+    return trovati
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  L'indice
 # ══════════════════════════════════════════════════════════════════════
 
@@ -318,8 +379,9 @@ def costruisci_indice() -> dict[str, str]:
     """
     Ricostruisce l'elenco e lo sostituisce in blocco.
 
-    Restituisce l'indice nuovo. Le due fonti si uniscono con il menu
-    Start davanti: i suoi nomi sono quelli che una persona pronuncia.
+    Restituisce l'indice nuovo. Le fonti si uniscono con il menu Start
+    davanti: i suoi nomi sono quelli che una persona pronuncia; le app
+    dello Store riempiono solo i buchi.
     """
     global _indice, _costruito_alle
 
@@ -328,6 +390,10 @@ def costruisci_indice() -> dict[str, str]:
     try:
         nuovo.update(_dal_registro())
         nuovo.update(_dal_menu_start())      # i nomi umani hanno la meglio
+        # Le app dello Store riempiono solo i buchi: dove un .exe vero
+        # c'e' gia', resta quello.
+        for nome, percorso in _dalle_app_start().items():
+            nuovo.setdefault(nome, percorso)
     except Exception as e:
         print(f"[app_launcher] indicizzazione fallita: {type(e).__name__}: {e}")
         if _indice:
@@ -480,7 +546,8 @@ def _avvia_processo(percorso: str) -> subprocess.Popen:
         "creationflags": bandiere,
     }
 
-    if percorso.lower().endswith(".lnk"):
+    if (percorso.lower().endswith(".lnk")
+            or percorso.startswith(_PREFISSO_APPSFOLDER)):
         return subprocess.Popen(["explorer.exe", percorso], **comune)
 
     # cwd nella cartella del programma: parecchi cercano lì accanto i
@@ -529,7 +596,9 @@ def prova_lancio(nome: str) -> tuple[bool, str]:
     print(f"[app_launcher] trovata   : {chiave!r}  ({come})")
     print(f"[app_launcher] percorso  : {percorso}")
 
-    if not Path(percorso).exists():
+    # Le app dello Store non sono file: non c'e' niente da controllare sul
+    # disco, l'identificativo lo verifica explorer al lancio.
+    if not percorso.startswith(_PREFISSO_APPSFOLDER) and not Path(percorso).exists():
         print("[app_launcher] esito     : percorso non più valido")
         return False, (f"L'ho trovato in elenco come '{chiave}', ma il file "
                        f"non c'è più: forse è stato disinstallato o spostato.")
