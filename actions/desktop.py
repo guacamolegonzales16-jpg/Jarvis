@@ -8,7 +8,6 @@ import tempfile
 import platform
 from pathlib import Path
 from datetime import datetime
-from typing import Any, cast
 
 # pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
 # si carica al primo uso. FAILSAFE e PAUSE stanno in core/pigro.py.
