@@ -78,8 +78,12 @@ _CHANNELS           = 1
 _RECEIVE_SAMPLE_RATE = 24_000
 _CHUNK_SIZE         = 1_024
 
-_IMG_MAX_W = 1280
-_IMG_MAX_H = 720
+# 1920x1080 invece di 1280x720: su uno schermo 2560x1440 lo scatto
+# perdeva tre pixel su quattro, e con loro il testo piccolo. La sessione
+# chiede ora le immagini ad alta risoluzione (media_resolution in
+# main.py): mandarle già rimpicciolite avrebbe vanificato l'altra metà.
+_IMG_MAX_W = 1920
+_IMG_MAX_H = 1080
 _JPEG_Q    = 82
 
 _SYSTEM_PROMPT = (

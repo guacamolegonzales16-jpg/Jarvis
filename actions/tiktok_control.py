@@ -1,7 +1,7 @@
 """
 actions/tiktok_control.py
 --------------------------
-TikTok, comandato dentro il browser dove sei gia' tu.
+TikTok, comandato nell'app se c'e', altrimenti nel browser.
 
 PERCHE' NON C'E' UN'API
 TikTok non pubblica nessuna interfaccia per guardare video, cercare o
@@ -24,11 +24,12 @@ risponde con i captcha — quando va bene. Quando va male e' l'account a
 pagarne le conseguenze, e non e' un prezzo che V.O.I.D. puo' decidere di
 far pagare all'utente per aprire un video.
 
-Qui si fa la cosa noiosa e solida: si apre un indirizzo nel browser
-predefinito — quello dove la sessione c'e' gia' — e si comanda con i
-tasti veri, gli stessi che premerebbe una mano. Dal lato di TikTok non
-c'e' niente da riconoscere, perche' non c'e' niente di automatico:
-c'e' una persona loggata e una tastiera.
+Qui si fa la cosa noiosa e solida: si apre un indirizzo nell'app TikTok
+(o, se non e' installata, nel browser predefinito): in tutti e due i
+casi la sessione c'e' gia'. E si comanda con i tasti veri, gli stessi
+che premerebbe una mano. Dal lato di TikTok non c'e' niente da
+riconoscere, perche' non c'e' niente di automatico: c'e' una persona
+loggata e una tastiera.
 
 I TASTI NON SI PREMONO ALLA CIECA
 Un tasto va nella finestra che ha il fuoco, e se il fuoco ce l'ha il
@@ -37,16 +38,19 @@ invece di un mi-piace. Prima di premere qualunque cosa si cerca la
 finestra di TikTok e la si porta davanti; se non c'e', non si preme
 niente e lo si dice. Meglio non fare che fare altrove.
 
-QUELLO CHE V.O.I.D. NON FA DA SOLO
+GUARDARE, NON SMONTARE
 Leggere le analitiche o raccontare cosa sta passando non si fa
 smontando la pagina — cambierebbe al primo restyling di TikTok e
 sarebbe di nuovo automazione riconoscibile. Si apre la pagina giusta e
-poi si **guarda**, con la vista che V.O.I.D. ha gia' (screen_process).
-Funziona anche quando TikTok rifa il sito da capo.
+poi si **guarda**. Per "cosa sta passando" guarda V.O.I.D. stesso, con
+screen_process; le analitiche invece le legge il codice, perche' i
+numeri non devono passare dalla voce (vedi _leggi_analitiche).
 """
 
 from __future__ import annotations
 
+import json
+import os
 import platform
 import re
 import sqlite3
@@ -87,11 +91,129 @@ _INDIZI_FINESTRA = ("tiktok",)
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  Aprire un indirizzo nel browser dell'utente
+#  Aprire un indirizzo: nell'app se c'e', altrimenti nel browser
 # ══════════════════════════════════════════════════════════════════════
+# L'app TikTok del Microsoft Store non e' un programma: e' il sito di
+# TikTok dentro una finestra di Edge senza barra degli indirizzi (nel suo
+# manifest c'e' uap10:HostId="PWA"). Non registra nessun protocollo —
+# tiktok:// e simili non esistono su Windows — quindi non le si puo'
+# passare un link come a un'app vera.
+#
+# Pero' Edge la lancia con un identificativo fisso (--app-id=... nello
+# stesso manifest), e Chromium ha un'opzione nata per le voci del menu
+# delle PWA che la apre gia' su un indirizzo preciso. Provato: con la
+# ricerca di "ricette" la finestra si apre su "Cerca 'ricette' su TikTok",
+# dentro l'app, in 0,3 secondi.
+#
+# Il rovescio, misurato anche quello: ogni lancio apre una finestra
+# NUOVA invece di cambiare pagina in quella aperta. Dieci comandi vocali
+# lascerebbero dieci finestre, magari ognuna con un video che parte. Per
+# questo V.O.I.D. si ricorda le finestre che ha aperto lui e, appena la
+# nuova compare, chiude le sue vecchie. Quelle aperte da te non le tocca:
+# non sa cosa ci stai facendo.
 
-def _apri(url: str) -> bool:
-    """Apre l'indirizzo nel browser predefinito, dove la sessione c'e'."""
+# L'identificativo della PWA, dal manifest del pacchetto dello Store
+# BytedancePte.Ltd.TikTok. Chromium lo ricava dall'indirizzo di partenza
+# dell'app, quindi e' lo stesso su ogni computer che ha l'app installata.
+_APP_ID = "nlalbmkafgmoifbeooblidblkmlhhpnc"
+
+# Quanto aspettare la finestra dell'app prima di arrendersi e aprire il
+# browser. Di solito compare in 0,3 secondi: otto sono il margine per un
+# computer sotto carico, non il tempo normale.
+_ATTESA_APP_S = 8.0
+
+# Le finestre TikTok aperte da V.O.I.D., per chiuderle al giro dopo.
+_finestre_nostre: set[int] = set()
+
+
+def _percorso_edge() -> str | None:
+    """Dove sta msedge.exe: prima il registro, poi i due posti soliti."""
+    try:
+        import winreg
+        with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe") as k:
+            percorso, _ = winreg.QueryValueEx(k, "")
+            if percorso and Path(percorso).is_file():
+                return percorso
+    except OSError:
+        pass
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if base:
+            candidato = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            if candidato.is_file():
+                return str(candidato)
+    return None
+
+
+def _app_installata() -> bool:
+    """Vero se Edge ha registrato la PWA di TikTok nel profilo predefinito."""
+    locale = os.environ.get("LOCALAPPDATA", "")
+    return bool(locale) and (
+        Path(locale) / "Microsoft" / "Edge" / "User Data" / "Default"
+        / "Web Applications" / "Manifest Resources" / _APP_ID).is_dir()
+
+
+def _hwnd_tiktok() -> list[int]:
+    """Le finestre TikTok aperte, dall'alto in basso."""
+    try:
+        import pygetwindow as gw
+        return [w._hWnd for w in gw.getAllWindows()
+                if any(i in (w.title or "").lower() for i in _INDIZI_FINESTRA)]
+    except Exception:
+        return []
+
+
+def _chiudi_le_nostre(tranne: int) -> None:
+    """Chiude le finestre aperte da V.O.I.D. in precedenza, non le altre."""
+    try:
+        import pygetwindow as gw
+    except ImportError:
+        return
+    ancora_aperte = {w._hWnd: w for w in gw.getAllWindows()
+                     if any(i in (w.title or "").lower() for i in _INDIZI_FINESTRA)}
+    for hwnd in list(_finestre_nostre):
+        if hwnd != tranne and hwnd in ancora_aperte:
+            try:
+                ancora_aperte[hwnd].close()
+            except Exception:
+                pass
+        _finestre_nostre.discard(hwnd)
+
+
+def _apri_nell_app(url: str) -> bool:
+    """Apre l'indirizzo dentro l'app TikTok. Falso se l'app non risponde."""
+    edge = _percorso_edge()
+    if not edge or not _app_installata():
+        return False
+
+    prima = set(_hwnd_tiktok())
+    try:
+        subprocess.Popen(
+            [edge, "--profile-directory=Default", f"--app-id={_APP_ID}",
+             f"--app-launch-url-for-shortcuts-menu-item={url}"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+    except OSError as e:
+        print(f"[tiktok] l'app non parte: {type(e).__name__}: {e}")
+        return False
+
+    scadenza = time.monotonic() + _ATTESA_APP_S
+    while time.monotonic() < scadenza:
+        nuove = [h for h in _hwnd_tiktok() if h not in prima]
+        if nuove:
+            nuova = nuove[0]            # la piu' in alto: l'ultima aperta
+            _chiudi_le_nostre(tranne=nuova)
+            _finestre_nostre.add(nuova)
+            return True
+        time.sleep(0.1)
+
+    print("[tiktok] l'app non ha aperto nessuna finestra: uso il browser")
+    return False
+
+
+def _apri_nel_browser(url: str) -> bool:
+    """Il ripiego: il browser predefinito, dove la sessione c'e' comunque."""
     try:
         if _OS == "Windows":
             # La stringa vuota e' il titolo della finestra: senza, `start`
@@ -105,6 +227,15 @@ def _apri(url: str) -> bool:
     except Exception as e:
         print(f"[tiktok] apertura fallita: {type(e).__name__}: {e}")
         return False
+
+
+def _apri(url: str) -> bool:
+    """Apre l'indirizzo nell'app TikTok; se non c'e', nel browser."""
+    if _OS == "Windows" and _apri_nell_app(url):
+        print(f"[tiktok] aperto nell'app: {url}")
+        return True
+    print(f"[tiktok] aperto nel browser: {url}")
+    return _apri_nel_browser(url)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -422,6 +553,185 @@ def _storico(periodo: str | None, quante: int = 10) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Leggere le analitiche: lo fa il codice, non la voce
+# ══════════════════════════════════════════════════════════════════════
+# La prima versione apriva la pagina e chiedeva al modello vocale di
+# guardarla e passare i numeri. Il diario dice com'e' andata: la prima
+# rilevazione e' stata salvata nello stesso secondo in cui partiva la
+# scansione, cioe' prima che l'immagine esistesse. Il modello aveva
+# chiamato cattura e salvataggio insieme, e i numeri li aveva scritti
+# lui: 180.000 visualizzazioni, dove un minuto dopo lo schermo ne
+# mostrava 33.000. E il danno non si fermava li': ogni confronto
+# successivo veniva fatto contro quel numero inventato.
+#
+# Adesso i numeri non passano piu' dalla voce. Il codice porta davanti la
+# finestra, fotografa solo quella e a piena risoluzione (lo scatto di
+# screen_process viene ridotto a 1280x720, un quarto dei pixel di uno
+# schermo 2560x1440), e chiede a Gemini di trascrivere i valori in uno
+# schema fisso in cui "non si legge" ha un posto preciso: null. Se la
+# pagina non ha finito di caricare si aspetta e si riprova; se non si
+# legge niente, non si salva niente. Un numero che manca e'
+# un'informazione; uno inventato e' un danno.
+
+_MODELLO_LETTURA = "gemini-3.5-flash"
+
+# Prima di ogni tentativo: TikTok Studio disegna la pagina subito e i
+# numeri qualche secondo dopo, quindi il primo scatto aspetta di piu'.
+_ATTESE_LETTURA_S = (4.0, 3.0, 3.0)
+
+_ISTRUZIONI_LETTURA = (
+    "Questa e' la fotografia di una finestra di TikTok. Se mostra le "
+    "analitiche di TikTok Studio, trascrivi i valori ESATTAMENTE come sono "
+    "scritti, abbreviazioni comprese (per esempio '12,3K' o '1.240').\n"
+    "Regole senza eccezioni:\n"
+    "- se un valore non si vede, non si legge con certezza o sta ancora "
+    "caricando, metti null;\n"
+    "- non stimare, non arrotondare, non calcolare, non dedurre un valore "
+    "da un altro;\n"
+    "- 'visualizzazioni' sono le visualizzazioni dei video (post views), "
+    "'visualizzazioni_profilo' quelle del profilo: non scambiarle;\n"
+    "- 'periodo' e' l'intervallo selezionato, come e' scritto (per esempio "
+    "'Ultimi 7 giorni');\n"
+    "- pagina_analitiche=false se la finestra non mostra quella pagina; "
+    "caricata=false se la pagina c'e' ma i numeri non sono ancora comparsi."
+)
+
+
+def _schema_analitiche(gt):
+    """Lo schema della risposta: ogni numero puo' essere null, e deve."""
+    def valore(descrizione: str):
+        return gt.Schema(type=gt.Type.STRING, nullable=True,
+                         description=descrizione)
+    return gt.Schema(
+        type=gt.Type.OBJECT,
+        properties={
+            "pagina_analitiche": gt.Schema(type=gt.Type.BOOLEAN),
+            "caricata": gt.Schema(type=gt.Type.BOOLEAN),
+            "periodo": valore("intervallo selezionato, come e' scritto"),
+            "visualizzazioni": valore("visualizzazioni dei video"),
+            "visualizzazioni_profilo": valore("visualizzazioni del profilo"),
+            "follower": valore("follower"),
+            "mi_piace": valore("mi piace"),
+            "commenti": valore("commenti"),
+            "condivisioni": valore("condivisioni"),
+        },
+        required=["pagina_analitiche", "caricata"],
+    )
+
+
+def _fotografa_finestra() -> bytes | None:
+    """La finestra TikTok, portata davanti e fotografata da sola, in PNG."""
+    try:
+        import mss
+        import mss.tools
+        import pygetwindow as gw
+    except ImportError:
+        return None
+
+    # Prima quella aperta da V.O.I.D., che e' quella con le analitiche;
+    # se non c'e', la finestra TikTok piu' in alto.
+    finestra = None
+    nostre = set(_finestre_nostre)
+    for w in gw.getAllWindows():
+        if w._hWnd in nostre:
+            finestra = w
+            break
+    if finestra is None:
+        finestra = _finestra_tiktok()
+    if finestra is None:
+        return None
+
+    try:
+        if getattr(finestra, "isMinimized", False):
+            finestra.restore()
+        finestra.activate()
+    except Exception:
+        pass
+    time.sleep(0.4)                 # il tempo di ridisegnarsi davanti
+
+    crea = getattr(mss, "MSS", None) or mss.mss
+    with crea() as sct:
+        # monitors[0] e' l'insieme di tutti gli schermi: la finestra puo'
+        # stare su uno qualunque, e i bordi di Windows sporgono di qualche
+        # pixel fuori dallo schermo quando e' ingrandita.
+        s = sct.monitors[0]
+        x0 = max(finestra.left, s["left"])
+        y0 = max(finestra.top, s["top"])
+        x1 = min(finestra.left + finestra.width, s["left"] + s["width"])
+        y1 = min(finestra.top + finestra.height, s["top"] + s["height"])
+        if x1 - x0 < 200 or y1 - y0 < 200:
+            return None
+        scatto = sct.grab({"left": x0, "top": y0,
+                           "width": x1 - x0, "height": y1 - y0})
+        return mss.tools.to_png(scatto.rgb, scatto.size)
+
+
+def _trascrivi(png: bytes) -> dict | str:
+    """I valori letti dalla fotografia, o il motivo per cui non ci sono."""
+    from google import genai
+    from google.genai import types as gt
+    from config import get_config
+
+    chiave = get_config().get("gemini_api_key")
+    if not chiave:
+        return "manca la chiave di Gemini in config/api_keys.json"
+
+    # Il client va tenuto in una variabile per tutta la chiamata. Creato e
+    # usato in una riga sola, Python lo raccoglie prima che la richiesta
+    # parta, e la richiesta trova il client già chiuso: provato.
+    client = genai.Client(api_key=chiave)
+    risposta = client.models.generate_content(
+        model=_MODELLO_LETTURA,
+        contents=[gt.Part.from_bytes(data=png, mime_type="image/png"),
+                  _ISTRUZIONI_LETTURA],
+        config=gt.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=_schema_analitiche(gt),
+            temperature=0.0,
+            # Nessuno strumento da chiamare: spenta, e con lei l'avviso
+            # che la libreria stampa a ogni lettura.
+            automatic_function_calling=gt.AutomaticFunctionCallingConfig(disable=True),
+            # Alta: e' tutta questione di leggere cifre piccole.
+            media_resolution=gt.MediaResolution.MEDIA_RESOLUTION_HIGH,
+        ),
+    )
+    try:
+        dati = json.loads(risposta.text or "")
+    except ValueError:
+        return "la risposta di Gemini non era leggibile"
+    return dati if isinstance(dati, dict) else "la risposta di Gemini non era leggibile"
+
+
+def _leggi_analitiche() -> tuple[dict | None, str]:
+    """Legge le analitiche dalla finestra. (valori, "") oppure (None, motivo)."""
+    motivo = "non ho trovato la finestra di TikTok"
+    for tentativo, attesa in enumerate(_ATTESE_LETTURA_S, 1):
+        time.sleep(attesa)
+        png = _fotografa_finestra()
+        if png is None:
+            motivo = "non ho trovato la finestra di TikTok"
+            continue
+        try:
+            dati = _trascrivi(png)
+        except Exception as e:
+            return None, f"la lettura e' fallita ({type(e).__name__}: {e})"
+        if isinstance(dati, str):
+            motivo = dati
+            continue
+
+        print(f"[tiktok] lettura {tentativo}: {dati}")
+        if not dati.get("pagina_analitiche"):
+            motivo = "nella finestra non c'e' la pagina delle analitiche"
+        elif not dati.get("caricata"):
+            motivo = "la pagina non ha finito di caricare i numeri"
+        elif all(_numero(dati.get(c)) is None for c in _MISURE):
+            motivo = "non riesco a leggere nessun numero con certezza"
+        else:
+            return dati, ""
+    return None, motivo
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Lo strumento
 # ══════════════════════════════════════════════════════════════════════
 
@@ -495,36 +805,28 @@ def tiktok_control(
             return "Non sono riuscito ad aprire il video."
         return "Ho aperto il video."
 
-    # ── le due che finiscono con uno sguardo ─────────────────────────
-    # Non si legge la pagina: si apre e poi la si guarda. Vale sia per
-    # le analitiche sia per "cosa sta passando", ed e' l'unico modo che
-    # non si rompe quando TikTok rifa il sito.
+    # ── le analitiche: le legge il codice, non la voce (vedi sopra) ──
     if azione == "analytics":
         if not _apri(f"{_BASE}/tiktokstudio/analytics"):
             return "Non sono riuscito ad aprire le analitiche."
-        return ("Ho aperto le analitiche del tuo profilo su TikTok Studio. "
-                "Adesso chiama screen_process per guardare la pagina, poi "
-                "richiamami con action='analytics_save' passando i numeri "
-                "che hai letto (visualizzazioni, follower, mi_piace, "
-                "commenti, condivisioni) e il periodo mostrato in alto, "
-                "cosi' me li segno e ti dico com'e' cambiato rispetto "
-                "all'ultima volta. Scrivi i numeri come li vedi: se c'e' "
-                "scritto 12,3K passa '12,3K', li converto io.")
-
-    if azione == "analytics_save":
-        periodo = _normalizza_periodo(str(params.get("periodo", "")
-                                          or params.get("period", "")))
-        misure = {c: _numero(params.get(c)) for c in _MISURE}
-        if all(v is None for v in misure.values()):
-            return ("Non ho ricevuto nessun numero da segnare. Guarda la "
-                    "pagina con screen_process e passami almeno una fra "
-                    "visualizzazioni, follower, mi_piace, commenti, "
-                    "condivisioni.")
+        dati, motivo = _leggi_analitiche()
+        if dati is None:
+            return (f"Ho aperto le analitiche ma non le ho segnate: {motivo}. "
+                    "Non ho salvato niente. Non riferire nessun numero: "
+                    "di' all'utente che non sono riuscito a leggerli.")
+        grezzo = str(dati.get("periodo") or "").strip()
+        periodo = _normalizza_periodo(grezzo) if grezzo else "periodo non letto"
+        misure = {c: _numero(dati.get(c)) for c in _MISURE}
         try:
             precedente = _salva(periodo, misure)
         except sqlite3.DatabaseError as e:
-            return f"Non sono riuscito a salvare la rilevazione: {e}"
-        return _confronta(periodo, misure, precedente)
+            return f"Ho letto i numeri ma non sono riuscito a salvarli: {e}"
+        mancanti = [etichetta for c, etichetta in _MISURE.items() if misure[c] is None]
+        nota = (f" Non erano leggibili: {', '.join(mancanti)}; li lascio "
+                f"vuoti invece di indovinarli." if mancanti else "")
+        return (_confronta(periodo, misure, precedente) + nota +
+                " Riferisci all'utente solo questi numeri, esattamente "
+                "come sono scritti qui.")
 
     if azione == "analytics_history":
         periodo_grezzo = str(params.get("periodo", "")

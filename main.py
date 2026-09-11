@@ -200,6 +200,23 @@ def _clean_transcript(text: str) -> str:
     text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
     return text.strip()
 
+
+# Un turno fatto solo del richiamo non e' una richiesta. Succede quando
+# l'utente ridice "ok void" a finestra d'ascolto gia' aperta: in quel
+# momento ogni blocco di audio va dritto a Gemini, mentre il riconoscitore
+# riconosce il richiamo solo a parola finita, e cosi' "ok vo..." parte
+# prima che si sappia cos'era. Arriva trascritto "evoid" o "avoid". Il
+# diario ha due scansioni partite cosi', da sole: il modello prendeva il
+# frammento per "rifai l'ultima cosa".
+_SOLO_RICHIAMO_RE = re.compile(r"^(?:ok|okay|oke|o|e|a|ehi|hey)?voide?$")
+
+
+def _e_solo_richiamo(testo: str) -> bool:
+    """Vero se la frase e' soltanto il richiamo, magari storpiato."""
+    parole = re.findall(r"[a-zàèéìòù]+", (testo or "").lower())
+    return (0 < len(parole) <= 3
+            and _SOLO_RICHIAMO_RE.match("".join(parole)) is not None)
+
 TOOL_DECLARATIONS = [
     {
         "name": "open_app",
@@ -437,14 +454,6 @@ TOOL_DECLARATIONS = [
         }
     },
     {
-        "name": "cattura_schermo",
-        "description": "Scatta uno screenshot dello schermo intero del computer per vedere e analizzare cosa l'utente sta visualizzando.",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {}
-        }
-    },
-    {
         "name": "spotify",
         "description": (
             "Controlla Spotify: tutto quello che l'utente farebbe cliccando "
@@ -658,14 +667,16 @@ TOOL_DECLARATIONS = [
     {
         "name": "tiktok_control",
         "description": (
-            "Controlla TikTok dentro il browser dell'utente, dove la sua "
-            "sessione e' gia' aperta. Usalo quando l'utente nomina TikTok: "
+            "Controlla TikTok nell'app installata sul computer (o nel browser "
+            "se l'app non c'e'), dove la sessione dell'utente e' gia' aperta. "
+            "Preferiscilo a open_app ogni volta che l'utente nomina TikTok: "
             "aprirlo, cercare qualcosa, aprire un profilo o un video, "
             "passare al video successivo, mettere in pausa, togliere "
             "l'audio, mettere mi piace, vedere le proprie analitiche. "
-            "Dopo le azioni 'analytics' e 'describe' devi chiamare "
-            "screen_process per guardare lo schermo: questo strumento apre "
-            "la pagina, ma non sa leggerla da solo."
+            "L'azione 'analytics' legge i numeri da sola e ci mette 10-15 "
+            "secondi: avvisa l'utente prima di chiamarla, e poi riferisci "
+            "solo i numeri che ti restituisce, mai altri. Dopo l'azione "
+            "'describe' chiama screen_process per guardare lo schermo."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -675,7 +686,7 @@ TOOL_DECLARATIONS = [
                     "description": (
                         "open | search | profile | video | next | previous | "
                         "pause | play | mute | unmute | like | forward | "
-                        "rewind | analytics | analytics_save | "
+                        "rewind | analytics | "
                         "analytics_history | describe | following | explore | "
                         "upload  (predefinita: open)"
                     ),
@@ -683,12 +694,7 @@ TOOL_DECLARATIONS = [
                 "query": {"type": "STRING", "description": "Cosa cercare, per l'azione search"},
                 "user":  {"type": "STRING", "description": "Nome utente, per l'azione profile"},
                 "url":   {"type": "STRING", "description": "Indirizzo del video, per l'azione video"},
-                "periodo": {"type": "STRING", "description": "Periodo mostrato dalle analitiche, es. '7 giorni' o '28 giorni'"},
-                "visualizzazioni": {"type": "STRING", "description": "Visualizzazioni lette a schermo, come le vedi: '12,3K' va bene"},
-                "follower": {"type": "STRING", "description": "Follower letti a schermo"},
-                "mi_piace": {"type": "STRING", "description": "Mi piace letti a schermo"},
-                "commenti": {"type": "STRING", "description": "Commenti letti a schermo"},
-                "condivisioni": {"type": "STRING", "description": "Condivisioni lette a schermo"},
+                "periodo": {"type": "STRING", "description": "Solo per analytics_history: il periodo da rivedere, es. '7 giorni'"},
                 "confirm": {
                     "type": "BOOLEAN",
                     "description": (
@@ -1321,6 +1327,9 @@ class VoidLive:
         self._vocab_cache: str | None = None
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
+        # La frase dell'utente nel turno in corso: serve a riconoscere un
+        # turno fatto solo del richiamo (vedi _e_solo_richiamo).
+        self._ascoltato_ora = ""
 
     def _make_remote_key(self):
         """Called from Qt main thread when user presses Remote Control."""
@@ -1538,6 +1547,11 @@ class VoidLive:
                 activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
                 turn_coverage=types.TurnCoverage.TURN_INCLUDES_ONLY_ACTIVITY,
             ),
+            # Alta: uno screenshot serve quasi sempre a leggere del testo, e
+            # alla risoluzione predefinita le cifre piccole si perdono.
+            # Provata prima su una connessione vera: il modello Live la
+            # accetta. Costa gettoni in più solo quando parte un'immagine.
+            media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
             session_resumption=types.SessionResumptionConfig(),
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
@@ -1632,12 +1646,13 @@ class VoidLive:
                 query = args.get("query", "")
                 result = await loop.run_in_executor(None, lambda: ricerca_rapida(motore, query))
             elif name == "cattura_schermo":
-                # Chiamiamo la funzione di cattura schermo già esistente nel progetto
-                percorso_immagine = await loop.run_in_executor(None, _capture_screen)
-                if percorso_immagine:
-                    result = f"Screenshot salvato con successo in: {percorso_immagine}. Ora puoi guardarlo e descriverlo."
-                else:
-                    result = "Impossibile catturare lo schermo."
+                # Tolto: consegnava a Gemini i byte dello scatto scritti
+                # come testo, senza mai l'immagine, e gli diceva "ora puoi
+                # guardarlo". Descriveva cose mai viste. La vista e' una
+                # sola, screen_process.
+                result = ("Questo strumento non esiste piu' e non hai visto "
+                          "nessuna immagine. Per guardare lo schermo usa "
+                          "screen_process.")
             elif name == "scorri_pagina":
                 direzione = args.get("direzione", "giu")
                 quantita = args.get("quantita", 100)
@@ -1700,6 +1715,18 @@ class VoidLive:
                 if r and not r.startswith("Indagine fallita"):
                     self.ui.show_content(f"INVESTIGATE — {args.get('topic','')[:40]}", r)
 
+            elif (name in ("screen_process", "homework_help")
+                  and _e_solo_richiamo(self._ascoltato_ora)):
+                # Il prompt lo dice gia', ma sul prompt il modello puo'
+                # sbagliare: qui no.
+                print(f"[Vision] 🚫 Scansione bloccata: l'utente ha detto solo "
+                      f"il richiamo ({self._ascoltato_ora!r})")
+                result = (
+                    "Nessuna richiesta: l'utente ha pronunciato soltanto la "
+                    f"parola di richiamo ({self._ascoltato_ora!r}). Non "
+                    "guardare lo schermo e non riprendere l'azione di prima: "
+                    "chiedigli, in una frase breve, cosa desidera."
+                )
             elif name == "screen_process":
                 import time as _t_mod
                 _now = _t_mod.monotonic()
@@ -2132,6 +2159,7 @@ class VoidLive:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
                                 in_buf.append(txt)
+                                self._ascoltato_ora = " ".join(in_buf)
                                 self._last_user_speech = time.monotonic()
                                 self._autonomous_context = False
                                 self._auto_step_count = 0
@@ -2145,6 +2173,7 @@ class VoidLive:
                                 self._interrupted = False
                                 in_buf  = []
                                 out_buf = []
+                                self._ascoltato_ora = ""
                                 continue
 
                             full_in = " ".join(in_buf).strip()
@@ -2163,6 +2192,7 @@ class VoidLive:
                                         "ts": datetime.now().isoformat(),
                                     }))
                             in_buf = []
+                            self._ascoltato_ora = ""
 
                             # Qui il modello ha finito di GENERARE, ma
                             # l'audio e' ancora in riproduzione: la
