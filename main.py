@@ -86,6 +86,7 @@ from actions.app_launcher      import avvia_indicizzazione
 from actions.conversazioni     import conversazioni
 from actions.matematica        import matematica
 from actions.pc_tweaks         import pc_tweaks
+from actions.pc_diagnostics    import diagnose_slowdown
 from actions.spotify_control   import known_names, spotify_control
 from actions.gmail_control     import gmail_control
 from actions.weather_report    import weather_action
@@ -621,6 +622,20 @@ TOOL_DECLARATIONS = [
             "Returns real-time system metrics: CPU usage, RAM, GPU load, CPU temperature, "
             "uptime, and process count. Use when the user asks about computer performance, "
             "temperature, memory, or resource usage."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        }
+    },
+    {
+        "name": "diagnose_slowdown",
+        "description": (
+            "Diagnostica perché il PC è lento: misura CPU, RAM, file di paging e disco C:, "
+            "trova i 5 programmi più pesanti per CPU e per RAM e chiude con un verdetto. "
+            "Usalo quando l'utente dice che il computer è lento, scatta, si blocca, "
+            "va a rilento o chiede perché. Riferisci il verdetto e i colpevoli principali, "
+            "non tutta la tabella: la tabella è già a schermo."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1924,6 +1939,12 @@ class VoidLive:
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
+
+            elif name == "diagnose_slowdown":
+                r = await loop.run_in_executor(None, lambda: diagnose_slowdown(parameters=args, player=self.ui))
+                result = r or "Diagnosi non riuscita."
+                if r and not r.startswith("Non sono riuscito"):
+                    self.ui.show_content("DIAGNOSI — PC LENTO", r)
 
             elif name == "shutdown_void":
                 self.ui.write_log("SYS: Shutdown requested.")
