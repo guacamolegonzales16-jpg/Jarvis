@@ -1307,6 +1307,11 @@ class VoidLive:
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
         self._turn_done_event: asyncio.Event | None = None
+        # Il canale testuale, per chi scrive invece di parlare: una
+        # domanda per volta, e la trascrizione del turno che ha aperto
+        # torna a chi l'ha fatta (vedi chiedi_per_testo).
+        self._canale_testo_lock = asyncio.Lock()
+        self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
         self._greeting_sent    = False          # il saluto parte una volta per avvio
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
@@ -2265,6 +2270,11 @@ class VoidLive:
                             if full_out:
                                 self.ui.write_log(f"V.O.I.D.: {full_out}")
                                 self._annota("void", full_out)
+                                # Chi ha scritto da fuori aspetta questa
+                                # frase: e' la sua risposta.
+                                _attesa = self._risposta_testo
+                                if _attesa is not None and not _attesa.done():
+                                    _attesa.set_result(full_out)
                                 if self._dashboard:
                                     in_sottofondo(self._dashboard.broadcast({
                                         "type": "log", "speaker": "void",
@@ -2532,6 +2542,56 @@ class VoidLive:
 
     # ── dashboard command relay ─────────────────────────────────────────────
 
+    # ── il canale testuale, condiviso da dashboard e Discord ────────
+    # La dashboard spara e ascolta: mette il testo in coda e poi legge
+    # il flusso dei log. A un messaggio Discord invece serve la SUA
+    # risposta, appaiata. V.O.I.D. non ha una funzione che risponda per
+    # iscritto — pensa e parla, e il testo esiste solo come
+    # trascrizione di cio' che ha detto — quindi qui si manda la
+    # domanda nella sessione Live e si aspetta la trascrizione di quel
+    # turno.
+    #
+    # Un lock e non una coda: due domande insieme diventerebbero due
+    # risposte mescolate nella stessa sessione, e nessuno saprebbe dire
+    # quale pezzo risponde a quale. Con il lock la seconda aspetta il
+    # suo turno, e una risposta che arriva dieci secondi dopo e' ancora
+    # buona.
+    async def chiedi_per_testo(self, testo: str, timeout: float = 90.0) -> str:
+        testo = (testo or "").strip()
+        if not testo:
+            return ""
+
+        async with self._canale_testo_lock:
+            # La sessione si riapre a ogni riconnessione: se in questo
+            # istante non c'e', le si da' il tempo di tornare.
+            for _ in range(80):
+                if self.session:
+                    break
+                await asyncio.sleep(0.1)
+            if not self.session:
+                return ("Non sono connesso a Gemini in questo momento: "
+                        "riprova fra poco.")
+
+            # Se sta parlando, si aspetta che finisca: due turni
+            # sovrapposti nella stessa sessione si calpestano. Il
+            # segnale giusto e' questo, non _turn_done_event, che viene
+            # azzerato anche a riposo.
+            for _ in range(150):
+                with self._speaking_lock:
+                    parla = self._is_speaking
+                if not parla:
+                    break
+                await asyncio.sleep(0.2)
+
+            attesa = asyncio.get_running_loop().create_future()
+            self._risposta_testo = attesa
+            try:
+                await self.session.send_realtime_input(text=testo)
+                self.ui.write_log(f"[Testo]: {testo[:60]}")
+                return await asyncio.wait_for(attesa, timeout=timeout)
+            finally:
+                self._risposta_testo = None
+
     async def _process_dashboard_commands(self) -> None:
         while True:
             try:
@@ -2579,6 +2639,16 @@ class VoidLive:
         except Exception as e:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
+
+        # Il bot Discord: un altro modo di scrivere a V.O.I.D., accanto
+        # alla dashboard. Vive fuori dal TaskGroup della sessione, come
+        # lei, perche' la sessione si riapre a ogni riconnessione. Senza
+        # token in .env si spegne da solo, senza disturbare.
+        try:
+            from discord_bot import avvia_bot
+            in_sottofondo(avvia_bot(self), "bot-discord")
+        except Exception as e:
+            print(f"[discord] disattivato: {e}")
 
         # Il bridge va aperto PRIMA di _build_config(): le sue declaration
         # devono finire nel config della sessione Live.
