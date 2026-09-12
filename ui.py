@@ -14,8 +14,9 @@ Composizione:
 L'API pubblica di VoidUI è identica alla versione precedente: main.py
 non richiede modifiche.
 
-Scorciatoie:  F2 chiave remota · F4 muto · F11 schermo intero · Esc interrompi
-Comandi:      /remote  /mute  /clear
+Scorciatoie:  F2 chiave remota · F3 modalità umana · F4 muto
+              F11 schermo intero · Esc interrompi
+Comandi:      /remote  /mute  /clear  /umano
 """
 
 from __future__ import annotations
@@ -60,6 +61,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from ui_volto import VoltoUmano
 
 _OS = platform.system()
 
@@ -876,6 +879,7 @@ class MainWindow(QMainWindow):
     _phone_sig      = pyqtSignal()
     _metrics_sig    = pyqtSignal(dict)
     _wake_sig       = pyqtSignal()
+    _volto_sig      = pyqtSignal(bool)
 
     # Etichette di stato: come V.O.I.D. si presenta all'utente.
     # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
@@ -908,6 +912,9 @@ class MainWindow(QMainWindow):
         self.on_text_command = None
         self.on_remote_clicked = None
         self.on_interrupt = None
+        # Chi accende e spegne la modalità umana: il tasto F3 e il comando
+        # scritto passano da qui, la voce passa dal tool human_mode.
+        self.on_human_mode = None
 
         self._muted = False
         self._state = "LISTENING"
@@ -920,6 +927,10 @@ class MainWindow(QMainWindow):
 
         # --- nucleo ---------------------------------------------------
         self._mesh = FlowMesh(root)
+
+        # --- il volto della modalità umana ---------------------------
+        # Sta sopra la mesh e la copre: i due non si vedono mai insieme.
+        self._volto = VoltoUmano(root)
 
         # --- alto: orologio e marchio ---------------------------------
         self._clock = QLabel("--:--:--", root)
@@ -982,10 +993,12 @@ class MainWindow(QMainWindow):
             lambda: self._append_log("SYS: Telefono collegato.")
         )
         self._wake_sig.connect(self._mesh.surge)
+        self._volto_sig.connect(self._mostra_volto)
 
         # --- scorciatoie ----------------------------------------------
         for seq, slot in (
             ("F2", self._show_remote),
+            ("F3", self._toggle_umano),
             ("F4", self._toggle_mute),
             ("F11", self._toggle_fullscreen),
             ("Escape", self._on_escape),
@@ -1059,6 +1072,11 @@ class MainWindow(QMainWindow):
         side = int(min(w, h) * 0.62)
         self._mesh.setGeometry((w - side) // 2, int(h * 0.42) - side // 2,
                                side, side)
+
+        # Il volto prende tutta la larghezza ma comincia sotto l'orologio e
+        # finisce sopra il prompt: sta al posto della massa, non al posto
+        # dell'interfaccia. Dentro questo riquadro si dimensiona da solo.
+        self._volto.setGeometry(0, int(h * 0.12), w, int(h * 0.62))
 
         self._layout_bottom(w, h)
 
@@ -1173,6 +1191,38 @@ class MainWindow(QMainWindow):
             f"color: rgba(255,255,255,{'150' if bright else '41'});"
         )
         self._status.setText(f"·  {label}")
+        self._volto.set_stato(label)
+
+    def _mostra_volto(self, acceso: bool) -> None:
+        """Accende il volto al posto della mesh, o lo richiude.
+
+        La mesh torna visibile subito: il volto è opaco e la copre per
+        tutta la chiusura, e quando si nasconde davvero dietro c'è già
+        qualcosa invece di un secondo di nero.
+        """
+        if acceso:
+            self._mesh.hide()
+            self._volto.apri()
+            self._volto.set_stato(
+                self.STATES.get(self._state, ("", 0.0, 1.0))[0])
+            # Le misure di sistema restano leggibili: il volto è pieno e
+            # opaco, quindi la colonna va rialzata sopra di lui.
+            self._left_panel.raise_()
+        else:
+            self._volto.chiudi()
+            self._mesh.show()
+
+    def _toggle_umano(self) -> None:
+        """F3 e /umano: accende o spegne senza passare dalla voce.
+
+        Non tocca il volto direttamente: la modalità non è solo
+        un'animazione, è anche il microfono sempre aperto, e chi sa
+        aprirlo è VoidLive.
+        """
+        if not callable(self.on_human_mode):
+            self._append_log("SYS: Modalità umana non disponibile.")
+            return
+        self.on_human_mode(not self._volto.acceso)
 
     def _tick_clock(self) -> None:
         self._clock.setText(time.strftime("%H:%M:%S"))
@@ -1204,6 +1254,9 @@ class MainWindow(QMainWindow):
             return
         if low == "/mute":
             self._toggle_mute()
+            return
+        if low in ("/umano", "/human"):
+            self._toggle_umano()
             return
         if low == "/clear":
             self._log_lines.clear()
@@ -1421,6 +1474,14 @@ class VoidUI:
     def on_interrupt(self, cb):
         self._win.on_interrupt = cb
 
+    @property
+    def on_human_mode(self):
+        return self._win.on_human_mode
+
+    @on_human_mode.setter
+    def on_human_mode(self, cb):
+        self._win.on_human_mode = cb
+
     # --- metodi thread-safe -----------------------------------------
 
     def notify_phone_connected(self) -> None:
@@ -1436,6 +1497,14 @@ class VoidUI:
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)
+
+    def mostra_volto(self, acceso: bool) -> None:
+        """Thread-safe: accende o spegne il volto della modalità umana."""
+        self._win._volto_sig.emit(bool(acceso))
+
+    @property
+    def volto_acceso(self) -> bool:
+        return self._win._volto.acceso
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)
@@ -1463,10 +1532,14 @@ class VoidUI:
         che aggiungerebbe latenza proprio dove serve la sincronia.
         """
         self._win._mesh.push_voice(levels)
+        # Anche al volto: in modalità umana è il nucleo del viso a
+        # pulsare, e deve pulsare con lo stesso inviluppo.
+        self._win._volto.push_voice(levels)
 
     def silence_voice(self) -> None:
         """Turno finito: svuota l'inviluppo residuo."""
         self._win._mesh.silence_voice()
+        self._win._volto.silence_voice()
 
     def start_camera_stream(self) -> None:
         self._win.start_camera_stream()

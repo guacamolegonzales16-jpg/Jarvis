@@ -249,6 +249,10 @@ import main as M  # noqa: E402
 
 live: Any = M.VoidLive.__new__(M.VoidLive)
 live._wake = None
+# La modalita' umana tiene l'ascolto sempre aperto: qui si prova il
+# richiamo, quindi va spenta. L'oggetto e' costruito a mano e non
+# passa da __init__, che e' dove il campo nasce.
+live._umano = False
 check("senza riconoscitore l'ascolto resta aperto", live._is_armed() is True)
 
 live._wake = WakeWordDetector(SR)
@@ -287,6 +291,7 @@ live2._gain = AutoGain()
 live2._enqueue_audio = lambda b: None
 live2._armed_until = 0.0
 live2._scambio_aperto = False
+live2._umano = False        # vedi sopra: l'oggetto non passa da __init__
 live2.ui = type("U", (), {"muted": True, "write_log": lambda self, t: None,
                           "set_state": lambda self, s: None,
                           "wake_ack": lambda self: None})()

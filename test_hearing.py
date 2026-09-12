@@ -125,6 +125,10 @@ print("--- 8. la catena in VoidLive ---")
 live: Any = M.VoidLive.__new__(M.VoidLive)
 live._wake = WakeWordDetector(SR)
 live._armed_until = 0.0
+# La modalita' umana tiene l'ascolto sempre aperto: qui si prova il
+# richiamo, quindi va spenta. L'oggetto e' costruito a mano e non
+# passa da __init__, che e' dove il campo nasce.
+live._umano = False
 live._preroll = PreRoll(SR, block_samples=BLOCK)
 live._gain = AutoGain()
 inviati: list[dict] = []

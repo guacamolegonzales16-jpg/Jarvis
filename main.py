@@ -72,6 +72,7 @@ from config import VOICE_NAME
 from core.background import in_sottofondo
 from core.console import assicura_utf8
 from core.diario import diario
+from core.ascolto_continuo import SentinellaVoce, rms
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
 from ui import VoidUI
@@ -176,6 +177,12 @@ SILENZIO_FINE_TURNO_MS = int(_regolazione("silenzio_fine_turno_ms", 500))
 # Mentre V.O.I.D. parla il tempo non scorre: una risposta lunga non si
 # mangia la finestra per la controreplica.
 LISTEN_WINDOW_S     = 8.0
+
+# Quanto audio si recupera dal pre-rullo quando l'utente interrompe
+# parlando: il rilevamento ha bisogno di un paio di decimi di voce per
+# essere sicuro, e senza recupero quei decimi andrebbero persi — Gemini
+# riceverebbe la frase dalla seconda parola.
+RECUPERO_INTERRUZIONE_S = 0.5
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, encoding="utf-8") as f:
@@ -638,6 +645,29 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {},
+        }
+    },
+    {
+        "name": "human_mode",
+        "description": (
+            "Accende o spegne la MODALITA' UMANA. Accesa: sullo schermo, al posto della "
+            "massa wireframe, si compone un volto umanoide di particelle con il nucleo "
+            "acceso, il microfono resta sempre aperto (non serve piu' che l'utente dica "
+            "\"ok void\" per parlarti) e l'utente puo' interromperti semplicemente "
+            "parlandoti sopra. Usalo quando l'utente dice cose come \"attiva la modalita' "
+            "umana\", \"modalita' umano\", \"fammi vedere la tua faccia\", \"mostrami il tuo "
+            "volto\", \"diventa umano\"; e con attiva=false quando dice \"spegni la modalita' "
+            "umana\", \"torna normale\", \"basta\". Rispondi con una frase breve: l'animazione "
+            "si vede da se'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "attiva": {
+                    "type": "BOOLEAN",
+                    "description": "true per accendere la modalita' umana, false per spegnerla."
+                }
+            },
         }
     },
     {
@@ -1306,6 +1336,14 @@ class VoidLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_human_mode     = self._modalita_umana_da_ui
+
+        # Modalita' umana: il volto a schermo e il microfono sempre
+        # aperto. Il richiamo non serve piu', e si puo' interrompere
+        # V.O.I.D. parlandogli sopra — e' la sentinella a distinguere una
+        # voce vera dall'eco della sua.
+        self._umano = False
+        self._sentinella = SentinellaVoce()
         self._turn_done_event: asyncio.Event | None = None
         # Il canale testuale, per chi scrive invece di parlare: una
         # domanda per volta, e la trascrizione del turno che ha aperto
@@ -1395,6 +1433,13 @@ class VoidLive:
     def set_speaking(self, value: bool):
         with self._speaking_lock:
             self._is_speaking = value
+        # La sentinella deve sapere quando c'e' una voce da coprire: e'
+        # da questo istante che conta il ritardo di grazia, e sotto il
+        # quale non si interrompe.
+        if value:
+            self._sentinella.inizio_risposta(time.monotonic())
+        else:
+            self._sentinella.fine_risposta()
         if getattr(self, "_scanning_active", False):
             return  # non sovrascrivere lo stato SCANNING mentre è attivo
         if value:
@@ -1414,9 +1459,89 @@ class VoidLive:
                     q.task_done()
             except Exception as e:
                 self.ui.write_log(f"SYS: Errore durante l'interruzione audio: {e}")
+        # Non sta piu' parlando: la coda e' vuota e l'altoparlante e'
+        # muto. Dirlo subito, invece di aspettare che il modello finisca
+        # di generare una frase che nessuno sentira', serve a riaprire il
+        # microfono adesso — che e' il motivo per cui si interrompe.
+        self.set_speaking(False)
+        self.ui.silence_voice()
         # Chi interrompe vuole parlare adesso: la finestra riparte da qui,
         # come se V.O.I.D. avesse finito la frase.
         self._riapri_dopo_risposta()
+
+    # ── Modalita' umana ───────────────────────────────────────
+
+    def _modalita_umana(self, acceso: bool) -> str:
+        """Accende o spegne la modalita' umana. Torna la frase da dire.
+
+        Cambiano tre cose insieme, e vanno insieme: il volto al posto
+        della massa, il microfono che non si richiude piu', e
+        l'interruzione a voce. Una senza le altre non sarebbe la stessa
+        modalita': un volto che ti guarda mentre devi dire "ok void" per
+        parlargli sarebbe solo una decorazione.
+        """
+        acceso = bool(acceso)
+        if acceso == self._umano:
+            return ("La modalita' umana e' gia' attiva." if acceso
+                    else "La modalita' umana e' gia' spenta.")
+
+        self._umano = acceso
+        self.ui.mostra_volto(acceso)
+        self._sentinella.azzera()
+        self._preroll.clear()
+        if self._wake is not None:
+            self._wake.reset()
+
+        if acceso:
+            # Si entra come se avesse appena chiamato: lo scambio e'
+            # aperto, quindi dopo ogni risposta il microfono resta su.
+            self._scambio_aperto = True
+            self._armed_until = time.monotonic() + LISTEN_WINDOW_S
+            print("[VOID] 🧍 Modalita' umana: microfono sempre aperto, "
+                  "interrompibile a voce")
+            self.ui.write_log("SYS: Modalita' umana — microfono sempre aperto.")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return ("Modalita' umana attiva. Il microfono resta aperto: "
+                    "non serve chiamarmi, e puoi fermarmi parlandomi sopra.")
+
+        self._scambio_aperto = False
+        self._armed_until = 0.0
+        print("[VOID] 🧍 Modalita' umana spenta")
+        self.ui.write_log("SYS: Modalita' umana spenta.")
+        if self._wake is not None:
+            self._disarm()
+        elif not self.ui.muted:
+            self.ui.set_state("LISTENING")
+        return ("Modalita' umana disattivata. Torno ad aspettare "
+                "che mi chiami.")
+
+    def _modalita_umana_da_ui(self, acceso: bool) -> None:
+        """F3 o /umano: arrivano dal thread di Qt, non da qui."""
+        if self._loop is None:
+            self._modalita_umana(acceso)
+            return
+        self._loop.call_soon_threadsafe(self._modalita_umana, acceso)
+
+    def _interruzione_parlata(self, istante: float) -> None:
+        """Gli si sta parlando sopra: si ferma e ascolta.
+
+        `istante` e' quando la sentinella ha deciso, non quando l'utente
+        ha cominciato: le prime parole sono nel pre-rullo e si consegnano
+        adesso, altrimenti Gemini sentirebbe una frase che comincia a
+        meta'.
+        """
+        if not self._umano:
+            return
+        print("[VOID] ✋ Interrotto a voce")
+        self.ui.write_log("SYS: Interrotto a voce.")
+        self.interrupt()
+        recuperati = self._preroll.drain_since(istante - RECUPERO_INTERRUZIONE_S)
+        for blocco in recuperati:
+            self._enqueue_audio({
+                "data": blocco,
+                "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+            })
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -1992,6 +2117,12 @@ class VoidLive:
                 if r and not r.startswith("Non sono riuscito"):
                     self.ui.show_content("DIAGNOSI — PC LENTO", r)
 
+            elif name == "human_mode":
+                # Niente run_in_executor: non fa I/O, tocca solo lo stato
+                # e manda un segnale alla UI. Un thread per questo
+                # sarebbe piu' lavoro dell'operazione stessa.
+                result = self._modalita_umana(args.get("attiva", True))
+
             elif name == "shutdown_void":
                 self.ui.write_log("SYS: Shutdown requested.")
                 self.speak("Goodbye, sir.")
@@ -2062,7 +2193,7 @@ class VoidLive:
         Senza riconoscitore disponibile l'ascolto resta sempre aperto: e'
         preferibile un assistente troppo attento a uno sordo.
         """
-        if self._wake is None:
+        if self._wake is None or self._umano:
             return True
         return time.monotonic() < self._armed_until
 
@@ -2105,7 +2236,7 @@ class VoidLive:
         richiudeva lo stesso, ma l'interfaccia restava su "IN ASCOLTO" e
         il riconoscitore non veniva mai ripulito.
         """
-        if self._wake is None:
+        if self._wake is None or self._umano:
             return                 # senza richiamo l'ascolto e' sempre aperto
         if not self._armed_until and not self._scambio_aperto:
             return                 # gia' dormiente: non c'e' niente da chiudere
@@ -2143,40 +2274,61 @@ class VoidLive:
             with self._speaking_lock:
                 void_speaking = self._is_speaking
 
-            if not void_speaking and not self.ui.muted and not self._phone_active:
-                data = indata.tobytes()
+            if self.ui.muted or self._phone_active:
+                return
 
-                if not data:
+            data = indata.tobytes()
+            if not data:
+                return
+
+            adesso = time.monotonic()
+
+            if void_speaking:
+                # Mentre V.O.I.D. parla il microfono sente soprattutto
+                # V.O.I.D.: mandare quell'audio a Gemini vorrebbe dire
+                # farlo interrompere da se stesso a ogni frase. Fuori
+                # dalla modalita' umana quindi non si guarda nemmeno.
+                if not self._umano:
                     return
+                # Grezzo, non amplificato: il guadagno automatico si
+                # misura sul parlato, e darle in pasto l'eco della
+                # propria voce le falserebbe la taratura.
+                self._preroll.push(data, adesso)
+                if self._sentinella.blocco(rms(data), adesso):
+                    loop.call_soon_threadsafe(self._interruzione_parlata, adesso)
+                return
 
-                adesso = time.monotonic()
+            # Il guadagno si applica una volta sola, qui, su ogni
+            # blocco e in ordine. Prima veniva applicato solo da
+            # svegli, e ai blocchi del pre-rullo fuori sequenza.
+            # Misurato: dare al riconoscitore l'audio riportato a
+            # livello invece che grezzo porta i richiami riconosciuti
+            # dal 65% al 75%. Un microfono lontano non e' un microfono
+            # sordo, e' solo un microfono basso.
+            udito = self._gain.process(data)
 
-                # Il guadagno si applica una volta sola, qui, su ogni
-                # blocco e in ordine. Prima veniva applicato solo da
-                # svegli, e ai blocchi del pre-rullo fuori sequenza.
-                # Misurato: dare al riconoscitore l'audio riportato a
-                # livello invece che grezzo porta i richiami riconosciuti
-                # dal 65% al 75%. Un microfono lontano non e' un microfono
-                # sordo, e' solo un microfono basso.
-                udito = self._gain.process(data)
+            # Si registra SEMPRE, anche da dormienti: è l'unico modo di
+            # recuperare quello che viene detto subito dopo il richiamo,
+            # mentre il riconoscitore lo sta ancora confermando.
+            self._preroll.push(udito, adesso)
 
-                # Si registra SEMPRE, anche da dormienti: è l'unico modo di
-                # recuperare quello che viene detto subito dopo il richiamo,
-                # mentre il riconoscitore lo sta ancora confermando.
-                self._preroll.push(udito, adesso)
+            # In modalita' umana il richiamo non si ascolta: l'ascolto e'
+            # gia' aperto, e far girare il riconoscitore su ogni blocco
+            # sarebbe CPU spesa per una domanda la cui risposta e' sempre
+            # la stessa.
+            if (self._wake is not None and not self._umano
+                    and self._wake.feed(udito, now=adesso)):
+                loop.call_soon_threadsafe(self._on_wake)
+                return
 
-                if self._wake is not None and self._wake.feed(udito, now=adesso):
-                    loop.call_soon_threadsafe(self._on_wake)
-                    return
+            if not self._is_armed():
+                return          # non e' stato chiamato: audio scartato
 
-                if not self._is_armed():
-                    return          # non e' stato chiamato: audio scartato
-
-                loop.call_soon_threadsafe(
-                    self._enqueue_audio,
-                    {"data": udito,
-                     "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}"}
-                )
+            loop.call_soon_threadsafe(
+                self._enqueue_audio,
+                {"data": udito,
+                 "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}"}
+            )
                 
         try:
             with sd.InputStream(
@@ -2230,6 +2382,23 @@ class VoidLive:
                                 self._last_user_speech = time.monotonic()
                                 self._autonomous_context = False
                                 self._auto_step_count = 0
+                        if sc.interrupted:
+                            # Gemini ha sentito l'utente e ha annullato
+                            # da se' la risposta: quello che resta in
+                            # coda e' una frase che non verra' finita.
+                            # Il flag va riabbassato subito, o l'audio
+                            # della risposta NUOVA verrebbe scartato.
+                            self._interrupted = False
+                            q = self.audio_in_queue
+                            while q is not None and not q.empty():
+                                try:
+                                    q.get_nowait()
+                                    q.task_done()
+                                except asyncio.QueueEmpty:
+                                    break
+                            self.set_speaking(False)
+                            self.ui.silence_voice()
+
                         if sc.turn_complete:
                             if self._turn_done_event:
                                 self._turn_done_event.set()
@@ -2340,8 +2509,12 @@ class VoidLive:
             if pad:
                 samples = np.concatenate([samples, np.zeros(pad, np.float32)])
             windows = samples.reshape(-1, VIS_WINDOW)
-            rms = np.sqrt((windows * windows).mean(axis=1)) / 32768.0
-            self.ui.push_voice_envelope(rms.tolist())
+            livelli = (np.sqrt((windows * windows).mean(axis=1)) / 32768.0).tolist()
+            self.ui.push_voice_envelope(livelli)
+            # Lo stesso inviluppo dice alla sentinella quanto forte sta
+            # suonando l'altoparlante: e' il metro con cui decide se
+            # quello che sente il microfono e' eco o una persona.
+            self._sentinella.uscita(livelli, time.monotonic())
         except Exception as e:
             print(f"[VOID] Inviluppo voce non calcolato: {e}")
 
