@@ -84,7 +84,6 @@ from actions.flight_finder     import flight_finder
 from actions.open_app          import open_app
 from actions.app_launcher      import avvia_indicizzazione
 from actions.conversazioni     import conversazioni
-from actions.matematica        import matematica
 from actions.pc_tweaks         import pc_tweaks
 from actions.pc_diagnostics    import diagnose_slowdown
 from actions.spotify_control   import known_names, spotify_control
@@ -97,7 +96,6 @@ from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.youtube_video     import youtube_video
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
-from actions.browser_control   import browser_control
 from actions.file_controller   import file_controller
 from actions.code_helper       import code_helper
 from actions.dev_agent         import dev_agent
@@ -1696,6 +1694,9 @@ class VoidLive:
                 comando = args.get("comando", "play_pausa")
                 result = await loop.run_in_executor(None, lambda: controlla_musica(comando))
             elif name == "browser_control":
+                # playwright costa 217 ms all'avvio e serve solo a chi
+                # pilota un browser: si importa al primo uso.
+                from actions.browser_control import browser_control
                 r = await loop.run_in_executor(None, lambda: browser_control(parameters=args, player=self.ui))
                 result = r or "Done."
 
@@ -1865,6 +1866,10 @@ class VoidLive:
                 r = await loop.run_in_executor(None, _reasoning_call)
                 result = r or "Non sono riuscito a elaborare una risposta."
             elif name == "matematica":
+                # sympy costa fra 540 e 890 ms all'avvio, ed e' la voce
+                # piu' pesante di tutte dopo google.genai. Serve solo
+                # quando si calcola davvero: si importa al primo conto.
+                from actions.matematica import matematica
                 r = await loop.run_in_executor(None, lambda: matematica(parameters=args, player=self.ui))
                 result = r or "Done."
 

@@ -38,7 +38,15 @@ SOGLIA_DISCO = 90.0          # spazio occupato su C:, %
 SOGLIA_PROGRAMMA_CPU = 40.0  # un solo programma, % di TUTTA la CPU
 
 QUANTI = 5
-_CAMPIONE_S = 1.0
+
+# Fra le due letture della CPU serve un intervallo. Non serve
+# aspettarlo fermi: le due passate sui processi durano circa un
+# secondo ciascuna (misurato: cpu_percent costa 3 ms per processo,
+# per trecentoquaranta processi), e sono loro la finestra di
+# campionamento. Scorrendoli nello stesso ordine, ognuno ottiene lo
+# stesso intervallo. Questa pausa e- solo una garanzia, per il caso
+# di una macchina con pochi processi e molto svelta.
+_PAUSA_S = 0.3
 _DISCO = "C:\\"
 
 # Non sono programmi: "System Idle Process" e' il tempo in cui la CPU non
@@ -64,27 +72,30 @@ def _io_disco() -> tuple[int, int] | None:
 
 
 def _misura() -> dict:
-    """Tutto quello che serve alla diagnosi, misurato sullo stesso secondo."""
+    """Tutto quello che serve alla diagnosi, misurato sulla stessa finestra."""
     core = psutil.cpu_count() or 1
-
-    processi = []
-    for p in psutil.process_iter(["name"]):
-        if p.pid in _DA_SALTARE:
-            continue
-        try:
-            p.cpu_percent(None)             # prima lettura: fa partire il cronometro
-            processi.append(p)
-        except psutil.Error:
-            pass
 
     io_prima = _io_disco()
     psutil.cpu_percent(None)
     inizio = time.monotonic()
-    time.sleep(_CAMPIONE_S)
-    cpu = psutil.cpu_percent(None)
-    durata = time.monotonic() - inizio
-    io_dopo = _io_disco()
 
+    # Prima passata: solo far partire il cronometro di ogni processo. Qui
+    # non si chiede il nome, che costa e non serve ancora: scorrere la
+    # lista a nudo costa 3 ms, chiedere i nomi duecento.
+    processi = []
+    for p in psutil.process_iter():
+        if p.pid in _DA_SALTARE:
+            continue
+        try:
+            p.cpu_percent(None)
+            processi.append(p)
+        except psutil.Error:
+            pass
+
+    time.sleep(_PAUSA_S)
+
+    # Seconda passata: il nome, la CPU consumata nell-intervallo e la
+    # memoria, tutti dentro un oneshot, che li prende in una volta sola.
     # Somma per programma: {nome: [cpu %, byte di RAM, quanti processi]}
     programmi: dict[str, list[float]] = {}
     for p in processi:
@@ -92,13 +103,17 @@ def _misura() -> dict:
             with p.oneshot():
                 c = p.cpu_percent(None) / core
                 m = p.memory_info().rss
+                nome = p.name() or f"pid {p.pid}"
         except psutil.Error:
             continue                        # finito nel frattempo, o protetto
-        nome = p.info.get("name") or f"pid {p.pid}"
         voce = programmi.setdefault(nome, [0.0, 0.0, 0])
         voce[0] += c
         voce[1] += m
         voce[2] += 1
+
+    cpu = psutil.cpu_percent(None)
+    durata = time.monotonic() - inizio
+    io_dopo = _io_disco()
 
     mb_s = None
     if io_prima and io_dopo and durata > 0:
