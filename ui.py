@@ -229,6 +229,16 @@ class FlowMesh(QWidget):
         """Comando inviato: picco pieno."""
         self._energy = 1.0
 
+    def raggio_disegnato(self) -> float:
+        """Il raggio della sfera a schermo, in pixel.
+
+        Lo chiede il volto della modalità umana: per trasformarsi nella
+        figura deve partire dalla sfera esattamente dov'è e grande
+        quanto è, e ricopiare qui la formula avrebbe voluto dire vederle
+        divergere al primo ritocco.
+        """
+        return max(58.0, min(self.width(), self.height()) * 0.27)
+
     def set_mood(self, floor: float, gain: float = 1.0) -> None:
         """Energia di fondo e luminosità legate allo stato applicativo."""
         self._floor = max(0.0, min(1.0, floor))
@@ -344,7 +354,7 @@ class FlowMesh(QWidget):
         # e increspatura (fino a ~1.50 col rumore al picco) la massa arriva a
         # ~0.46 del lato, quindi resta dentro il widget anche sulle sillabe
         # più forti invece di venire tagliata ai bordi.
-        radius = max(58.0, min(w, h) * 0.27) * (1.0 + v * 0.13)
+        radius = self.raggio_disegnato() * (1.0 + v * 0.13)
         cx, cy = w / 2.0, h / 2.0
         amp = 0.22 + e * 0.16 + v * 0.22
 
@@ -1077,6 +1087,10 @@ class MainWindow(QMainWindow):
         # finisce sopra il prompt: sta al posto della massa, non al posto
         # dell'interfaccia. Dentro questo riquadro si dimensiona da solo.
         self._volto.setGeometry(0, int(h * 0.12), w, int(h * 0.62))
+        if self._volto.acceso:
+            # A modalità accesa la massa è nascosta ma si è spostata
+            # comunque: il volto deve sapere dove tornare, chiudendo.
+            self._volto.aggiorna_sfera(*self._sfera_mesh())
 
         self._layout_bottom(w, h)
 
@@ -1193,6 +1207,18 @@ class MainWindow(QMainWindow):
         self._status.setText(f"·  {label}")
         self._volto.set_stato(label)
 
+    def _sfera_mesh(self) -> tuple[float, float, float]:
+        """Centro e raggio della massa, in pixel del riquadro del volto.
+
+        I due widget non hanno la stessa geometria, e il volto ragiona
+        nelle proprie coordinate: la traduzione sta qui, una volta.
+        """
+        g = self._mesh.geometry()
+        v = self._volto.geometry()
+        return (float(g.center().x() - v.x()),
+                float(g.center().y() - v.y()),
+                self._mesh.raggio_disegnato())
+
     def _mostra_volto(self, acceso: bool) -> None:
         """Accende il volto al posto della mesh, o lo richiude.
 
@@ -1201,8 +1227,11 @@ class MainWindow(QMainWindow):
         qualcosa invece di un secondo di nero.
         """
         if acceso:
+            # Prima si misura dov'è la massa, poi si nasconde: il volto
+            # riparte da quel punto e da quel raggio, e la sfera sembra
+            # scendere invece di essere sostituita.
+            self._volto.apri(*self._sfera_mesh())
             self._mesh.hide()
-            self._volto.apri()
             self._volto.set_stato(
                 self.STATES.get(self._state, ("", 0.0, 1.0))[0])
             # Le misure di sistema restano leggibili: il volto è pieno e

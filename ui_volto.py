@@ -1,27 +1,46 @@
 """
 ui_volto.py — il volto della modalita' umana
 ---------------------------------------------
-Un busto umanoide fatto di punti, che si apre da un punto di luce.
+La massa scende, si raccoglie e diventa un busto umanoide.
 
 COS'E'
-Nella modalita' umana la massa wireframe al centro si spegne e al suo
-posto si compone una figura: testa, collo, spalle, tutto a righe di punti
-sovrapposte, con un nucleo caldo dove starebbe il viso. Il nucleo pulsa
-con la voce — lo stesso inviluppo che fa respirare la mesh — cosi' quando
-V.O.I.D. parla si vede parlare.
+Nella modalita' umana la sfera wireframe che sta al centro dell'HUD non
+viene sostituita da un'altra animazione: e' LEI che si trasforma. Scende
+verso il basso, si stringe in una palla sopra un punto di luce, e da
+quella palla le particelle risalgono e si dispongono su una figura:
+testa, collo, spalle, a righe di punti sovrapposte, con un nucleo caldo
+dove starebbe il viso. Il nucleo pulsa con la voce — lo stesso inviluppo
+che fa respirare la massa — cosi' quando V.O.I.D. parla si vede parlare.
 
-L'APERTURA, IN TRE TEMPI
-1. dal basso si accende un punto (il proiettore);
-2. da quel punto escono le particelle, in una spirale che gira;
-3. le particelle si dispongono sulla figura, non tutte insieme ma a
-   ondate: ogni punto ha un suo ritardo, e l'effetto e' di qualcosa che
-   si forma invece di comparire.
-La chiusura e' la stessa cosa al contrario: tutto ricade nel punto.
+PERCHE' UNA SOLA ANIMAZIONE E NON DUE
+Far sparire la massa e accendere una figura altrove sono due eventi, e
+si vedono come due eventi: qualcosa si spegne, qualcosa si accende.
+Questa invece e' una cosa sola che cambia forma, e per leggersi cosi'
+deve partire esattamente da dove stava la massa e con il suo raggio —
+per questo apri() li vuole come argomenti invece di indovinarli.
+
+I punti sono sempre gli stessi, dal primo fotogramma all'ultimo: quello
+che cambia e' dove stanno. Sulla sfera sono disposti per righe di
+latitudine, sul busto per righe di altezza, e sono le stesse righe: una
+riga di punti che sulla sfera e' un parallelo, sul busto e' una fascia
+del petto. Ogni punto tiene il suo angolo, quindi nessuno attraversa la
+figura per andare al proprio posto.
+
+LA SCIA
+Durante la discesa il velo nero e' parziale: i punti lasciano una
+striscia, e si vede una massa che cade invece di una sequenza di
+posizioni. A figura fatta il velo diventa pieno, altrimenti i punti
+fermi si accumulerebbero fotogramma su fotogramma fino a bruciare di
+bianco.
+
+La chiusura e' la stessa cosa al contrario: il busto torna palla, la
+palla risale e diventa la sfera di prima, nel punto esatto in cui la
+massa normale la riprende.
 
 PERCHE' UN FILE A PARTE
 ui.py e' gia' millecinquecento righe. Questo widget non condivide niente
-con gli altri se non il carattere monospazio, e il giorno in cui il volto
-si vorra' rifare si rifa' qui senza rileggere il resto.
+con gli altri se non il carattere monospazio, e il giorno in cui il
+volto si vorra' rifare si rifa' qui senza rileggere il resto.
 
 PERCHE' BIANCO E UN SOLO AMBRA
 La palette di V.O.I.D. e' una sola scala di bianco sul nero, e resta
@@ -41,6 +60,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QColor,
     QFont,
+    QImage,
     QPainter,
     QPaintEvent,
     QPen,
@@ -56,18 +76,26 @@ from PyQt6.QtWidgets import QWidget
 AMBRA = (255, 150, 46)
 
 # ── tempi ─────────────────────────────────────────────────────────────
-DURATA_APERTURA_S = 2.6
-DURATA_CHIUSURA_S = 1.1
+DURATA_APERTURA_S = 2.8
+DURATA_CHIUSURA_S = 1.4
 
-# Quanto sono sfasati gli arrivi dei punti durante l'apertura. Zero
-# significherebbe "tutti insieme", e si vedrebbe comparire un'immagine
-# invece di formarsi una figura.
+# La coreografia dentro l'apertura, in frazioni di p:
+#   0 .. DISCESA    la sfera scende e si raccoglie
+#   FORMA .. 1      le particelle risalgono e fanno il busto
+# I due tratti si sovrappongono di proposito: le prime particelle
+# partono mentre la palla sta ancora scendendo, ed e' quella
+# sovrapposizione a far leggere il movimento come continuo invece che
+# come due animazioni attaccate.
+DISCESA = 0.42
+FORMA = 0.34
+
+# Quanto sono sfasati gli arrivi dei punti. Zero significherebbe "tutti
+# insieme", e si vedrebbe comparire un'immagine invece di formarsi una
+# figura.
 SFASAMENTO = 0.55
 
 # ── cadenze ───────────────────────────────────────────────────────────
 # Come per la mesh: piena quando qualcosa si muove, ridotta da fermi.
-# Il movimento dipende dal tempo e non dal fotogramma, quindi rallentare
-# il timer non rallenta l'animazione.
 FRAME_MS = 22
 FRAME_MS_CALMO = 38
 RIFERIMENTO_MS = 22.0
@@ -93,6 +121,15 @@ RIGHE = 34
 Y_ALTO = 0.95
 Y_BASSO = -0.52
 Y_BASE = -0.70        # il proiettore, appena sotto la figura
+
+# Dove si raccoglie la sfera prima di aprirsi, e quanto si stringe.
+Y_RACCOLTA = Y_BASE + 0.14
+RAGGIO_RACCOLTA = 0.24
+
+# Di quanto il rumore deforma la sfera mentre scende. E' lo stesso
+# ordine di grandezza della massa normale (FlowMesh, in ui.py): serve a
+# far sembrare questa sfera la stessa sfera di un attimo prima.
+DEFORMAZIONE = 0.21
 
 
 def _profilo(y: float) -> tuple[float, float]:
@@ -121,8 +158,8 @@ def _profilo(y: float) -> tuple[float, float]:
 
 
 def _costruisci() -> dict[str, np.ndarray]:
-    """Le coordinate della figura e della spirale di partenza."""
-    xs, ys, zs, righe, fade = [], [], [], [], []
+    """Le coordinate del busto, e le stesse righe disposte su una sfera."""
+    xs, ys, zs, angoli, righe, fade = [], [], [], [], [], []
 
     for i in range(RIGHE):
         y = Y_ALTO - (Y_ALTO - Y_BASSO) * (i / (RIGHE - 1))
@@ -139,6 +176,7 @@ def _costruisci() -> dict[str, np.ndarray]:
         xs.append(np.cos(ang) * rx)
         zs.append(np.sin(ang) * rz)
         ys.append(np.full(n, y))
+        angoli.append(ang)
         righe.append(np.full(n, i))
         # L'ultimo terzo si spegne in dissolvenza.
         fade.append(np.full(n, float(np.clip((y - Y_BASSO) / 0.16, 0.0, 1.0))))
@@ -146,8 +184,18 @@ def _costruisci() -> dict[str, np.ndarray]:
     x = np.concatenate(xs)
     y = np.concatenate(ys)
     z = np.concatenate(zs)
+    ang = np.concatenate(angoli)
     riga = np.concatenate(righe)
     velo = np.concatenate(fade)
+
+    # La stessa riga, messa su una sfera unitaria come parallelo: la riga
+    # piu' alta del busto e' il polo nord, la piu' bassa il sud. Con
+    # l'angolo conservato, ogni punto va al proprio posto scivolando
+    # lungo la superficie invece di attraversare la figura.
+    theta = np.pi * (riga + 0.5) / RIGHE
+    ux = np.sin(theta) * np.cos(ang)
+    uy = np.cos(theta)
+    uz = np.sin(theta) * np.sin(ang)
 
     # Ordine di arrivo: dal basso verso l'alto, con un po' di casualita'
     # perche' non si veda una riga che sale.
@@ -155,24 +203,23 @@ def _costruisci() -> dict[str, np.ndarray]:
     alto = (y - Y_BASSO) / (Y_ALTO - Y_BASSO)
     ritardo = np.clip(alto * 0.8 + rng.random(y.size) * 0.2, 0.0, 1.0)
 
-    # La spirale di partenza: un anello piatto attorno al proiettore, che
-    # gira. Il raggio con la radice distribuisce i punti in modo uniforme
-    # sull'area invece di ammassarli al centro.
-    u = rng.random(y.size)
     return {
         "x": x, "y": y, "z": z,
         "riga": riga, "velo": velo, "ritardo": ritardo,
-        "u": u,
-        "ang0": rng.random(y.size) * 2.0 * np.pi,
+        "ux": ux, "uy": uy, "uz": uz,
+        # Coordinate pre-scalate per il rumore, come in FlowMesh: non
+        # cambiano mai, e rifare la moltiplicazione a ogni fotogramma
+        # sarebbe lavoro ripetuto per niente.
+        "nx": ux * 2.2, "ny": uy * 2.2, "nz": uz * 2.2,
     }
 
 
 _F = _costruisci()
 _N_PUNTI = int(_F["x"].size)
 
-# Indici di inizio/fine di ogni riga: servono a disegnare gli anelli
-# orizzontali come polilinee, che sono quelli che danno l'aria di
-# "scansione" invece di una nuvola di puntini.
+# Indici di inizio/fine di ogni riga: servono a disegnarle come
+# polilinee — paralleli sulla sfera, fasce orizzontali sul busto. Sono
+# loro a dare l'aria di "scansione" invece di una nuvola di puntini.
 _BORDI: list[tuple[int, int]] = []
 _r = _F["riga"]
 _inizio = 0
@@ -180,6 +227,42 @@ for _i in range(1, _N_PUNTI + 1):
     if _i == _N_PUNTI or _r[_i] != _r[_inizio]:
         _BORDI.append((_inizio, _i))
         _inizio = _i
+
+
+def _rumore(t: float) -> np.ndarray:
+    """Rumore economico: somma di seni sfasati, come per la massa."""
+    nx, ny, nz = _F["nx"], _F["ny"], _F["nz"]
+    return (
+        np.sin(nx * 1.7 + t * 0.6) * 0.35
+        + np.sin(ny * 2.3 - t * 0.5 + nx) * 0.30
+        + np.sin(nz * 1.9 + t * 0.4 + ny) * 0.25
+        + np.sin((nx + ny + nz) * 1.1 - t * 0.7) * 0.20
+    )
+
+
+def scesa(p: float) -> float:
+    """Quanto la sfera e' scesa: 0 dov'era la massa, 1 sul proiettore."""
+    k = min(1.0, max(0.0, p) / DISCESA)
+    return k * k * (3.0 - 2.0 * k)             # smoothstep
+
+
+def formata(p: float) -> float:
+    """Quanto il busto e' fatto: 0 palla, 1 figura."""
+    return max(0.0, min(1.0, (p - FORMA) / (1.0 - FORMA)))
+
+
+def velo_scia(p: float, passo: float = 1.0) -> int:
+    """Opacita' del velo nero: scia mentre si muove, pulito da fermo.
+
+    A figura fatta vale 255 pieno. Un velo parziale su punti immobili
+    non e' una scia, e' un accumulo: in pochi fotogrammi il busto
+    diventerebbe una macchia bianca. La quota va ricalcolata sulla
+    cadenza (`passo`), o cambiando fotogrammi al secondo cambierebbe
+    anche la lunghezza della striscia.
+    """
+    base = 0.30 + 0.70 * formata(p) ** 2
+    quota = 1.0 - (1.0 - base) ** passo
+    return max(1, min(255, round(quota * 255)))
 
 
 def _bianco(alpha: float) -> QColor:
@@ -194,10 +277,10 @@ def _ambra(alpha: float) -> QColor:
 #  Il widget
 # ══════════════════════════════════════════════════════════════════════
 class VoltoUmano(QWidget):
-    """Il busto di particelle. Si apre, resta, si chiude.
+    """La sfera che scende e diventa un busto. E il contrario, chiudendo.
 
     Fuori si vedono solo apri(), chiudi(), push_voice() e set_stato():
-    dentro e' un solo array di punti che viaggia fra due posizioni.
+    dentro e' un solo insieme di punti che viaggia fra due posizioni.
     """
 
     def __init__(self, parent=None):
@@ -206,16 +289,23 @@ class VoltoUmano(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         self._t = 0.0                  # tempo dell'animazione
-        self._p = 0.0                  # 0 = tutto nel punto, 1 = figura fatta
+        self._p = 0.0                  # 0 = la sfera di prima, 1 = il busto
         self._verso = 0.0              # +1 apre, -1 chiude, 0 ferma
+        self._giro = 0.0               # rotazione accumulata della sfera
         self._stato = ""
         self._acceso = False
+        self._ultimo = 0.0             # quando e' passato l'ultimo fotogramma
+
+        # Da dove parte la sfera: centro e raggio in pixel di questo
+        # widget, cioe' dove sta disegnata la massa dell'HUD. Se nessuno
+        # lo dice (prova a se stante) si parte da sopra il centro.
+        self._sfera: tuple[float, float, float] | None = None
 
         self._voice_q: deque[float] = deque()
         self._voice = 0.0
-        self._ultimo = 0.0             # quando e' passato l'ultimo fotogramma
 
         self._punti = [QPointF() for _ in range(_N_PUNTI)]
+        self._buffer: QImage | None = None
         self._font_stato: QFont | None = None
 
         self._timer = QTimer(self)
@@ -229,19 +319,32 @@ class VoltoUmano(QWidget):
         """Vero da quando si chiede l'apertura a quando la chiusura finisce."""
         return self._acceso
 
-    def apri(self) -> None:
+    def apri(self, cx: float = 0.0, cy: float = 0.0, raggio: float = 0.0) -> None:
+        """Comincia la trasformazione.
+
+        (cx, cy, raggio) sono dove sta disegnata la massa normale, in
+        pixel di questo widget: la sfera parte esattamente da li', ed e'
+        l'unico modo perche' il passaggio non si veda come un taglio.
+        """
+        if raggio > 0:
+            self.aggiorna_sfera(cx, cy, raggio)
         if self._acceso and self._verso >= 0:
             return
         self._acceso = True
         self._verso = 1.0
         self._ultimo = time.monotonic()
+        self._buffer = None
         self.show()
         self.raise_()
         if not self._timer.isActive():
             self._timer.start(FRAME_MS)
 
+    def aggiorna_sfera(self, cx: float, cy: float, raggio: float) -> None:
+        """La massa si e' spostata (finestra ridimensionata): si adegua."""
+        self._sfera = (cx, cy, raggio)
+
     def chiudi(self) -> None:
-        """Comincia la chiusura. Il widget si nasconde quando ha finito."""
+        """Comincia la chiusura: il busto ritorna sfera e risale."""
         if not self._acceso:
             return
         self._verso = -1.0
@@ -264,11 +367,11 @@ class VoltoUmano(QWidget):
 
     def _tick(self) -> None:
         # Il tempo vero, non quello nominale del timer. Con l'intervallo
-        # dichiarato l'apertura durava piu' dei due secondi e mezzo
-        # promessi: se la finestra e' occupata i fotogrammi arrivano in
-        # ritardo, e contarli invece di guardare l'orologio allunga la
-        # coreografia (misurato: 3 secondi reali per 2,3 di animazione).
-        # Il tetto serve a non fare un salto se il processo si e' fermato.
+        # dichiarato l'apertura durava piu' dei secondi promessi: se la
+        # finestra e' occupata i fotogrammi arrivano in ritardo, e
+        # contarli invece di guardare l'orologio allunga la coreografia
+        # (misurato: 3 secondi reali per 2,3 di animazione). Il tetto
+        # serve a non fare un salto se il processo si e' fermato.
         adesso = time.monotonic()
         dt = min(0.12, max(0.0, adesso - self._ultimo)) if self._ultimo else 0.022
         self._ultimo = adesso
@@ -283,12 +386,22 @@ class VoltoUmano(QWidget):
             if self._p <= 0.0:
                 # Finita la chiusura si spegne del tutto: nascosto, il
                 # widget non riceve piu' paintEvent e non costa niente.
+                # Dietro c'e' gia' la massa, che ui.py ha rimesso
+                # visibile all'inizio della chiusura, nello stesso punto
+                # in cui questa sfera si e' appena fermata.
                 self._verso = 0.0
                 self._acceso = False
                 self._timer.stop()
                 self.silence_voice()
+                self._buffer = None
                 self.hide()
                 return
+
+        # La sfera gira finche' e' una sfera, e si ferma diventando
+        # corpo. Si accumula l'angolo invece di ricalcolarlo: scalare la
+        # velocita' e' una frenata, scalare l'angolo sarebbe un salto
+        # indietro.
+        self._giro += dt * 1.5 * (1.0 - self.formata)
 
         raw = self._voice_q.popleft() if self._voice_q else 0.0
         target = min(1.0, (raw * VOICE_GAIN) ** VOICE_CURVE) if raw > 0 else 0.0
@@ -306,7 +419,18 @@ class VoltoUmano(QWidget):
         if self._timer.interval() != voluta:
             self._timer.setInterval(voluta)
 
+    # ───────────────────────────────────────────────── le due frazioni
+
+    @property
+    def scesa(self) -> float:
+        return scesa(self._p)
+
+    @property
+    def formata(self) -> float:
+        return formata(self._p)
+
     def resizeEvent(self, a0: QResizeEvent | None) -> None:
+        self._buffer = None            # il buffer si ricrea alla misura giusta
         super().resizeEvent(a0)
 
     # ────────────────────────────────────────────────────────── disegno
@@ -315,10 +439,6 @@ class VoltoUmano(QWidget):
         w, h = self.width(), self.height()
         if w <= 2 or h <= 2:
             return
-
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0))
 
         # La scala si ricava dall'ingombro vero della figura, non da una
         # frazione a occhio: cosi' la testa non finisce fuori dal bordo
@@ -329,18 +449,56 @@ class VoltoUmano(QWidget):
         cy = h / 2.0 + scala * (Y_ALTO + Y_BASE) / 2.0
         base_y = cy - Y_BASE * scala
 
+        # I punti vanno su un buffer che si ripulisce solo in parte: e'
+        # quella la scia. Il nucleo e le scritte no, che sono fermi e si
+        # accumulerebbero fino a bruciare di bianco.
+        buf = self._tela(w, h)
+        bp = QPainter(buf)
+        bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, self._velo_scia()))
+        self._figura(bp, cx, cy, scala)
+        bp.end()
+
+        p = QPainter(self)
+        p.drawImage(0, 0, buf)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self._proiettore(p, cx, base_y, scala)
-        self._figura(p, cx, cy, scala)
+        # Il viso si accende per ultimo: prima deve esserci una testa su
+        # cui accenderlo, o resta una macchia calda sospesa.
+        nucleo = max(0.0, min(1.0, (self._p - 0.78) / 0.22))
+        if nucleo > 0.02:
+            self._nucleo(p, cx, cy, scala, nucleo)
         self._etichette(p, w, h)
         p.end()
+
+    def _tela(self, w: int, h: int) -> QImage:
+        """Il buffer della scia, alla misura dello schermo vero."""
+        dpr = self.devicePixelRatioF()
+        buf = self._buffer
+        if (buf is None or buf.width() != int(w * dpr)
+                or buf.height() != int(h * dpr)):
+            buf = QImage(int(w * dpr), int(h * dpr), QImage.Format.Format_RGB32)
+            buf.setDevicePixelRatio(dpr)
+            buf.fill(QColor(0, 0, 0))
+            self._buffer = buf
+        return buf
+
+    def _velo_scia(self) -> int:
+        return velo_scia(self._p, self._timer.interval() / RIFERIMENTO_MS)
 
     # ---------------------------------------------------------------- pezzi
 
     def _proiettore(self, p: QPainter, cx: float, cy: float,
                     scala: float) -> None:
-        """Il punto di luce da cui esce tutto, con il suo alone."""
-        # Piu' forte durante l'apertura: e' lui che sta proiettando.
-        forza = 0.35 + 0.65 * (1.0 - self._p) + self._voice * 0.25
+        """Il punto di luce sotto la figura.
+
+        Non c'e' dall'inizio: si accende mentre la sfera scende verso di
+        lui, come se fosse lei ad accenderlo arrivando.
+        """
+        forza = self.scesa * (0.40 + 0.60 * (1.0 - self.formata)
+                              + self._voice * 0.25)
+        if forza <= 0.02:
+            return
         raggio = scala * (0.10 + 0.05 * forza)
         g = QRadialGradient(QPointF(cx, cy), raggio)
         g.setColorAt(0.0, _bianco(min(0.95, 0.55 * forza)))
@@ -352,36 +510,47 @@ class VoltoUmano(QWidget):
 
     def _posizioni(self, cx: float, cy: float, scala: float
                    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Dove sta ogni punto adesso: fra la spirale e la figura."""
-        # Avanzamento per punto: chi ha ritardo alto parte dopo, e con
-        # SFASAMENTO tutti arrivano comunque entro p = 1.
-        av = np.clip(
-            (self._p * (1.0 + SFASAMENTO) - _F["ritardo"] * SFASAMENTO)
-            / max(1e-6, 1.0 - 0.0),
-            0.0, 1.0)
-        av = av * av * (3.0 - 2.0 * av)      # smoothstep: parte e arriva piano
+        """Dove sta ogni punto adesso: fra la sfera che scende e il busto."""
+        scesa = self.scesa
+        formata = self.formata
 
-        # --- la spirale attorno al proiettore -------------------------
-        giro = self._t * 1.35
-        ang = _F["ang0"] + giro + _F["u"] * 5.5
-        rag = 0.18 + 0.72 * np.sqrt(_F["u"])
-        sx = np.cos(ang) * rag
-        sz = np.sin(ang) * rag * 0.55
-        # Il vortice sta appena sopra il proiettore e si alza un po'
-        # verso l'esterno: visto in prospettiva e' l'anello obliquo che
-        # nel video precede la figura.
-        sy = Y_BASE + 0.06 + 0.42 * _F["u"] + 0.07 * np.sin(ang * 2.0)
+        # --- la sfera: da dov'era la massa a dove si raccoglie --------
+        if self._sfera is not None:
+            sx_px, sy_px, r_px = self._sfera
+            partenza_x = (sx_px - cx) / scala
+            partenza_y = (cy - sy_px) / scala
+            partenza_r = r_px / scala
+        else:
+            partenza_x, partenza_y, partenza_r = 0.0, 0.30, 0.42
 
-        # --- la figura, con il respiro --------------------------------
+        centro_x = partenza_x * (1.0 - scesa)
+        centro_y = partenza_y + (Y_RACCOLTA - partenza_y) * scesa
+        raggio = partenza_r + (RAGGIO_RACCOLTA - partenza_r) * scesa
+
+        # Il rumore la deforma come deforma la massa normale, e si calma
+        # mentre diventa un corpo: un busto che ondeggia sarebbe
+        # gelatina.
+        rr = raggio * (1.0 + _rumore(self._t) * DEFORMAZIONE * (1.0 - formata))
+        sx = centro_x + _F["ux"] * rr
+        sy = centro_y + _F["uy"] * rr
+        sz = _F["uz"] * rr
+
+        # --- il busto, con il respiro ---------------------------------
         respiro = 1.0 + 0.012 * np.sin(self._t * 1.1) + self._voice * 0.035
         fx, fy, fz = _F["x"] * respiro, _F["y"], _F["z"] * respiro
+
+        # Avanzamento per punto: chi ha ritardo alto parte dopo, e con
+        # SFASAMENTO arrivano comunque tutti quando la forma e' finita.
+        av = np.clip(formata * (1.0 + SFASAMENTO) - _F["ritardo"] * SFASAMENTO,
+                     0.0, 1.0)
+        av = av * av * (3.0 - 2.0 * av)      # smoothstep: parte e arriva piano
 
         x = sx + (fx - sx) * av
         y = sy + (fy - sy) * av
         z = sz + (fz - sz) * av
 
-        # --- rotazione lenta, come chi sta fermo ma non e' una statua --
-        ry = 0.22 * np.sin(self._t * 0.23)
+        # --- rotazione: gira da sfera, oscilla appena da busto --------
+        ry = self._giro + 0.22 * np.sin(self._t * 0.23) * formata
         cos_y, sin_y = np.cos(ry), np.sin(ry)
         rx = x * cos_y - z * sin_y
         rz = x * sin_y + z * cos_y
@@ -404,52 +573,51 @@ class VoltoUmano(QWidget):
             punto.setX(x)
             punto.setY(y)
 
-        # Quanto la figura e' "formata": righe e nucleo compaiono solo
-        # quando c'e' una figura su cui stare.
-        forma = max(0.0, min(1.0, (self._p - 0.62) / 0.30))
+        formata = self.formata
+        # Le righe si vedono quando sono righe di qualcosa: paralleli
+        # sulla sfera, fasce sul busto. Nel mezzo, mentre i punti sono in
+        # volo, collegarli disegnerebbe una rete che non esiste.
+        anelli = max(1.0 - min(1.0, self._p / FORMA), formata ** 1.5)
         velo = _F["velo"]
 
-        # --- anelli orizzontali ---------------------------------------
-        if forma > 0.02:
+        if anelli > 0.02:
             for a, b in _BORDI:
                 d = float(prof[a:b].mean())
-                alpha = (0.025 + d * 0.115) * forma * float(velo[a])
+                # La dissolvenza in basso vale sul busto; sulla sfera no,
+                # che in basso ha il suo polo e non deve sbiadire.
+                giu = 1.0 - (1.0 - float(velo[a])) * formata
+                alpha = (0.025 + d * 0.115) * anelli * giu
                 if alpha < 0.012:
                     continue
                 p.setPen(QPen(_bianco(alpha), 0.8))
-                poli = QPolygonF(punti[a:b] + [punti[a]])
-                p.drawPolyline(poli)
+                p.drawPolyline(QPolygonF(punti[a:b] + [punti[a]]))
 
         # --- i punti, in cinque fasce di profondita' ------------------
-        # Cinque chiamate invece di duemila: come per la mesh, e' la
+        # Cinque chiamate invece di mille: come per la mesh, e' la
         # differenza fra un widget che costa niente e uno che si sente.
         glow = self._voice * 0.22
+        # Massimo a meta' strada: li' i punti sono polvere in aria, non
+        # superficie di qualcosa, e stanno piu' fiochi.
+        in_volo = 1.0 - abs(1.0 - 2.0 * formata)
         fasce = np.clip((prof * 5.0).astype(int), 0, 4)
         for fascia in range(5):
             (idx,) = np.nonzero(fasce == fascia)
             if idx.size == 0:
                 continue
             d = (fascia + 0.5) / 5.0
-            # In volo i punti sono piu' fiochi: sono ancora polvere.
-            vivo = 0.35 + 0.65 * forma
+            vivo = 1.0 - 0.35 * in_volo
             pen = QPen(_bianco((0.10 + d * 0.62 + glow) * vivo), 0.8 + d * 2.6)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawPoints(QPolygonF([punti[i] for i in idx.tolist()]))
 
-        # Il viso si accende solo a figura fatta: accenderlo prima
-        # lasciava una macchia calda sospesa sopra una nuvola di punti.
-        nucleo = max(0.0, min(1.0, (self._p - 0.80) / 0.20))
-        if nucleo > 0.02:
-            self._nucleo(p, cx, cy, scala, nucleo)
-
     def _nucleo(self, p: QPainter, cx: float, cy: float, scala: float,
-                forma: float) -> None:
+                forza_base: float) -> None:
         """Il calore dove starebbe il viso, e i fili lungo il collo."""
         # Respira sempre un po' anche in silenzio: una luce fissa sembra
         # un LED, una che si muove sembra qualcosa di vivo.
         battito = 0.55 + 0.18 * np.sin(self._t * 1.6) + self._voice * 0.62
-        forza = float(np.clip(battito, 0.0, 1.35)) * forma
+        forza = float(np.clip(battito, 0.0, 1.35)) * forza_base
 
         vx = cx
         vy = cy - 0.50 * scala               # il viso, poco sotto la fronte
@@ -473,7 +641,6 @@ class VoltoUmano(QWidget):
             p.setPen(QPen(_ambra(0.42 * forza), 1.1))
             p.drawLine(QPointF(vx - largo, yy), QPointF(vx + largo, yy))
 
-        # I fili lungo il collo: l'energia che sale dal proiettore.
         # Verticali, non a raggiera: sono fili di energia che salgono dal
         # proiettore lungo il collo, non un ventaglio.
         for i in range(5):
@@ -490,6 +657,10 @@ class VoltoUmano(QWidget):
         centrata le finiva addosso. Nel video di riferimento stanno
         anche loro a destra, all'altezza del viso.
         """
+        vivo = max(0.0, min(1.0, (self._p - 0.6) * 2.5))
+        if vivo <= 0.02:
+            return
+
         if self._font_stato is None:
             # Import differito: ui.py importa questo modulo, e chiedere
             # qui il carattere al momento del primo disegno evita di
@@ -498,10 +669,6 @@ class VoltoUmano(QWidget):
             self._font_stato = mono(8, QFont.Weight.Normal, 2.2)
 
         p.setFont(self._font_stato)
-        vivo = max(0.0, min(1.0, (self._p - 0.5) * 2.0))
-        if vivo <= 0.02:
-            return
-
         x = w * 0.74
         y = h * 0.42
         larghezza = w - x - 12
@@ -523,10 +690,11 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     v = VoltoUmano()
-    v.resize(900, 900)
+    v.resize(900, 760)
     v.setStyleSheet("background: #000;")
     v.show()
-    v.apri()
+    # Come la chiama ui.py: la massa sta in alto al centro.
+    v.apri(450.0, 230.0, 150.0)
     v.set_stato("in ascolto")
 
     # Un finto inviluppo vocale, per vedere il nucleo muoversi.

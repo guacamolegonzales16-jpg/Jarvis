@@ -205,11 +205,50 @@ check("il collo e' il punto piu' stretto", collo < testa and collo < spalle,
       f"({collo:.2f})")
 check("le righe sono una per altezza", len(ui_volto._BORDI) >= 25,
       f"({len(ui_volto._BORDI)})")
-check("nessun punto parte dalla figura: l'apertura ha una spirale",
-      bool(np.all(ui_volto._F["u"] >= 0.0) and np.all(ui_volto._F["u"] <= 1.0)))
 check("i ritardi di arrivo coprono tutta l'apertura",
       float(ui_volto._F["ritardo"].min()) < 0.25
       and float(ui_volto._F["ritardo"].max()) > 0.75)
+
+
+# --- la sfera di partenza, che e' la massa dell'HUD -------------------
+# Gli stessi punti devono stare anche su una sfera: e' quella la forma
+# da cui partono, ed e' per questo che la trasformazione si legge come
+# una cosa sola che cambia invece di due animazioni attaccate.
+ux, uy, uz = ui_volto._F["ux"], ui_volto._F["uy"], ui_volto._F["uz"]
+raggi = np.sqrt(ux * ux + uy * uy + uz * uz)
+check("i punti stanno anche su una sfera di raggio uno",
+      bool(np.all(np.abs(raggi - 1.0) < 1e-9)),
+      f"(da {raggi.min():.3f} a {raggi.max():.3f})")
+check("la sfera e' piena: dal polo nord al polo sud",
+      float(uy.max()) > 0.95 and float(uy.min()) < -0.95)
+
+# Nessun punto deve attraversare la figura per andare al suo posto: sulla
+# sfera e sul busto sta dalla stessa parte, perche' conserva l'angolo.
+sopra_busto = ui_volto._F["x"] * ux + ui_volto._F["z"] * uz
+check("ogni punto resta nel suo quadrante", bool(np.all(sopra_busto >= -1e-9)))
+
+# La riga piu' alta del busto e' il polo nord della sfera: sono le
+# stesse righe, e sono loro a fare i paralleli mentre scende.
+prima_riga = slice(*ui_volto._BORDI[0])
+check("la prima riga del busto e' il polo della sfera",
+      float(uy[prima_riga].min()) > 0.9)
+
+# Dove si raccoglie, prima di aprirsi: sopra il proiettore e piu'
+# piccola di come e' arrivata.
+check("la palla si raccoglie sopra il punto di luce",
+      ui_volto.Y_BASE < ui_volto.Y_RACCOLTA < ui_volto.Y_BASSO)
+check("e si stringe", ui_volto.RAGGIO_RACCOLTA < 0.3)
+
+# Le due frazioni della coreografia: la discesa comincia subito, la
+# forma comincia prima che la discesa sia finita (se no si vedrebbe una
+# pausa in mezzo), e finiscono entrambe dentro l'apertura.
+scesa, formata, velo = ui_volto.scesa, ui_volto.formata, ui_volto.velo_scia
+check("a inizio apertura non e' ancora scesa", scesa(0.0) == 0.0 and formata(0.0) == 0.0)
+check("la forma parte mentre la palla scende ancora",
+      scesa(ui_volto.FORMA) < 1.0 and formata(ui_volto.FORMA) == 0.0)
+check("a fine apertura e' tutto arrivato", scesa(1.0) == 1.0 and formata(1.0) == 1.0)
+check("il velo diventa pieno a figura fatta", velo(1.0) == 255)
+check("e lascia la scia mentre si muove", velo(0.2) < 160, f"({velo(0.2)})")
 
 
 # ── 8. l'aggancio in VoidLive ────────────────────────────────────────
