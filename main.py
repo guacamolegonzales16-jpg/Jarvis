@@ -688,9 +688,10 @@ TOOL_DECLARATIONS = [
             "aprirlo, cercare qualcosa, aprire un profilo o un video, "
             "passare al video successivo, mettere in pausa, togliere "
             "l'audio, mettere mi piace, vedere le proprie analitiche. "
-            "L'azione 'analytics' legge i numeri da sola e ci mette 10-15 "
-            "secondi: avvisa l'utente prima di chiamarla, e poi riferisci "
-            "solo i numeri che ti restituisce, mai altri. Dopo l'azione "
+            "L'azione 'analytics' apre la pagina e risponde subito; i numeri "
+            "arrivano dopo, in un messaggio a parte che comincia con "
+            "[ANALITICHE]. Quando lo ricevi riferisci solo quei numeri, mai "
+            "altri, e non inventarne nessuno mentre aspetti. Dopo l'azione "
             "'describe' chiama screen_process per guardare lo schermo."
         ),
         "parameters": {
@@ -1715,6 +1716,41 @@ class VoidLive:
             elif name == "reminder":
                 r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
                 result = r or "Reminder set."
+
+            elif (name == "tiktok_control"
+                  and str(args.get("action", "")).lower() == "analytics"):
+                # Due tempi, come per la vista. Aprire la pagina e
+                # immediato; leggerne i numeri no, perche TikTok Studio
+                # deve caricarli e poi Gemini deve trascriverli. Fatto
+                # tutto dentro la chiamata, V.O.I.D. restava muto per
+                # dieci secondi: finche uno strumento non risponde, il
+                # modello non parla. Qui risponde subito, e i numeri
+                # arrivano da soli appena ci sono.
+                apertura = await loop.run_in_executor(
+                    None, lambda: tiktok_control(parameters=args, player=self.ui))
+
+                async def _analitiche_tiktok():
+                    testo = await loop.run_in_executor(
+                        None, lambda: tiktok_control(
+                            parameters={"action": "analytics_leggi"}, player=self.ui))
+                    # A schermo oltre che a voce: "leggimela e fammela
+                    # vedere" sono due richieste, non una.
+                    if testo:
+                        self.ui.show_content("TIKTOK — ANALITICHE", testo)
+                    if self.session:
+                        try:
+                            await self.session.send_realtime_input(
+                                text=f"[ANALITICHE] {testo}")
+                        except Exception as e:
+                            print(f"[tiktok] invio analitiche fallito: {e}")
+
+                in_sottofondo(_analitiche_tiktok(), "analitiche-tiktok")
+                result = (
+                    f"{apertura} Di' subito UNA frase breve nella lingua "
+                    "dell'utente, del tipo 'apro le analitiche, un momento'. "
+                    "I numeri arrivano nel messaggio successivo: non "
+                    "inventarne nessuno adesso."
+                )
 
             elif name == "tiktok_control":
                 result = await loop.run_in_executor(

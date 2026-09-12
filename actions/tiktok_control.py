@@ -511,7 +511,11 @@ def _confronta(periodo: str, misure: dict[str, int | None],
             continue
         delta = ora - prima
         if delta == 0:
-            variazioni.append(f"{etichetta} fermi")
+            # "senza variazioni" e non "fermi": le etichette sono maschili
+            # e femminili (i commenti, le visualizzazioni), e una formula
+            # sola che vada bene per tutte evita di far dire a V.O.I.D.
+            # "visualizzazioni fermi".
+            variazioni.append(f"{etichetta} senza variazioni")
             continue
         segno = "+" if delta > 0 else "-"
         quanti = f"{abs(delta):,}".replace(",", ".")
@@ -573,11 +577,18 @@ def _storico(periodo: str | None, quante: int = 10) -> str:
 # legge niente, non si salva niente. Un numero che manca e'
 # un'informazione; uno inventato e' un danno.
 
-_MODELLO_LETTURA = "gemini-3.5-flash"
+# Il piu' leggero per primo: sullo stesso scatto ha letto gli stessi
+# numeri del modello grande in 2,6 secondi invece di 3,5. Il secondo
+# entra in gioco solo se il primo dice di vedere la pagina carica e
+# non ne cava nemmeno un numero.
+_MODELLI_LETTURA = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
 
-# Prima di ogni tentativo: TikTok Studio disegna la pagina subito e i
-# numeri qualche secondo dopo, quindi il primo scatto aspetta di piu'.
-_ATTESE_LETTURA_S = (4.0, 3.0, 3.0)
+# Prima di ogni tentativo. TikTok Studio disegna la pagina subito e i
+# numeri qualche secondo dopo, ma quanto dopo cambia ogni volta:
+# misurato non pronto a 4 secondi e pronto a 13. Aspettare a lungo una
+# volta sola e' quindi la strategia sbagliata; si guarda presto e si
+# riprova, perche' e' il modello stesso a dire se la pagina e' carica.
+_ATTESE_LETTURA_S = (2.0, 2.5, 2.5, 3.0, 3.0)
 
 _ISTRUZIONI_LETTURA = (
     "Questa e' la fotografia di una finestra di TikTok. Se mostra le "
@@ -666,7 +677,7 @@ def _fotografa_finestra() -> bytes | None:
         return mss.tools.to_png(scatto.rgb, scatto.size)
 
 
-def _trascrivi(png: bytes) -> dict | str:
+def _trascrivi(png: bytes, modello: str) -> dict | str:
     """I valori letti dalla fotografia, o il motivo per cui non ci sono."""
     from google import genai
     from google.genai import types as gt
@@ -681,7 +692,7 @@ def _trascrivi(png: bytes) -> dict | str:
     # parta, e la richiesta trova il client già chiuso: provato.
     client = genai.Client(api_key=chiave)
     risposta = client.models.generate_content(
-        model=_MODELLO_LETTURA,
+        model=modello,
         contents=[gt.Part.from_bytes(data=png, mime_type="image/png"),
                   _ISTRUZIONI_LETTURA],
         config=gt.GenerateContentConfig(
@@ -711,15 +722,26 @@ def _leggi_analitiche() -> tuple[dict | None, str]:
         if png is None:
             motivo = "non ho trovato la finestra di TikTok"
             continue
-        try:
-            dati = _trascrivi(png)
-        except Exception as e:
-            return None, f"la lettura e' fallita ({type(e).__name__}: {e})"
-        if isinstance(dati, str):
-            motivo = dati
+        dati = None
+        for modello in _MODELLI_LETTURA:
+            try:
+                esito = _trascrivi(png, modello)
+            except Exception as e:
+                return None, f"la lettura e' fallita ({type(e).__name__}: {e})"
+            if isinstance(esito, str):
+                motivo = esito
+                break
+            print(f"[tiktok] lettura {tentativo} con {modello}: {esito}")
+            dati = esito
+            vede_ma_non_legge = (esito.get("pagina_analitiche")
+                                 and esito.get("caricata")
+                                 and all(_numero(esito.get(c)) is None
+                                         for c in _MISURE))
+            if not vede_ma_non_legge:
+                break
+        if dati is None:
             continue
 
-        print(f"[tiktok] lettura {tentativo}: {dati}")
         if not dati.get("pagina_analitiche"):
             motivo = "nella finestra non c'e' la pagina delle analitiche"
         elif not dati.get("caricata"):
@@ -806,14 +828,22 @@ def tiktok_control(
         return "Ho aperto il video."
 
     # ── le analitiche: le legge il codice, non la voce (vedi sopra) ──
+    # In due tempi, e main.py li mette in fila: "analytics" apre la
+    # pagina e torna subito, "analytics_leggi" fa il lavoro lento. Prima
+    # erano una cosa sola, e V.O.I.D. restava muto per i sette-quindici
+    # secondi in cui la pagina caricava e Gemini trascriveva: finche' uno
+    # strumento non risponde, il modello non parla.
     if azione == "analytics":
         if not _apri(f"{_BASE}/tiktokstudio/analytics"):
             return "Non sono riuscito ad aprire le analitiche."
+        return "Ho aperto le analitiche del tuo profilo su TikTok Studio."
+
+    if azione in ("analytics_leggi", "analytics_read"):
         dati, motivo = _leggi_analitiche()
         if dati is None:
-            return (f"Ho aperto le analitiche ma non le ho segnate: {motivo}. "
-                    "Non ho salvato niente. Non riferire nessun numero: "
-                    "di' all'utente che non sono riuscito a leggerli.")
+            return (f"Non ho segnato le analitiche: {motivo}. Non ho "
+                    "salvato niente. Non riferire nessun numero: di' "
+                    "all'utente che non sono riuscito a leggerli.")
         grezzo = str(dati.get("periodo") or "").strip()
         periodo = _normalizza_periodo(grezzo) if grezzo else "periodo non letto"
         misure = {c: _numero(dati.get(c)) for c in _MISURE}
