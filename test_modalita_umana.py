@@ -187,8 +187,11 @@ print("\n[7] la figura")
 import ui_volto  # noqa: E402
 
 x, y, z = ui_volto._F["x"], ui_volto._F["y"], ui_volto._F["z"]
-check("ha un migliaio di punti, non centomila",
-      600 < ui_volto._N_PUNTI < 3000, f"({ui_volto._N_PUNTI})")
+# Qualche migliaio: la figura e' una polvere, e con meno punti diventa
+# una sagoma rada. Il tetto resta: disegnati come sprite in una chiamata
+# sola, 5000 punti costano circa 4 ms a fotogramma; centomila no.
+check("ha qualche migliaio di punti, non centomila",
+      2000 < ui_volto._N_PUNTI < 8000, f"({ui_volto._N_PUNTI})")
 check("tutti dentro l'inquadratura",
       bool(np.all(np.abs(x) <= 1.0) and np.all(np.abs(z) <= 1.0)
            and y.min() >= ui_volto.Y_BASSO - 1e-9
@@ -233,10 +236,11 @@ prima_riga = slice(*ui_volto._BORDI[0])
 check("la prima riga del busto e' il polo della sfera",
       float(uy[prima_riga].min()) > 0.9)
 
-# Dove si raccoglie, prima di aprirsi: sopra il proiettore e piu'
-# piccola di come e' arrivata.
-check("la palla si raccoglie sopra il punto di luce",
-      ui_volto.Y_BASE < ui_volto.Y_RACCOLTA < ui_volto.Y_BASSO)
+# Dove si raccoglie, prima di aprirsi: dentro la parte visibile della
+# figura, dove poi nasce il busto. Sotto la figura adesso c'e' il bordo
+# del riquadro: raccolta li', la palla sparirebbe fuori schermo.
+check("la palla si raccoglie dentro l'inquadratura",
+      ui_volto.Y_TAGLIO < ui_volto.Y_RACCOLTA < ui_volto.Y_ALTO)
 check("e si stringe", ui_volto.RAGGIO_RACCOLTA < 0.3)
 
 # Le due frazioni della coreografia: la discesa comincia subito, la
@@ -249,6 +253,109 @@ check("la forma parte mentre la palla scende ancora",
 check("a fine apertura e' tutto arrivato", scesa(1.0) == 1.0 and formata(1.0) == 1.0)
 check("il velo diventa pieno a figura fatta", velo(1.0) == 255)
 check("e lascia la scia mentre si muove", velo(0.2) < 160, f"({velo(0.2)})")
+
+
+# --- come appare a riposo ----------------------------------------------
+# La figura e' fatta solo di particelle: tutto quello che la rende un
+# busto e non una nuvola sta nei numeri qui sotto.
+print("\n[7b] la figura a riposo")
+
+alpha, dim = ui_volto._F["alpha"], ui_volto._F["dim"]
+check("opacita' fra 0.3 e 1", float(alpha.min()) >= 0.3 - 1e-9
+      and float(alpha.max()) <= 1.0 + 1e-9 and float(alpha.max() - alpha.min()) > 0.6,
+      f"({alpha.min():.2f}-{alpha.max():.2f})")
+check("dimensioni fra 1 e 4 pixel", float(dim.min()) >= 1.0 and float(dim.max()) <= 4.0,
+      f"({dim.min():.2f}-{dim.max():.2f})")
+check("e soprattutto piccole: e' una polvere", float(np.median(dim)) < 2.2,
+      f"(mediana {np.median(dim):.2f})")
+
+# La luce viene da sinistra: da quella parte ci sono piu' punti, e piu'
+# grandi e pieni.
+peso = alpha * dim
+sinistra = float(peso[x < 0].sum() / peso[x > 0].sum())
+check("il lato sinistro e' piu' luminoso del destro", sinistra > 1.5,
+      f"({sinistra:.2f} volte)")
+
+# La forma si legge per sottrazione: i bordi della silhouette sono piu'
+# fitti del centro, sulla testa e sul petto. Densita' per unita' di
+# larghezza vista di fronte.
+for nome, basso, alto_y in (("sulla testa", 0.30, 0.75), ("sul petto", -0.44, -0.10)):
+    sel = (y > basso) & (y < alto_y)
+    rx_sel, _ = ui_volto._profilo(y[sel])
+    u = np.abs(x[sel]) / np.maximum(rx_sel, 1e-6)
+    bordo = (u > 0.75).sum() / 0.25
+    centro = max(1, (u < 0.35).sum()) / 0.35
+    check(f"{nome} il bordo e' piu' fitto del centro", bordo > centro * 2.0,
+          f"({bordo / centro:.1f} volte)")
+
+from PyQt6.QtGui import QColor, QImage, QPainter  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+v = ui_volto.VoltoUmano()
+L, A = 960, 336
+cx_v, cy_v, scala_v = ui_volto.inquadratura(L, A)
+check("centrata in orizzontale", abs(cx_v - L / 2) < 1e-9)
+
+v._voice = 0.0
+v._t = 0.0
+px, py = v._riposo(L, A, cx_v, cy_v, scala_v)
+check("la testa sta dentro, sotto il bordo alto", float(py.min()) > 0.0,
+      f"({py.min():.0f} px)")
+check("il petto esce dal bordo in basso", float(py.max()) > A,
+      f"({py.max():.0f} px su {A})")
+
+respiri = []
+for t in np.linspace(0.0, ui_volto.RESPIRO_PERIODO_S, 201):
+    v._t = float(t)
+    respiri.append(v._respiro())
+check("il respiro va da 1.00 a 1.02",
+      abs(min(respiri) - 1.00) < 1e-3 and abs(max(respiri) - 1.02) < 1e-3,
+      f"({min(respiri):.4f}-{max(respiri):.4f})")
+check("e torna uguale dopo un ciclo", abs(respiri[0] - respiri[-1]) < 1e-9)
+
+tremolio = 0.0
+for t in np.linspace(0.0, 30.0, 150):
+    v._t = float(t)
+    jx, jy = v._tremolio()
+    tremolio = max(tremolio, float(np.abs(jx).max()), float(np.abs(jy).max()))
+check("il tremolio resta entro 2 pixel", 1.0 <= tremolio <= 2.0 + 1e-9,
+      f"({tremolio:.2f} px)")
+
+# Nessuna rotazione: tolto il tremolio, a un ciclo di respiro di distanza
+# ogni punto e' esattamente dov'era.
+def _senza_tremolio(t: float) -> tuple[np.ndarray, np.ndarray]:
+    v._t = t
+    qx, qy = v._riposo(L, A, cx_v, cy_v, scala_v)
+    jx, jy = v._tremolio()
+    return qx - jx, qy - jy
+
+ax, ay = _senza_tremolio(0.7)
+bx, by = _senza_tremolio(0.7 + ui_volto.RESPIRO_PERIODO_S)
+check("a riposo non gira e non si sposta",
+      bool(np.allclose(ax, bx, atol=1e-6) and np.allclose(ay, by, atol=1e-6)))
+
+# Su nero pieno, e solo bianco: un fotogramma vero, disegnato. L'etichetta
+# di stato a destra e' ambra di proposito e sta fuori dalla figura.
+v._acceso, v._p, v._verso = True, 1.0, 0.0
+foto = QImage(L, A, QImage.Format.Format_RGB32)
+foto.fill(QColor(255, 0, 0))
+pittore = QPainter(foto)
+v.disegna(pittore, L, A)
+pittore.end()
+angoli = [foto.pixelColor(0, 0), foto.pixelColor(L - 1, 0), foto.pixelColor(0, A - 1)]
+check("lo sfondo e' nero pieno",
+      all((c.red(), c.green(), c.blue()) == (0, 0, 0) for c in angoli))
+colorati = accesi = 0
+for yy in range(0, A, 2):
+    for xx in range(0, int(L * 0.70), 2):
+        c = foto.pixelColor(xx, yy)
+        if c.red() or c.green() or c.blue():
+            accesi += 1
+            if max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) > 1:
+                colorati += 1
+check("la figura c'e'", accesi > 2000, f"({accesi} pixel campionati accesi)")
+check("ed e' solo bianca, nessun colore", colorati == 0, f"({colorati} colorati)")
 
 
 # ── 8. l'aggancio in VoidLive ────────────────────────────────────────
