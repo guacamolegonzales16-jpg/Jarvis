@@ -1,0 +1,383 @@
+"""
+test_classeviva.py
+-------------------
+Verifica il registro ClasseViva senza entrare in nessun registro vero: il
+server e' finto (httpx.MockTransport), ma le chiamate passano dallo stesso
+percorso reale — intestazioni dell'app, login, token, rinnovo, errori.
+
+Le cose che si provano qui sono quelle che a occhio non si vedono: che un
+voto blu non entri nella media, che "italiano" trovi "LINGUA E LETTERATURA
+ITALIANA", che un token scaduto si rinnovi da solo invece di far dire a
+V.O.I.D. "password sbagliata", e che la password non finisca mai in un
+messaggio letto ad alta voce.
+
+Uso:
+    python test_classeviva.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+import actions.classeviva_control as CV
+from core.console import assicura_utf8
+
+# Prima di qualunque print: i messaggi hanno emoji.
+assicura_utf8()
+
+ok = fail = 0
+
+
+def check(label: str, cond: bool, extra: str = "") -> None:
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+def titolo(t: str) -> None:
+    print(f"\n── {t} " + "─" * max(0, 56 - len(t)))
+
+
+PASSWORD = "Segretissima!42"
+OGGI = date.today()
+
+
+def g(n: int) -> str:
+    return (OGGI + timedelta(days=n)).isoformat()
+
+
+VOTI = [
+    {"evtId": 1, "subjectDesc": "MATEMATICA", "evtDate": g(-10), "decimalValue": 5.0,
+     "displayValue": "5", "color": "red", "canceled": False, "periodPos": 1,
+     "componentDesc": "Scritto", "weightFactor": 1, "notesForFamily": ""},
+    {"evtId": 2, "subjectDesc": "MATEMATICA", "evtDate": g(-3), "decimalValue": 8.25,
+     "displayValue": "8+", "color": "green", "canceled": False, "periodPos": 1,
+     "componentDesc": "Orale", "weightFactor": 1,
+     "notesForFamily": "<b>Ottima</b> interrogazione &amp; esposizione"},
+    # Blu: il docente l'ha segnato come non conteggiato.
+    {"evtId": 3, "subjectDesc": "MATEMATICA", "evtDate": g(-1), "decimalValue": 2.0,
+     "displayValue": "2", "color": "blue", "canceled": False, "periodPos": 1,
+     "componentDesc": "Pratico", "weightFactor": 1},
+    # Annullato: non deve comparire da nessuna parte.
+    {"evtId": 4, "subjectDesc": "MATEMATICA", "evtDate": g(-2), "decimalValue": 1.0,
+     "displayValue": "1", "color": "red", "canceled": True, "periodPos": 1,
+     "componentDesc": "Scritto", "weightFactor": 1},
+    {"evtId": 5, "subjectDesc": "LINGUA E LETTERATURA ITALIANA", "evtDate": g(-5),
+     "decimalValue": 6.0, "displayValue": "6", "color": "green", "canceled": False,
+     "periodPos": 1, "componentDesc": "Scritto", "weightFactor": 2},
+    {"evtId": 6, "subjectDesc": "LINGUA E LETTERATURA ITALIANA", "evtDate": g(-4),
+     "decimalValue": 9.0, "displayValue": "9", "color": "green", "canceled": False,
+     "periodPos": 2, "componentDesc": "Orale", "weightFactor": 1},
+    {"evtId": 7, "subjectDesc": "SCIENZE MOTORIE E SPORTIVE", "evtDate": g(-6),
+     "decimalValue": None, "displayValue": "ottimo", "color": "blue", "canceled": False,
+     "periodPos": 1, "componentDesc": "", "weightFactor": 1},
+]
+
+AGENDA = [
+    {"evtId": 10, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(1)}T08:00:00+02:00",
+     "subjectDesc": "MATEMATICA", "notes": "Esercizi 4-12 pag. 88", "authorName": "ROSSI MARIO"},
+    {"evtId": 11, "evtCode": "AGNT", "evtDatetimeBegin": f"{g(3)}T09:00:00+02:00",
+     "subjectDesc": "LINGUA INGLESE", "notes": "Verifica scritta unità 3", "authorName": "BIANCHI ANNA"},
+    {"evtId": 12, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(3)}T10:00:00+02:00",
+     "subjectDesc": "STORIA", "notes": "Studiare cap. 5", "authorName": "VERDI LUCA"},
+    {"evtId": 13, "evtCode": "AGNT", "evtDatetimeBegin": f"{g(2)}T08:00:00+02:00",
+     "subjectDesc": None, "notes": "Uscita didattica al museo", "authorName": "PRESIDENZA"},
+    # Fuori dall'intervallo chiesto: il server finto la manda lo stesso,
+    # come a volte fa quello vero con gli eventi a cavallo.
+    {"evtId": 14, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(40)}T08:00:00+02:00",
+     "subjectDesc": "FISICA", "notes": "Relazione laboratorio", "authorName": "NERI"},
+]
+
+
+class Registro:
+    """Il server finto. Conta le chiamate per poter dire cosa è successo."""
+
+    def __init__(self) -> None:
+        self.login = 0
+        self.richieste: list[httpx.Request] = []
+        self.token_valido = "tok-1"
+        self.scadenza = datetime.now().astimezone() + timedelta(hours=2)
+        self.rifiuta_token_una_volta = False
+        self.errore_server = False
+        self.caduto = False
+        self.choices = False
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        self.richieste.append(req)
+        if self.caduto:
+            raise httpx.ConnectError("rete giù", request=req)
+        if req.headers.get("Z-Dev-Apikey") != CV.INTESTAZIONI["Z-Dev-Apikey"]:
+            return httpx.Response(400, json={"error": "202:CvvRestApi/apikey.2: Z-Dev-Apikey"})
+        if self.errore_server:
+            return httpx.Response(503, text="Service Unavailable")
+        percorso = req.url.path
+        if percorso.endswith("/auth/login"):
+            corpo = json.loads(req.content)
+            if corpo["pass"] != PASSWORD:
+                return httpx.Response(422, json={"statusCode": 422,
+                                                 "error": "251:CvvRestApi/authentication failed",
+                                                 "info": "WrongCredentials:r"})
+            if self.choices and not corpo["ident"]:
+                return httpx.Response(200, json={"requestedAction": "C", "choices": [
+                    {"cid": "a", "ident": "G7654321Y", "name": "Genitore", "school": "Liceo"},
+                    {"cid": "b", "ident": "S1234567X", "name": "Studente", "school": "Liceo"}]})
+            self.login += 1
+            self.token_valido = f"tok-{self.login}"
+            return httpx.Response(200, json={
+                "ident": corpo["ident"] or "S1234567X", "firstName": "MARIO",
+                "lastName": "ROSSI", "token": self.token_valido,
+                "expire": self.scadenza.isoformat()})
+        if req.headers.get("Z-Auth-Token") != self.token_valido:
+            return httpx.Response(401, json={"error": "auth token expired"})
+        if self.rifiuta_token_una_volta:
+            self.rifiuta_token_una_volta = False
+            self.token_valido = "revocato"
+            return httpx.Response(401, json={"error": "auth token expired"})
+        if not percorso.startswith("/rest/v1/students/1234567/"):
+            return httpx.Response(404, json={"error": "studente sbagliato"})
+        if percorso.endswith("/grades"):
+            return httpx.Response(200, json={"grades": VOTI})
+        if "/agenda/all/" in percorso:
+            return httpx.Response(200, json={"agenda": AGENDA})
+        return httpx.Response(404)
+
+
+cfg: dict[str, Any] = {"classeviva_user": "S1234567X", "classeviva_password": PASSWORD}
+CV.get_config = lambda: dict(cfg)  # type: ignore[assignment]
+
+
+def nuovo_registro() -> Registro:
+    r = Registro()
+    CV._trasporto = httpx.MockTransport(r)
+    CV._dimentica_sessione()
+    return r
+
+
+def tool(**args: Any) -> str:
+    return CV.classeviva_control(parameters=args)
+
+
+uscite: list[str] = []
+
+
+def detto(**args: Any) -> str:
+    """Come tool(), ma tiene tutto quello che V.O.I.D. potrebbe leggere."""
+    testo = tool(**args)
+    uscite.append(testo)
+    return testo
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("1. Materie dette a voce")
+casi = [("matematica", "MATEMATICA", True), ("mate", "MATEMATICA", True),
+        ("italiano", "LINGUA E LETTERATURA ITALIANA", True),
+        ("inglese", "LINGUA INGLESE", True),
+        ("ginnastica", "SCIENZE MOTORIE E SPORTIVE", True),
+        ("educazione fisica", "SCIENZE MOTORIE E SPORTIVE", True),
+        ("religione", "RELIGIONE CATTOLICA", True),
+        ("storia", "STORIA DELL'ARTE", True),
+        ("storia", "MATEMATICA", False),
+        ("fisica", "MATEMATICA", False),
+        ("italiano", "LINGUA INGLESE", False),
+        ("scienze", "SCIENZE NATURALI", True)]
+for richiesta, registro, atteso in casi:
+    check(f"«{richiesta}» {'trova' if atteso else 'non trova'} {registro}",
+          CV.materia_corrisponde(richiesta, registro) is atteso)
+check("materia vuota = tutte", CV.materia_corrisponde("", "QUALSIASI"))
+check("le maiuscole diventano leggibili",
+      CV.nome_materia("LINGUA E LETTERATURA ITALIANA") == "Lingua e letteratura italiana")
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("2. Medie")
+m = CV.media([v for v in VOTI if v["subjectDesc"] == "MATEMATICA"])
+check("matematica: 5 e 8,25 — il blu e l'annullato fuori", m is not None and abs(m - 6.625) < 1e-9,
+      f"({m})")
+m = CV.media([v for v in VOTI if "ITALIANA" in v["subjectDesc"]])
+check("italiano: il 6 con peso 2 conta due volte", m is not None and abs(m - 7.0) < 1e-9, f"({m})")
+check("un giudizio senza numero non fa media",
+      CV.media([VOTI[6]]) is None)
+check("numeri all'italiana", CV._numero(6.625) == "6,63" and CV._numero(7.0) == "7")
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("3. Date")
+check("oggi e domani a parole", CV.giorno_detto(OGGI) == "oggi"
+      and CV.giorno_detto(OGGI + timedelta(days=1)) == "domani")
+check("una data lontana col giorno della settimana",
+      CV.giorno_detto(date(2026, 9, 21), oggi=date(2026, 9, 14)) == "lunedì 21 settembre")
+check("'domani' passato dal modello", CV.data_richiesta("domani") == OGGI + timedelta(days=1))
+i, f = CV._intervallo("", "", "")
+check("senza date: i prossimi 7 giorni", i == OGGI and f == OGGI + timedelta(days=7))
+i, f = CV._intervallo(g(1), g(1), "")
+check("dal=al: un giorno solo", i == f == OGGI + timedelta(days=1))
+i, f = CV._intervallo("", "", 1000)
+check("intervallo troppo lungo: tagliato", (f - i).days == CV.GIORNI_MASSIMI)
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("4. Login e sessione")
+reg = nuovo_registro()
+out = detto(action="voti")
+login_req = reg.richieste[0]
+check("il login porta le intestazioni dell'app",
+      login_req.headers.get("User-Agent", "").startswith("CVVS/")
+      and login_req.headers.get("Z-Dev-Apikey") == CV.INTESTAZIONI["Z-Dev-Apikey"])
+check("negli indirizzi va il numero dell'ident, senza lettere",
+      any("/students/1234567/grades" in r.url.path for r in reg.richieste))
+detto(action="medie")
+detto(action="compiti")
+check("tre richieste, un login solo: il token si riusa", reg.login == 1, f"(login {reg.login})")
+
+reg.rifiuta_token_una_volta = True
+out = detto(action="voti")
+check("token revocato: si rientra da soli", "Matematica" in out and reg.login == 2,
+      f"(login {reg.login})")
+
+reg = nuovo_registro()
+reg.scadenza = datetime.now().astimezone() + timedelta(minutes=2)
+detto(action="voti")
+detto(action="voti")
+check("token in scadenza: rinnovato prima di usarlo", reg.login == 2, f"(login {reg.login})")
+
+reg = nuovo_registro()
+reg.choices = True
+out = detto(action="voti")
+check("account con più profili: prende lo studente", "Matematica" in out and reg.login == 1)
+login_scelto = [json.loads(r.content) for r in reg.richieste if r.url.path.endswith("/auth/login")]
+check("e rifà il login con quell'ident", login_scelto[-1]["ident"] == "S1234567X")
+check("il profilo preferito vince",
+      CV.scegli_profilo([{"ident": "S1"}, {"ident": "S2"}], "s2") == {"ident": "S2"})
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("5. Voti")
+reg = nuovo_registro()
+out = detto(action="voti")
+righe = [r for r in out.splitlines() if r.startswith("- ")]
+check("il più recente per primo", "ieri" in righe[0] and "Matematica" in righe[0], f"({righe[0]})")
+check("l'annullato non compare", "1 (" not in out and ": 1" not in out)
+check("il blu compare, ma detto che non fa media", "2 (pratico, non fa media)" in out)
+check("l'insufficienza è segnata", "5 (scritto, insufficiente)" in out)
+check("la nota del docente senza HTML",
+      "Ottima interrogazione & esposizione" in out and "<b>" not in out)
+out = detto(action="voti", materia="italiano")
+check("filtro per materia", "Lingua e letteratura italiana" in out and "Matematica" not in out)
+out = detto(action="voti", materia="italiano", periodo="primo quadrimestre")
+check("filtro per periodo", out.count("\n- ") == 1 and ": 6 " in out, f"({out!r})")
+out = detto(action="voti", materia="latino")
+check("materia senza voti: dice quali ci sono", "latino" in out and "Matematica" in out)
+out = detto(action="voti", quanti=2)
+check("quanti=2: due righe, e dice quanti erano", out.count("\n- ") == 2 and "2 su 6" in out, f"({out.splitlines()[0]})")
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("6. Medie dal tool")
+out = detto(action="medie")
+check("media di matematica", "Matematica: 6,63 (insufficiente)" not in out
+      and "Matematica: 6,63, su 2 voti" in out, f"({out!r})")
+check("media di italiano pesata", "Lingua e letteratura italiana: 7, su 2 voti" in out)
+check("la materia senza voti numerici lo dice", "Scienze motorie e sportive: nessun voto che faccia media" in out)
+check("media generale", "Media generale (media delle medie): 6,81" in out)
+check("avverte che è calcolata", "possono differire" in out)
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("7. Compiti, verifiche, agenda")
+reg = nuovo_registro()
+out = detto(action="compiti")
+check("compiti della settimana", "Esercizi 4-12 pag. 88" in out and "Studiare cap. 5" in out)
+check("le annotazioni non sono compiti", "Verifica scritta" not in out and "museo" not in out)
+check("fuori intervallo: scartato", "Relazione laboratorio" not in out)
+check("raggruppati per giorno", "Domani:" in out)
+agenda_req = [r for r in reg.richieste if "/agenda/all/" in r.url.path][-1]
+atteso = f"/agenda/all/{OGGI:%Y%m%d}/{OGGI + timedelta(days=7):%Y%m%d}"
+check("date nell'indirizzo in AAAAMMGG", agenda_req.url.path.endswith(atteso), f"({agenda_req.url.path})")
+
+out = detto(action="compiti", dal="domani", al="domani")
+check("per domani: solo quelli di domani",
+      "Matematica" in out and "Storia" not in out and "per domani" in out)
+out = detto(action="compiti", materia="storia")
+check("compiti per materia", "Studiare cap. 5" in out and "Esercizi" not in out)
+out = detto(action="compiti", dal=g(20), al=g(25))
+check("nessun compito: detto chiaro", out.startswith("Nel registro non ci sono compiti"), f"({out})")
+out = detto(action="verifiche")
+check("verifiche: trovate nel testo delle annotazioni",
+      "Verifica scritta unità 3" in out and "Esercizi" not in out and "museo" not in out)
+out = detto(action="agenda")
+check("agenda: tutto, con l'etichetta",
+      "compito: Esercizi" in out and "annotazione: Uscita didattica" in out)
+check("annotazione senza materia: si dice chi l'ha scritta", "Presidenza" in out)
+for testo, atteso in (("Verifica scritta unità 3", True), ("Interrogazioni di storia", True),
+                      ("Compito in classe di latino", True), ("Prova di realtà", True),
+                      ("Test d'ingresso", True), ("Leggere il testo a pag. 12", False),
+                      ("Chi è assente riprova lunedì", False), ("Approvazione del PDP", False)):
+    check(f"«{testo}» {'è' if atteso else 'non è'} una verifica",
+          CV.e_verifica({"notes": testo}) is atteso)
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("8. Quando va storto")
+reg = nuovo_registro()
+cfg["classeviva_password"] = "sbagliata"
+out = detto(action="voti")
+check("password sbagliata: detto così", "rifiutato nome utente o password" in out, f"({out[:60]})")
+cfg["classeviva_password"] = PASSWORD
+
+reg = nuovo_registro()
+reg.errore_server = True
+out = detto(action="compiti")
+check("server giù: manutenzione, non password", "manutenzione" in out and "password" not in out)
+
+reg = nuovo_registro()
+reg.caduto = True
+out = detto(action="voti")
+check("rete caduta: nessuna eccezione grezza", "non risponde" in out)
+
+nuovo_registro()
+out = detto(action="balla")
+check("azione sconosciuta: elenca quelle vere", "voti, medie, compiti" in out)
+
+salvate = dict(cfg)
+cfg.clear()
+out = detto(action="voti")
+check("non collegato: indica lo script", "setup_classeviva.py" in out)
+cfg.update(salvate)
+
+check("la password non compare mai in quello che V.O.I.D. legge",
+      all(PASSWORD not in u for u in uscite), f"({len(uscite)} risposte)")
+
+reg = nuovo_registro()
+st = CV.stato()
+check("stato: entra e conta", st["accesso"] and st["voti"] == len(VOTI) and st["compiti"] == 2,
+      f"({st})")
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("9. Collegato a V.O.I.D.")
+radice = Path(__file__).parent
+sorgente = (radice / "main.py").read_text(encoding="utf-8")
+check("main.py dichiara lo strumento", '"name": "classeviva"' in sorgente)
+check("main.py lo esegue fuori dal ciclo degli eventi",
+      'elif name == "classeviva"' in sorgente
+      and "classeviva_control(parameters=args, player=self.ui)" in sorgente)
+check("il prompt dice quando usarlo",
+      "classeviva:" in (radice / "core" / "prompt.txt").read_text(encoding="utf-8"))
+check("le credenziali stanno in un file escluso da git",
+      "config/api_keys.json" in (radice / ".gitignore").read_text(encoding="utf-8"))
+
+CV._trasporto = None
+CV._dimentica_sessione()
+
+print(f"\n{ok} passati, {fail} falliti")
+sys.exit(1 if fail else 0)

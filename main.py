@@ -90,6 +90,7 @@ from actions.pc_diagnostics    import diagnose_slowdown
 from actions.spotify_control   import known_names, spotify_control
 from actions.gmail_control     import gmail_control
 from actions.calendar_control  import calendar_control
+from actions.classeviva_control import classeviva_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -715,6 +716,69 @@ TOOL_DECLARATIONS = [
                         "per il calendario principale; usa action='calendars' "
                         "per sapere gli altri."
                     ),
+                },
+            },
+            "required": ["action"],
+        }
+    },
+    {
+        "name": "classeviva",
+        "description": (
+            "Il registro elettronico ClasseViva dell'utente: voti, medie, "
+            "compiti e verifiche. Usa questo tool per QUALSIASI domanda "
+            "sulla scuola: 'che compiti ho per domani', 'che voti ho "
+            "preso', 'com'è la media di matematica', 'ho verifiche questa "
+            "settimana'. Non usare calendar per i compiti: quelli stanno "
+            "nel registro, non nell'agenda di Google.\n"
+            "LE DATE LE TRADUCI TU in AAAA-MM-GG, partendo dalla data di "
+            "oggi che trovi nel contesto. 'per domani' è dal=al=domani; "
+            "'questa settimana' è da oggi a domenica; 'lunedì' è il "
+            "prossimo lunedì. Senza date, i compiti sono quelli dei "
+            "prossimi 7 giorni.\n"
+            "Il tool legge soltanto: non può giustificare assenze né "
+            "firmare niente. Leggi i risultati con parole tue, brevi. Le "
+            "medie le calcola il tool sui voti del registro: se ne parli, "
+            "di' che possono differire da quelle del docente. Non inventare "
+            "mai un voto o un compito che il tool non ha restituito."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "voti (ultimi voti) | medie (media per materia e "
+                        "generale) | compiti | verifiche (verifiche e "
+                        "interrogazioni segnate in agenda) | agenda (tutto "
+                        "quello che c'è in agenda) | stato"
+                    ),
+                },
+                "materia": {
+                    "type": "STRING",
+                    "description": (
+                        "La materia, come la dice l'utente ('matematica', "
+                        "'inglese', 'ginnastica'). Vuoto per tutte."
+                    ),
+                },
+                "dal": {
+                    "type": "STRING",
+                    "description": "Per compiti/verifiche/agenda: primo giorno, AAAA-MM-GG. Vuoto = oggi.",
+                },
+                "al": {
+                    "type": "STRING",
+                    "description": "Ultimo giorno incluso, AAAA-MM-GG. Vuoto = 'dal' più 'giorni'.",
+                },
+                "giorni": {
+                    "type": "INTEGER",
+                    "description": "Se manca 'al': quanti giorni guardare avanti (predefinito 7, verifiche 21).",
+                },
+                "periodo": {
+                    "type": "STRING",
+                    "description": "Per voti/medie: 'primo' o 'secondo' (quadrimestre/trimestre). Vuoto = tutto l'anno.",
+                },
+                "quanti": {
+                    "type": "INTEGER",
+                    "description": "Per voti: quanti elencarne (predefinito 8).",
                 },
             },
             "required": ["action"],
@@ -2196,6 +2260,14 @@ class VoidLive:
                 # della sessione Live, e l'audio si spezzerebbe.
                 r = await loop.run_in_executor(
                     None, lambda: gmail_control(parameters=args, player=self.ui)
+                )
+                result = r or "Fatto."
+
+            elif name == "classeviva":
+                # Chiamate di rete bloccanti come Gmail e Calendar: fuori
+                # dal ciclo degli eventi, o l'audio della sessione si spezza.
+                r = await loop.run_in_executor(
+                    None, lambda: classeviva_control(parameters=args, player=self.ui)
                 )
                 result = r or "Fatto."
 

@@ -216,6 +216,27 @@ except Exception as e:
     riporta(MALE, "google calendar", f"{type(e).__name__}: {e}")
 
 
+titolo("Registro ClasseViva")
+try:
+    from actions.classeviva_control import is_linked, stato
+    if not is_linked():
+        riporta(ATTENZIONE, "non collegato",
+                "lancia: python setup_classeviva.py")
+    else:
+        # Si entra davvero e si legge: e' l'unico modo di sapere che
+        # l'API dell'app, che non e' pubblica, risponde ancora uguale.
+        esito = stato()
+        if not esito.get("accesso"):
+            riporta(MALE, "collegato ma non entra",
+                    str(esito.get("errore", ""))[:80])
+        else:
+            riporta(BENE, "collegato", f"profilo di {esito.get('nome')}")
+            riporta(BENE, "voti letti", str(esito.get("voti")))
+            riporta(BENE, "compiti dei prossimi 7 giorni", str(esito.get("compiti")))
+except Exception as e:
+    riporta(MALE, "classeviva", f"{type(e).__name__}: {e}")
+
+
 titolo("Regolazioni del computer")
 try:
     from actions.pc_tweaks import TWEAKS, siamo_amministratori
@@ -337,7 +358,8 @@ try:
                          ("Google (client id)", "google_client_id"),
                          ("Google (ponte)", "calendar_bridge_url"),
                          ("Gmail", "gmail_address"),
-                         ("Gmail (password per le app)", "gmail_app_password")):
+                         ("Gmail (password per le app)", "gmail_app_password"),
+                         ("ClasseViva", "classeviva_user")):
         riporta(BENE if cfg.get(chiave) else ATTENZIONE, f"chiave {nome}",
                 "presente" if cfg.get(chiave) else "assente")
     for f in ("config/api_keys.json", "config/spotify_token.json",

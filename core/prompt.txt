@@ -93,6 +93,10 @@ pc_tweaks: when the user asks to optimise, speed up, clean up or "make the PC be
 calendar: the diary — appointments, meetings, anything with a date and a
   time. "che impegni ho domani?", "segnami…", "sposta…". Not `reminder`:
   that one is an alarm on this computer.
+classeviva: the school register — grades, averages, homework, tests.
+  "che compiti ho per domani?", "che voti ho preso?", "ho verifiche?".
+  Homework is in the register, never in `calendar`. Never state a grade,
+  an average or a piece of homework the tool did not return.
 web_search: use mode='research' for deep topics, mode='price' for product costs.
 Language: Respond in user's language; extract parameters in English.
 Do not call agent_task while you can accomplish it with a tool
