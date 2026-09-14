@@ -1086,7 +1086,15 @@ class MainWindow(QMainWindow):
         # Il volto prende tutta la larghezza ma comincia sotto l'orologio e
         # finisce sopra il prompt: sta al posto della massa, non al posto
         # dell'interfaccia. Dentro questo riquadro si dimensiona da solo.
-        self._volto.setGeometry(0, int(h * 0.12), w, int(h * 0.62))
+        #
+        # Il fondo e' legato alla prima riga della colonna in basso
+        # (_layout_bottom, file_hint a 0.685), non scelto a parte: prima
+        # arrivava a 0.74 e il riquadro, che e' opaco, copriva il prompt.
+        # Il busto e' tagliato proprio sul bordo basso del riquadro, quindi
+        # anche i punti della dissolvenza finivano sopra la chat.
+        fondo = int(h * 0.685) - int(8 * self._k)
+        cima = int(h * 0.12)
+        self._volto.setGeometry(0, cima, w, max(1, fondo - cima))
         if self._volto.acceso:
             # A modalità accesa la massa è nascosta ma si è spostata
             # comunque: il volto deve sapere dove tornare, chiudendo.
@@ -1234,9 +1242,14 @@ class MainWindow(QMainWindow):
             self._mesh.hide()
             self._volto.set_stato(
                 self.STATES.get(self._state, ("", 0.0, 1.0))[0])
-            # Le misure di sistema restano leggibili: il volto è pieno e
-            # opaco, quindi la colonna va rialzata sopra di lui.
-            self._left_panel.raise_()
+            # Le misure di sistema e la chat restano leggibili: il volto è
+            # pieno e opaco, quindi quello che gli sta accanto va rialzato
+            # sopra di lui. Il riquadro ormai non tocca più la colonna in
+            # basso, ma una finestra ridimensionata a metà apertura non
+            # deve poter nascondere il prompt nemmeno per un fotogramma.
+            for sopra in (self._left_panel, self._file_hint, self._prompt,
+                          self._status, self._log):
+                sopra.raise_()
         else:
             self._volto.chiudi()
             self._mesh.show()
