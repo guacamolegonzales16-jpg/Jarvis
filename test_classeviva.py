@@ -376,6 +376,81 @@ check("il prompt dice quando usarlo",
 check("le credenziali stanno in un file escluso da git",
       "config/api_keys.json" in (radice / ".gitignore").read_text(encoding="utf-8"))
 
+# ══════════════════════════════════════════════════════════════════════
+titolo("10. Credenziali incollate")
+# Il guasto vero da cui nasce questa sezione: "mi dice sempre credenziali
+# sbagliate". Con la password giusta, ma arrivata sporca dall'incolla.
+check("incolla fra parentesi: marcatori tolti",
+      CV.ripulisci_digitato("\x1b[200~" + PASSWORD + "\x1b[201~") == PASSWORD)
+check("Ctrl+V nel campo nascosto: il carattere di controllo sparisce",
+      CV.ripulisci_digitato("\x16") == "")
+check("gli spazi dentro la password restano", CV.ripulisci_digitato("a b ") == "a b ")
+check("accenti e simboli restano", CV.ripulisci_digitato("Pàss€wörd!") == "Pàss€wörd!")
+check("codice utente in maiuscolo e senza spazi",
+      CV.normalizza_utente(" s1234567x ") == "S1234567X")
+check("codice incollato fra parentesi",
+      CV.normalizza_utente("\x1b[200~S1234567X\x1b[201~\r") == "S1234567X")
+check("l'email resta com'è", CV.normalizza_utente(" Mario.Rossi@Scuola.it ") == "Mario.Rossi@Scuola.it")
+cfg["classeviva_password"] = "\x1b[200~" + PASSWORD + "\x1b[201~"
+cfg["classeviva_user"] = "s1234567x"
+reg = nuovo_registro()
+check("anche già salvate sporche, il login riesce", "Matematica" in tool(action="voti"))
+cfg.update({"classeviva_user": "S1234567X", "classeviva_password": PASSWORD})
+
+# Lo script di collegamento, con tastiera e server finti.
+import setup_classeviva as SETUP  # noqa: E402
+
+prove: list[tuple[str, str]] = []
+
+
+def finto_prova(u: str, p: str, ident: str | None) -> dict[str, Any]:
+    prove.append((u, p))
+    if p == PASSWORD and u == "S1234567X":
+        return {"_status": 200, "_testo": "", "token": "t", "ident": "S1234567X"}
+    return {"_status": 422, "_testo": "WrongCredentials", "statusCode": 422}
+
+
+salvato: dict[str, str] = {}
+
+
+def gira(tastiera: list[str], password_nascoste: list[str]) -> int:
+    righe = iter(tastiera)
+    nascoste = iter(password_nascoste)
+    prove.clear()
+    salvato.clear()
+    vecchi = (SETUP.getpass.getpass, SETUP._prova, SETUP._salva, SETUP._verifica, CV.is_linked)
+    import builtins
+    originale_input = builtins.input
+    builtins.input = lambda *_: next(righe)
+    SETUP.getpass.getpass = lambda *_: next(nascoste)
+    SETUP._prova = finto_prova
+    SETUP._salva = salvato.update
+    SETUP._verifica = lambda: 0
+    SETUP.CV.is_linked = lambda: False
+    import contextlib
+    import io
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return SETUP.main()
+    finally:
+        builtins.input = originale_input
+        SETUP.getpass.getpass, SETUP._prova, SETUP._salva, SETUP._verifica, CV.is_linked = vecchi
+
+
+esito = gira(["\x1b[200~s1234567x\x1b[201~"], ["\x1b[200~" + PASSWORD + "\x1b[201~"])
+check("setup: password incollata fra parentesi entra al primo colpo",
+      esito == 0 and prove == [("S1234567X", PASSWORD)])
+check("setup: e salva quella pulita",
+      salvato.get("classeviva_password") == PASSWORD and salvato.get("classeviva_user") == "S1234567X")
+esito = gira(["S1234567X", "", "n"], ["sbagliata", PASSWORD])
+check("setup: dopo un rifiuto si riprova senza rilanciare, Invio tiene l'utente",
+      esito == 0 and len(prove) == 2 and prove[1] == ("S1234567X", PASSWORD))
+esito = gira(["S1234567X", "", "s", PASSWORD], ["\x16"])
+check("setup: al secondo giro la password si può scrivere in chiaro",
+      esito == 0 and prove[-1] == ("S1234567X", PASSWORD), f"({len(prove)} prove)")
+esito = gira(["S1234567X", "", "n", "", "n"], ["x", "y", "z"])
+check("setup: tre rifiuti, esce senza salvare niente", esito == 1 and not salvato and len(prove) == 3)
+
 CV._trasporto = None
 CV._dimentica_sessione()
 

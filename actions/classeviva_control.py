@@ -111,13 +111,44 @@ class ClasseVivaError(RuntimeError):
 #  Credenziali
 # ══════════════════════════════════════════════════════════════════════
 
+# Le sequenze che un terminale mette attorno al testo incollato quando
+# incolla "fra parentesi" (bracketed paste).
+_MARCATORI_INCOLLA = re.compile(r"\x1b\[20[01]~")
+
+
+def ripulisci_digitato(testo: str) -> str:
+    """Toglie quello che una tastiera non scrive ma un incolla si'.
+
+    Marcatori di incolla e caratteri di controllo: nessuna password vera
+    li contiene, e se ci finiscono dentro il registro riceve una password
+    diversa da quella scritta. Gli spazi agli estremi restano: quelli, a
+    differenza del resto, potrebbero far parte della password.
+    """
+    senza_marcatori = _MARCATORI_INCOLLA.sub("", testo)
+    return "".join(c for c in senza_marcatori
+                   if unicodedata.category(c) != "Cc" or c == " ")
+
+
+def normalizza_utente(testo: str) -> str:
+    """Il codice utente come lo vuole il registro.
+
+    Ripulito e senza spazi; se e' un codice (una lettera, cifre, una
+    lettera: S1234567X) in maiuscolo, perche' e' cosi' che il registro
+    lo scrive. Un'email resta com'e'.
+    """
+    t = "".join(ripulisci_digitato(testo).split())
+    if re.fullmatch(r"[A-Za-z]\d+[A-Za-z]", t):
+        return t.upper()
+    return t
+
+
 def utente() -> str:
     """Codice utente o email del registro, o stringa vuota."""
-    return str(get_config().get("classeviva_user", "") or "").strip()
+    return normalizza_utente(str(get_config().get("classeviva_user", "") or ""))
 
 
 def password() -> str:
-    return str(get_config().get("classeviva_password", "") or "")
+    return ripulisci_digitato(str(get_config().get("classeviva_password", "") or ""))
 
 
 def profilo_scelto() -> str:

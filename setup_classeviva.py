@@ -76,6 +76,49 @@ def _prova(utente: str, password: str, ident: str | None) -> dict[str, Any]:
     return dati
 
 
+# Quante volte si puo' riprovare prima di uscire: rilanciare lo script
+# da capo a ogni errore di battitura e' la cosa piu' scomoda di tutte.
+TENTATIVI = 3
+
+
+def _chiedi_password(visibile: bool) -> tuple[str, int]:
+    """La password ripulita, e quanti caratteri invisibili sono stati tolti.
+
+    Nel campo nascosto di Windows Ctrl+V non incolla: arriva un carattere
+    di controllo al posto del testo. E nei terminali che incollano "fra
+    parentesi" (quello di PowerShell nell'app, per esempio) il testo arriva
+    circondato da sequenze ESC[200~ ... ESC[201~. In tutti e due i casi il
+    registro riceve una password che non e' quella scritta, e risponde
+    "credenziali sbagliate" con la password giusta in mano.
+    """
+    if visibile:
+        grezza = input("  Password (questa volta SI VEDE sullo schermo): ")
+    else:
+        grezza = getpass.getpass("  Password (non si vede mentre scrivi; per incollare usa il tasto destro): ")
+    pulita = CV.ripulisci_digitato(grezza)
+    return pulita, len(grezza) - len(pulita)
+
+
+def _vuole_visibile() -> bool:
+    r = input("  Vuoi scrivere la password in chiaro, così vedi cosa arriva? [s/N] ")
+    return r.strip().lower() in ("s", "si", "sì", "y")
+
+
+def _spiega_rifiuto(utente: str, tentativo: int) -> None:
+    print("\n  ❌ ClasseViva ha rifiutato codice utente o password.\n")
+    if "@" in utente:
+        print("  • Hai usato l'email: prova col codice utente (tipo S1234567X),")
+        print("    che è nelle credenziali date dalla scuola.")
+    print("  • Se sul sito entri con SPID, CIE o Google, non hai una password")
+    print("    ClasseViva: impostane una dal sito (profilo → cambio password).")
+    print("  • Se il sito, entrando, ti chiede di cambiare la password")
+    print("    scaduta, cambiala lì e poi riprova qui.")
+    print("  • Se l'hai incollata: controlla che il numero di caratteri letti")
+    print("    sia giusto. Al prossimo giro puoi scriverla in chiaro.")
+    if tentativo < TENTATIVI:
+        print(f"\n  Riproviamo ({tentativo + 1} di {TENTATIVI}). Invio lascia l'utente di prima.\n")
+
+
 def main() -> int:
     print("=" * 64)
     print("  COLLEGAMENTO DI CLASSEVIVA A V.O.I.D.")
@@ -88,27 +131,45 @@ def main() -> int:
             return _verifica()
 
     print("\n  Servono le stesse credenziali con cui entri nel registro")
-    print("  (sito o app ClasseViva).\n")
-    utente = input("  Codice utente o email: ").strip()
-    password = getpass.getpass("  Password (non si vede mentre scrivi): ")
-    if not utente or not password:
-        print("\n  Serve sia il codice utente sia la password. Annullato.\n")
+    print("  (sito o app ClasseViva). Il codice utente è quello tipo")
+    print("  S1234567X; l'email funziona solo se è collegata all'account.\n")
+
+    utente = ""
+    dati: dict[str, Any] = {}
+    password = ""
+    for tentativo in range(1, TENTATIVI + 1):
+        scritto = input(f"  Codice utente o email{f' [{utente}]' if utente else ''}: ")
+        utente = CV.normalizza_utente(scritto) or utente
+        password, tolti = _chiedi_password(visibile=tentativo > 1 and _vuole_visibile())
+        tolti += len(scritto) - len(CV.ripulisci_digitato(scritto))
+        if not utente or not password:
+            print("\n  Serve sia il codice utente sia la password.\n")
+            continue
+
+        # Cosa e' arrivato davvero, senza mostrare la password: quando
+        # l'accesso fallisce, la lunghezza e' il modo di accorgersi che
+        # l'incolla non ha incollato niente, o ha incollato troppo.
+        print(f"\n  Letti: utente «{utente}», password di {len(password)} caratteri.")
+        if tolti:
+            print(f"  (Tolti {tolti} caratteri invisibili arrivati con l'incolla.)")
+
+        print("  Provo ad entrare...")
+        try:
+            dati = _prova(utente, password, None)
+        except httpx.HTTPError as e:
+            print(f"\n  ❌ ClasseViva non risponde ({type(e).__name__}). Controlla la")
+            print("     connessione, o riprova più tardi: di notte il registro va")
+            print("     spesso in manutenzione. Non ho salvato niente.\n")
+            return 1
+
+        if dati["_status"] == 422 or "WrongCredentials" in dati["_testo"]:
+            _spiega_rifiuto(utente, tentativo)
+            continue
+        break
+    else:
+        print("  Non ho salvato niente.\n")
         return 1
 
-    print("\n  Provo ad entrare...")
-    try:
-        dati = _prova(utente, password, None)
-    except httpx.HTTPError as e:
-        print(f"\n  ❌ ClasseViva non risponde ({type(e).__name__}). Controlla la")
-        print("     connessione, o riprova più tardi: di notte il registro va")
-        print("     spesso in manutenzione. Non ho salvato niente.\n")
-        return 1
-
-    if dati["_status"] == 422 or "WrongCredentials" in dati["_testo"]:
-        print("\n  ❌ ClasseViva ha rifiutato codice utente o password.")
-        print("     Non ho salvato niente. Prova ad entrare dal sito per")
-        print("     controllare, poi rilancia questo script.\n")
-        return 1
     if dati["_status"] >= 400:
         print(f"\n  ❌ Il registro ha risposto con un errore {dati['_status']}:")
         print(f"     {dati['_testo']}\n     Non ho salvato niente.\n")
