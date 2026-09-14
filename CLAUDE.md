@@ -36,6 +36,8 @@ Google Calendar ha **due strade**, e `calendar_control.py` sceglie da sé guarda
 
 Le due finiscono nello stesso posto: `_api()` smista, e il ponte risponde con lo **stesso JSON dell'API ufficiale**, così date, elenchi, ricerca e messaggi d'errore non sanno quale delle due sia in uso.
 
+⚠️ **Se si modifica `calendar_bridge.gs`, salvare non basta.** Il file nel repo è solo la copia sorgente: quella che risponde è l'implementazione installata dentro l'account Google dell'utente, ed è **congelata alla versione con cui è nata**. Dopo ogni modifica va reincollata (`setup_calendar_bridge.py` rimette il codice negli appunti) e poi pubblicata una **Nuova versione** dell'implementazione esistente — non una "Nuova implementazione", che cambierebbe l'indirizzo. Senza questo passaggio il repo dice una cosa e V.O.I.D. ne esegue un'altra, e il sintomo è un errore che parla d'altro: `Funzione script non trovata: doGet` quando il codice non è mai arrivato, `405` quando è il rimando ad essere seguito male.
+
 ## Architettura
 
 Una sola sessione Gemini Live al centro, dentro `main.py` (il monolite: sessione, audio I/O, dispatch dei tool, riconnessione con backoff esponenziale, briefing di avvio).
