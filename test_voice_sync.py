@@ -254,15 +254,22 @@ check("alla cadenza ridotta il velo e' piu' opaco",
 print("--- 12. i punti non si riallocano ogni fotogramma ---")
 m3 = U.FlowMesh()
 m3.resize(700, 700)
-primo = m3._pts[0][0]
+primo_poligono = m3._meridiani[0][0]
 img3 = QImage(700, 700, QImage.Format.Format_RGB32)
 pp = QPainter(img3)
 m3._draw_mesh(pp, 700, 700)
 pp.end()
-check("la griglia e' la stessa di prima", m3._pts[0][0] is primo)
-check("ed e' della misura giusta",
-      len(m3._pts) == U.NLAT + 1 and len(m3._pts[0]) == U.NLON)
-check("i punti sono stati aggiornati", primo.x() != 0.0 or primo.y() != 0.0)
+check("i poligoni sono gli stessi di prima", m3._meridiani[0][0] is primo_poligono)
+check("e della misura giusta",
+      len(m3._meridiani) == U.NLON and primo_poligono.size() == U.NLAT + 1
+      and all(poly.size() == U.NLON + 1 for poly, _ in m3._paralleli))
+check("i punti sono stati aggiornati, e la vista scrive nel poligono",
+      primo_poligono.at(3).x() == m3._meridiani[0][1][3, 0] != 0.0)
+penne = len(m3._penne)
+pp = QPainter(img3)
+m3._draw_mesh(pp, 700, 700)
+pp.end()
+check("allo stesso stato le penne si riusano", len(m3._penne) == penne, f"({penne})")
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

@@ -51,3 +51,6 @@ models/
 .claude/settings.local.json
 .claude/*.local.json
 .remember/
+
+# Figure calcolate una volta e conservate (ui_volto.py): si rifanno da sole
+.cache/

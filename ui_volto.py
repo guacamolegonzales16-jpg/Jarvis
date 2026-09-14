@@ -26,7 +26,7 @@ basta a suggerire un viso senza disegnarlo.
 Il busto e' l'unione di solidi semplici (testa, orecchie, collo, tronco,
 spalle, braccia). Si campiona la superficie di ognuno, e si scartano i
 punti nascosti dentro un altro pezzo o coperti da un pezzo davanti. Si
-fa una volta sola, all'import.
+fa una volta sola, e il risultato si conserva su disco (vedi _figura).
 
 PERCHE' UNA SOLA ANIMAZIONE E NON DUE
 Far sparire la massa e accendere una figura altrove sono due eventi, e
@@ -86,12 +86,17 @@ volto si vorra' rifare si rifa' qui senza rileggere il resto.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import tempfile
 import time
 from collections import deque
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 import numpy as np
+from PyQt6 import sip
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QColor,
@@ -130,10 +135,17 @@ FORMA = 0.34
 SFASAMENTO = 0.55
 
 # ── cadenza ───────────────────────────────────────────────────────────
-# Sessanta al secondo, sempre, finche' il volto e' visibile: il tremolio
-# a riposo non si ferma mai, e una cadenza ridotta "da fermi" qui non
-# esiste. Da nascosto il timer e' spento e non costa niente.
+# Sessanta al secondo mentre la sfera scende e diventa busto: li' i punti
+# attraversano lo schermo, e a meno fotogrammi si vedrebbero a scatti.
 FRAME_MS = 16
+# A figura fatta, trenta. Il busto a riposo non e' fermo — trema e
+# respira — ma si muove poco: misurato a schermo intero, al massimo 0,34
+# pixel per fotogramma a trenta al secondo (0,17 a sessanta). Sotto il
+# mezzo pixel, con gli sprite interpolati, la differenza non si vede;
+# il consumo invece si dimezza, ed e' lo stato in cui la modalita' umana
+# passa quasi tutto il suo tempo (misurato: 21,6% di un core a sessanta).
+# Da nascosto il timer e' spento e non costa niente.
+FRAME_MS_RIPOSO = 33
 
 # Il velo della scia e' tarato su questo intervallo: a cadenze diverse
 # si ricalcola, cosi' la striscia dura lo stesso tempo e non lo stesso
@@ -626,7 +638,59 @@ def _costruisci() -> dict[str, np.ndarray]:
     }
 
 
-_F = _costruisci()
+# Costruire il busto costa piu' di un secondo (520.000 candidati, forme,
+# normali, visibilita'), e lo si pagava a ogni avvio di V.O.I.D., anche
+# senza mai aprire la modalita' umana: era la voce piu' grossa di tutto
+# l'import di main.py (1,19 s su 2,9, misurato con -X importtime). Ma il
+# risultato e' sempre lo stesso — il seme e' fisso — quindi si calcola una
+# volta e si conserva. La chiave e' l'impronta di questo file e la
+# versione di numpy: cambia una proporzione o un colore, o cambia il
+# generatore di numpy, e la figura si ricostruisce da sola. Se il disco
+# non collabora (cartella non scrivibile, file rovinato) si costruisce
+# come prima: la cache puo' solo far risparmiare, mai rompere.
+_CARTELLA_CACHE = Path(__file__).resolve().parent / ".cache"
+
+
+def _impronta() -> str:
+    h = hashlib.sha256(Path(__file__).read_bytes())
+    h.update(np.__version__.encode("ascii"))
+    return h.hexdigest()[:16]
+
+
+def _figura() -> dict[str, np.ndarray]:
+    try:
+        percorso = _CARTELLA_CACHE / f"volto_{_impronta()}.npz"
+    except (OSError, ValueError):
+        return _costruisci()
+    try:
+        with np.load(percorso, allow_pickle=False) as dati:
+            return {k: dati[k] for k in dati.files}
+    except (OSError, ValueError, KeyError):
+        pass
+    figura = _costruisci()
+    provvisorio = ""
+    try:
+        _CARTELLA_CACHE.mkdir(exist_ok=True)
+        # Su un file accanto e poi al suo posto: due V.O.I.D. avviati
+        # insieme non devono potersi leggere a vicenda un file a meta'.
+        fd, provvisorio = tempfile.mkstemp(dir=_CARTELLA_CACHE, prefix="volto_", suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            # cast: gli stub temono che una chiave si chiami allow_pickle.
+            np.savez(f, **cast(Any, figura))
+        os.replace(provvisorio, percorso)
+        provvisorio = ""
+        for vecchio in _CARTELLA_CACHE.glob("volto_*.npz"):
+            if vecchio != percorso:
+                vecchio.unlink(missing_ok=True)
+    # ValueError: un percorso che il sistema non accetta nemmeno (un
+    # carattere nullo) non e' un OSError, ma per la cache e' la stessa cosa.
+    except (OSError, ValueError):
+        if provvisorio:
+            Path(provvisorio).unlink(missing_ok=True)
+    return figura
+
+
+_F = _figura()
 _N_PUNTI = int(_F["x"].size)
 
 # Indici di inizio/fine di ogni fascia di altezza. Il busto non le
@@ -673,6 +737,41 @@ def colore_tono(k: int) -> tuple[int, int, int]:
     f = k / (TONI - 1)
     r, g, b = (round(p + (q - p) * f) for p, q in zip(BIANCO, BIANCO_FREDDO, strict=True))
     return r, g, b
+
+
+# Com'e' fatto un QPainter::PixmapFragment in memoria: dieci double, in
+# quest'ordine. Serve a scriverci dentro da numpy.
+_CAMPI_FRAMMENTO = ("x", "y", "sourceLeft", "sourceTop", "width", "height",
+                    "scaleX", "scaleY", "rotation", "opacity")
+_FRAMMENTO_X, _FRAMMENTO_Y = 0, 1
+
+
+def _frammenti() -> tuple[sip.array, np.ndarray]:
+    """I frammenti delle particelle, e una vista numpy (n, 10) su di loro.
+
+    Prima erano 5.200 oggetti Python, e a ogni fotogramma se ne cambiavano
+    x e y uno per uno: 10.400 assegnazioni, sessanta volte al secondo. Un
+    sip.array li tiene invece in memoria contigua, come li vuole Qt, e
+    numpy li riscrive con due assegnazioni. Il contenuto e' identico: lo
+    verifica test_prestazioni.py, campo per campo e pixel per pixel.
+    """
+    n = _N_PUNTI
+    # cast: gli stub di sip non conoscono il costruttore di array ne' il
+    # suo buffer, che a runtime ci sono entrambi.
+    arr = cast(Any, sip.array)(QPainter.PixmapFragment, n)
+    vista = np.frombuffer(memoryview(cast(Any, arr)), dtype=np.float64).reshape(n, len(_CAMPI_FRAMMENTO))
+    classe = _CLASSE
+    vista[:, 0] = 0.0
+    vista[:, 1] = 0.0
+    vista[:, 2] = np.asarray(_CELLA_X)[classe]
+    vista[:, 3] = 0.0
+    vista[:, 4] = np.asarray(_CELLA_LATO)[classe]
+    vista[:, 5] = np.asarray(_CELLA_LATO)[classe]
+    vista[:, 6] = 1.0
+    vista[:, 7] = 1.0
+    vista[:, 8] = 0.0
+    vista[:, 9] = _F["alpha"]
+    return arr, vista
 
 
 class Massa(Protocol):
@@ -828,12 +927,7 @@ class VoltoUmano(QWidget):
         # Uno sprite per particella, creato una volta: a ogni fotogramma
         # cambiano solo x e y. L'opacita' di ognuna e' fissa.
         self._atlanti: list[QPixmap] = []
-        self._frammenti = [
-            QPainter.PixmapFragment.create(
-                QPointF(), QRectF(_CELLA_X[c], 0.0, _CELLA_LATO[c], _CELLA_LATO[c]),
-                1.0, 1.0, 0.0, float(a))
-            for c, a in zip(_CLASSE.tolist(), _F["alpha"].tolist(), strict=True)
-        ]
+        self._frammenti, self._vista_frammenti = _frammenti()
 
         # Il busto fermo in pixel, ricalcolato solo quando cambia la
         # misura: e' l'unica cosa che il ridimensionamento tocca.
@@ -949,6 +1043,9 @@ class VoltoUmano(QWidget):
         self._voice += (target - self._voice) * k
 
         self._t += dt
+        voluta = FRAME_MS if self._verso != 0.0 or self._p < 1.0 else FRAME_MS_RIPOSO
+        if self._timer.interval() != voluta:
+            self._timer.setInterval(voluta)
         self.update()
 
     # ───────────────────────────────────────────────── le due frazioni
@@ -1061,16 +1158,13 @@ class VoltoUmano(QWidget):
         if not self._atlanti:
             self._atlanti = [atlante(i / (LIVELLI_VOCE - 1))
                              for i in range(LIVELLI_VOCE)]
-        for f, x, y in zip(self._frammenti, px.tolist(), py.tolist(), strict=True):
-            f.x = x
-            f.y = y
+        self._vista_frammenti[:, _FRAMMENTO_X] = px
+        self._vista_frammenti[:, _FRAMMENTO_Y] = py
         livello = min(LIVELLI_VOCE - 1, int(self._voice * (LIVELLI_VOCE - 1) + 0.5))
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         p.setOpacity(vivo)
-        # Gli stub vogliono un array.array; Qt accetta la lista, ed e' la
-        # lista che si riusa fotogramma dopo fotogramma senza copiarla.
-        p.drawPixmapFragments(cast(Any, self._frammenti), self._atlanti[livello])
+        p.drawPixmapFragments(self._frammenti, self._atlanti[livello])
         p.restore()
 
     def _trasformazione(self, p: QPainter, w: int, h: int,

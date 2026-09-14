@@ -29,6 +29,7 @@ import textwrap
 import threading
 import time
 from collections import deque
+from typing import Any, cast
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -165,6 +166,28 @@ def _noise(t: float) -> np.ndarray:
     )
 
 
+# I paralleli disegnati: uno sì e uno no, senza i due vicini ai poli.
+_RIGHE_PARALLELI = tuple(range(2, NLAT - 1, 2))
+
+
+def _poligono(n: int) -> tuple[QPolygonF, np.ndarray]:
+    """Un poligono di n punti e una vista numpy (n, 2) sulla sua memoria.
+
+    QPolygonF tiene i punti come coppie di double contigue: scrivere nella
+    vista cambia il poligono, senza copie e senza passare da Python punto
+    per punto. Il poligono deve restare vivo quanto la vista, per questo
+    si tengono sempre insieme.
+    """
+    poly = QPolygonF()
+    poly.resize(max(1, n))
+    memoria = poly.data()
+    assert memoria is not None
+    memoria.setsize(max(1, n) * 16)
+    # cast: a runtime sip.voidptr espone il buffer, ma gli stub di PyQt
+    # non lo dichiarano.
+    return poly, np.frombuffer(cast(Any, memoria), dtype=np.float64).reshape(max(1, n), 2)
+
+
 class FlowMesh(QWidget):
     """Widget quadrato centrato che disegna la mesh, con scia di movimento.
 
@@ -214,9 +237,19 @@ class FlowMesh(QWidget):
         self._voice_q: deque[float] = deque()
         self._voice = 0.0
 
-        # La griglia dei punti, allocata una volta e poi solo aggiornata.
-        self._pts = [[QPointF() for _ in range(NLON)]
-                     for _ in range(NLAT + 1)]
+        # Le linee e i nodi, allocati una volta e poi solo riscritti. Ogni
+        # poligono ha accanto una vista numpy sulla sua memoria: le
+        # coordinate ci entrano con un'assegnazione sola, invece che punto
+        # per punto da Python (setX/setY su 1.550 punti a fotogramma, piu'
+        # le liste per costruire i poligoni: un quinto del costo del
+        # disegno, misurato, e il risultato identico al pixel).
+        self._meridiani = [_poligono(NLAT + 1) for _ in range(NLON)]
+        self._paralleli = [_poligono(NLON + 1) for _ in _RIGHE_PARALLELI]
+        self._nodi = [_poligono(1) for _ in range(5)]
+        # Le penne per opacita' (gia' arrotondata a 0..255, come fa
+        # C.white): i valori possibili sono pochi, e crearne sessantanove
+        # nuove a ogni fotogramma era lavoro buttato.
+        self._penne: dict[tuple[int, int], QPen] = {}
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -399,31 +432,22 @@ class FlowMesh(QWidget):
         sy = cy + ry * persp
         depth = np.clip((rz + radius) / (2.0 * radius), 0.0, 1.0)
 
-        # I punti si riusano da un fotogramma all'altro invece di
-        # allocarne millecinquecento nuovi ogni volta, e le coordinate si
-        # portano fuori da numpy in un colpo solo: prenderle una per una
-        # con float(sx[i, j]) costava piu' del doppio.
-        lx, ly = sx.tolist(), sy.tolist()
-        pts = self._pts
-        for riga, rx, ry in zip(pts, lx, ly, strict=True):
-            for punto, x, y in zip(riga, rx, ry, strict=True):
-                punto.setX(x)
-                punto.setY(y)
-
+        xy = np.stack((sx, sy), axis=-1)             # (NLAT+1, NLON, 2)
         g = self._gain * forza
 
         # --- meridiani ---
         mid = NLAT // 2
-        for j in range(NLON):
-            d = float(depth[mid, j])
-            p.setPen(QPen(C.white((0.05 + d * 0.28) * g), 0.8))
-            p.drawPolyline(QPolygonF([pts[i][j] for i in range(NLAT + 1)]))
+        alfa_meridiani = ((0.05 + depth[mid] * 0.28) * g).tolist()
+        for j, (poly, vista) in enumerate(self._meridiani):
+            vista[:] = xy[:, j]
+            p.setPen(self._penna(alfa_meridiani[j]))
+            p.drawPolyline(poly)
 
         # --- paralleli (uno sì uno no, per non affollare) ---
-        for i in range(2, NLAT - 1, 2):
-            d = float(depth[i, 0])
-            p.setPen(QPen(C.white((0.04 + d * 0.20) * g), 0.8))
-            poly = QPolygonF(pts[i] + [pts[i][0]])
+        for (poly, vista), i in zip(self._paralleli, _RIGHE_PARALLELI, strict=True):
+            vista[:NLON] = xy[i]
+            vista[NLON] = xy[i, 0]
+            p.setPen(self._penna((0.04 + float(depth[i, 0]) * 0.20) * g))
             p.drawPolyline(poly)
 
         # --- nodi, raggruppati in fasce di profondità ---
@@ -431,16 +455,36 @@ class FlowMesh(QWidget):
         glow = e * 0.18 + v * 0.25
         bands = np.clip((depth * 5.0).astype(int), 0, 4)
         for band in range(5):
-            rows, cols = np.nonzero(bands == band)
-            if rows.size == 0:
+            # Stesso ordine dei punti di prima (riga per riga): conta,
+            # perche' dove due nodi si sovrappongono vince l'ultimo.
+            scelti = xy[bands == band]
+            if scelti.shape[0] == 0:
                 continue
+            poly, vista = self._nodi[band]
+            if vista.shape[0] != scelti.shape[0]:
+                self._nodi[band] = poly, vista = _poligono(scelti.shape[0])
+            vista[:] = scelti
             d = (band + 0.5) / 5.0
-            alpha = (0.10 + d * 0.60 + glow) * g
-            width = 0.8 + d * 3.0
-            pen = QPen(C.white(alpha), width)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(pen)
-            p.drawPoints(QPolygonF([pts[r][c] for r, c in zip(rows, cols, strict=True)]))
+            p.setPen(self._penna((0.10 + d * 0.60 + glow) * g, band + 1))
+            p.drawPoints(poly)
+
+    def _penna(self, alpha: float, fascia: int = 0) -> QPen:
+        """La penna bianca con quell'opacita'.
+
+        `fascia` 0 e' la linea sottile della griglia; da 1 a 5 il nodo
+        rotondo della fascia di profondita' corrispondente.
+        """
+        chiave = (fascia, max(0, min(255, int(alpha * 255))))
+        penna = self._penne.get(chiave)
+        if penna is None:
+            colore = QColor(255, 255, 255, chiave[1])
+            if fascia == 0:
+                penna = QPen(colore, 0.8)
+            else:
+                penna = QPen(colore, 0.8 + (fascia - 0.5) / 5.0 * 3.0)
+                penna.setCapStyle(Qt.PenCapStyle.RoundCap)
+            self._penne[chiave] = penna
+        return penna
 
 
 # ══════════════════════════════════════════════════════════════════════
