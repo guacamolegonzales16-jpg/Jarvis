@@ -1,33 +1,32 @@
 """
 ui_volto.py — il volto della modalita' umana
 ---------------------------------------------
-La massa scende, si raccoglie e diventa un busto fatto di luce.
+La massa scende, si raccoglie e diventa un busto fatto di punti.
 
 COS'E'
 Nella modalita' umana la sfera wireframe che sta al centro dell'HUD non
 viene sostituita da un'altra animazione: e' LEI che si trasforma. Scende,
 si stringe in una palla dove poi ci sara' il collo, e da quella palla le
-particelle si aprono su una figura: testa, collo, spalle, il petto
-tagliato dal bordo in basso. A figura fatta restano solo punti bianchi su
-nero pieno — nessuna linea, nessun gradiente di fondo, nessun colore.
+particelle si aprono su una figura: testa con le orecchie, collo,
+spalle piene, petto e inizio delle braccia lungo i fianchi, sciolta in
+basso con una dissolvenza invece che troncata dal bordo. A figura fatta
+resta una polvere chiara su nero pieno — nessuna linea, nessun colore.
+Proporzioni e aspetto sono misurati sull'immagine di riferimento.
 
-COME SI LEGGE UN VOLUME FATTO SOLO DI PUNTI
-Un busto disegnato con punti sparsi uniformi e' una sagoma piatta: da
-davanti non si capisce dove la testa gira. La forma arriva per
-sottrazione, cioe' da DOVE mancano i punti:
+COME SI LEGGE UN CORPO FATTO SOLO DI PUNTI
+La sagoma non nasce dal riempimento ma dal bordo. I punti si addensano
+dove la superficie scorre di taglio rispetto a chi guarda — il profilo
+della testa, il fianco delle spalle, il bordo esterno delle braccia, lo
+sterno — e si diradano dove la superficie guarda dritta verso di noi:
+il centro del viso e del petto restano quasi neri, ed e' quel vuoto a
+far leggere il volume. Dentro, pochi dettagli fatti solo di densita':
+orbite appena piu' rade e canna del naso appena piu' fitta, quanto
+basta a suggerire un viso senza disegnarlo.
 
-- sui bordi della silhouette la superficie scorre di taglio rispetto a
-  chi guarda, e i punti si addensano. E' il contorno, senza una linea;
-- la luce viene da davanti, in alto a sinistra: le superfici girate
-  verso di lei tengono piu' punti, e piu' grandi e luminosi;
-- dove la superficie guarda dritta verso di noi (il centro del viso e
-  del petto) e dove e' in ombra i punti si diradano fino a quasi
-  sparire. Il vuoto al centro del viso e' quello che lo fa sembrare
-  tondo.
-
-Ogni punto nasce da un campionamento della superficie vera (un profilo di
-rivoluzione schiacciato davanti-dietro) e sopravvive con una probabilita'
-che dipende da questi due fattori. Si fa una volta sola, all'import.
+Il busto e' l'unione di solidi semplici (testa, orecchie, collo, tronco,
+spalle, braccia). Si campiona la superficie di ognuno, e si scartano i
+punti nascosti dentro un altro pezzo o coperti da un pezzo davanti. Si
+fa una volta sola, all'import.
 
 PERCHE' UNA SOLA ANIMAZIONE E NON DUE
 Far sparire la massa e accendere una figura altrove sono due eventi, e
@@ -53,9 +52,8 @@ schermo intero a ogni fotogramma.
 A RIPOSO
 Il busto non gira e non ondeggia: ogni punto trema di un pixel o due con
 un moto suo, e tutta la figura respira di un 2% ogni quattro secondi.
-Quando V.O.I.D. parla il bagliore delle particelle si allarga e il
-respiro si gonfia appena: e' quello che fa vedere che parla, ora che non
-c'e' piu' un nucleo colorato sul viso.
+Quando V.O.I.D. parla il bagliore dei punti si alza e il respiro si
+gonfia appena: e' quello che fa vedere che parla.
 
 PERCHE' SESSANTA FOTOGRAMMI COSTANO POCO
 Misurato su 5000 particelle a 1920x670, prima di scegliere:
@@ -100,7 +98,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 
 # ── il colore dell'etichetta di stato ─────────────────────────────────
-# La figura e' solo bianca. L'ambra resta nella scritta di lato, che non
+# La figura e' bianca. L'ambra resta nella scritta di lato, che non
 # fa parte del corpo e continua a dire, con l'unico colore
 # dell'interfaccia, che la modalita' umana e' accesa.
 AMBRA = (255, 150, 46)
@@ -151,24 +149,35 @@ TREMOLIO_MAX_PX = 2.0
 N_PUNTI = 5200
 BANDE = 40
 
-# Dove comincia e dove finisce la figura, in unita' di "mezzo busto".
-# Le proporzioni sono misurate sull'immagine di riferimento, non scelte
-# a occhio: le spalle sono larghe quasi tre volte la testa, la testa e'
-# alta la meta' della larghezza delle spalle, il collo e' largo due terzi
-# della testa. Sbagliarle fa un ovetto su un barile invece di un busto.
-Y_ALTO = 0.93
-Y_BASSO = -0.62
+# Tutte le misure qui sotto vengono dall'immagine di riferimento
+# (1024x559), convertite in unita' di figura: 1 unita' = 281 pixel di
+# quell'immagine, cioe' la testa e' alta 0.80.
+#
+# Dove comincia e dove finisce la figura. Y_TAGLIO e' il bordo basso del
+# riquadro, cioe' dove il busto esce dall'inquadratura: sotto ci sono
+# ancora punti, perche' il respiro lo allarga di qualche pixel e il bordo
+# non deve restare scoperto.
+Y_ALTO = 0.94
+Y_TAGLIO = -0.836
+Y_BASSO = -0.90
 
-# Dove il bordo inferiore del riquadro taglia il petto. Sotto ci sono
-# ancora punti: la figura non finisce, esce dall'inquadratura.
-Y_TAGLIO = -0.46
+# La dissolvenza del fondo. Il busto non viene troncato dal bordo del
+# riquadro: da Y_SFUMO in giu' i punti si diradano e si spengono, e in
+# fondo restano appena, come polvere che si posa. E' una macchia che si
+# scioglie nel nero, non un taglio netto; per questo la fascia e' lunga e
+# i due minimi non sono zero — una figura che finisce esattamente sul
+# bordo si legge come un errore di inquadratura.
+Y_SFUMO = -0.46
+FASCIA_SFUMO = 0.62
+SFUMO_MIN_DENSITA = 0.12       # quanti punti restano, in fondo
+SFUMO_MIN_ALPHA = 0.35         # e quanto sono accesi
 
-# Quanto spazio nero resta sopra la testa, in frazione dell'altezza.
-MARGINE_ALTO = 0.10
+# Quanto spazio nero resta sopra la testa, in frazione dell'altezza:
+# 60 pixel su 559 nell'immagine.
+MARGINE_ALTO = 0.107
 
 # Dove si raccoglie la sfera prima di aprirsi: dentro la figura, all'
-# altezza del collo, e non sotto — sotto adesso c'e' il bordo del
-# riquadro, e la palla si raccoglierebbe fuori dallo schermo.
+# altezza del collo — sotto c'e' il bordo del riquadro.
 Y_RACCOLTA = 0.08
 RAGGIO_RACCOLTA = 0.24
 
@@ -177,133 +186,423 @@ RAGGIO_RACCOLTA = 0.24
 # far sembrare questa sfera la stessa sfera di un attimo prima.
 DEFORMAZIONE = 0.21
 
-# Da dove viene la luce: davanti, in alto, da sinistra. x verso destra,
-# y verso l'alto, z verso chi guarda.
-LUCE = np.array([-0.55, 0.60, 0.58]) / np.linalg.norm([-0.55, 0.60, 0.58])
+# Il colore, ed e' la cosa che si sbaglia piu' facilmente.
+# La figura deve risultare NERA con dentro una polvere chiara: i punti
+# vanno dal bianco puro al grigio freddo #b8bcc0, e l'alone attorno a
+# ognuno e' bianco puro. Nessun capo della scala ha il blu sopra il
+# rosso, e l'alone non e' azzurro: bastano venti punti di differenza fra
+# i canali perche' l'occhio legga "figura azzurra", che e' esattamente
+# quello che non deve succedere.
+BIANCO = (255, 255, 255)
+BIANCO_FREDDO = (184, 188, 192)     # #b8bcc0: grigio freddo, non celeste
+BAGLIORE = (255, 255, 255)          # alone neutro, a bassissima opacita'
 
-# La testa: centro, mezza altezza, raggi. Il collo comincia dove la
-# testa, scendendo, e' larga quanto lui: cosi' la mascella si chiude sul
-# collo invece di finire in una punta nascosta dentro.
-_TESTA_Y, _TESTA_H, _TESTA_RX, _TESTA_RZ = 0.53, 0.40, 0.305, 0.33
-_COLLO_ALTO_R, _COLLO_BASSO_R = 0.17, 0.20
-_MENTO = _TESTA_Y - _TESTA_H * float(np.sqrt(1.0 - (_COLLO_ALTO_R / _TESTA_RX) ** 2))
+# Quanto resta del centro del corpo. Sulla superficie che guarda dritta
+# verso di noi — petto, guance, fronte — i punti si diradano fino a
+# questo minimo, cosi' l'interno resta quasi nero e la sagoma si legge
+# dal contorno. Alzarlo riempie la figura e la fa tornare piatta.
+MINIMO_INTERNO = 0.12
+BORDO_POTENZA = 1.6                 # quanto in fretta cresce verso il bordo
 
 
-def _profilo(y: np.ndarray | float) -> tuple[np.ndarray, np.ndarray]:
-    """Larghezza della figura all'altezza y, in (raggio_x, raggio_z).
+# ── i pezzi del corpo ─────────────────────────────────────────────────
+# Il busto e' l'unione di solidi semplici — testa, orecchie, collo,
+# tronco, spalle, braccia — invece di un unico profilo di rivoluzione:
+# orecchie e braccia stanno di lato, e un profilo solo non le separa.
+# Ogni pezzo sa quattro cose:
+#   forma(a, t)   un punto della sua superficie, per a in [0, 2pi) e t in [0, 1]
+#   asse(t)       il punto interno da cui la superficie si allontana
+#   dentro        se un punto sta dentro di lui
+#   davanti       dove sta la sua superficie anteriore, vista di fronte
+# Con queste si scartano i punti nascosti dentro un altro pezzo (dove
+# il braccio entra nella spalla) e quelli coperti da un pezzo davanti
+# (il collo sotto la mandibola).
 
-    Tre pezzi attaccati: testa, collo, spalle col petto. I numeri non
-    vengono da un modello anatomico ma dall'immagine: e' una silhouette,
-    non un manichino. Accetta anche array, perche' all'import si
-    campionano centomila altezze in un colpo.
+# Testa: cima a 0.94, mento a 0.14. Larga 0.30 alle tempie, resta larga
+# fino alla mandibola e poi si chiude in fretta sul mento: e' questo a
+# farla sembrare una testa e non un uovo.
+_TESTA_Y, _TESTA_H, _TESTA_RX, _TESTA_RZ = 0.53, 0.41, 0.300, 0.335
+_ORECCHIO = (0.300, 0.355, -0.03)          # centro x (per lato), y, z
+_ORECCHIO_R = (0.048, 0.090, 0.060)
+# Il collo sta dietro il mento, non sotto: arretrato, cosi' la mandibola
+# gli passa davanti e disegna la sua linea invece di sparirci dentro.
+_COLLO_ALTO, _COLLO_BASSO, _COLLO_Z = 0.30, -0.10, -0.06
+# La spalla sta sotto la linea del trapezio e ne arrotonda la discesa:
+# la sua cima e' piu' bassa del trapezio, o diventa uno spigolo.
+_SPALLA_X, _SPALLA_Y = 0.635, -0.42
+_SPALLA_R = (0.175, 0.19, 0.17)
+_BRACCIO_ALTO = (0.655, -0.36)
+_BRACCIO_BASSO = (0.665, Y_BASSO)
+_BRACCIO_R = (0.145, 0.137)
+
+
+def _smooth(k: np.ndarray) -> np.ndarray:
+    k = np.clip(k, 0.0, 1.0)
+    return k * k * (3.0 - 2.0 * k)
+
+
+def _testa_raggi(c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Raggi della testa a quota c (-1 mento, +1 cima).
+
+    Una superellisse: sopra quasi un'ellisse, sotto piu' squadrata, cosi'
+    la mandibola resta larga e il mento si chiude di colpo.
     """
-    y = np.asarray(y, dtype=float)
+    ac = np.clip(np.abs(c), 0.0, 1.0)
+    esponente = np.where(c >= 0.0, 2.2, 3.0)
+    s = np.clip(1.0 - ac ** esponente, 0.0, None) ** (1.0 / esponente)
+    mento = 1.0 - 0.10 * np.clip(-c, 0.0, None)
+    return _TESTA_RX * s * mento, _TESTA_RZ * s * mento
 
-    # Testa: un ellissoide, un po' piu' profondo che largo.
-    t = (y - _TESTA_Y) / _TESTA_H
-    testa = np.sqrt(np.clip(1.0 - t * t, 0.0, None))
 
-    # Collo: corto, e si allarga appena verso le spalle.
-    k_collo = np.clip((_MENTO - y) / (_MENTO + 0.02), 0.0, 1.0)
-    collo = _COLLO_ALTO_R + (_COLLO_BASSO_R - _COLLO_ALTO_R) * k_collo
-
-    # Spalle: una cupola bassa e larga, sottile davanti-dietro. Sotto la
-    # linea delle spalle il petto si allarga appena: sono le braccia.
-    k = np.clip((-0.02 - y) / 0.42, 0.0, 1.0)
-    morbido = k * k * (3.0 - 2.0 * k)                  # smoothstep
-    braccia = np.clip((-0.44 - y) / 0.20, 0.0, None)
-    spalle_x = _COLLO_BASSO_R + 0.615 * morbido + 0.05 * braccia
-    spalle_z = _COLLO_BASSO_R * 0.95 + 0.12 * morbido
-
-    rx = np.where(y >= _MENTO, _TESTA_RX * testa, np.where(y >= -0.02, collo, spalle_x))
-    rz = np.where(y >= _MENTO, _TESTA_RZ * testa, np.where(y >= -0.02, collo, spalle_z))
+def _tronco_raggi(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Il tronco: dalla base del collo il trapezio scende fino alle
+    spalle, poi il petto resta largo quanto lo spazio fra le braccia."""
+    trapezio = _smooth((-0.02 - y) / 0.22)
+    # Sotto le ascelle il petto rientra fin dentro le braccia: il bordo
+    # interno del braccio resta fuori e si vede, come nell'immagine.
+    ascella = _smooth((-0.30 - y) / 0.20)
+    rx = 0.215 + 0.37 * trapezio - 0.10 * ascella
+    rz = 0.17 + 0.10 * trapezio
     return rx, rz
+
+
+def _braccio(t: np.ndarray, lato: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Centro x, quota y e raggio del braccio a frazione t lungo l'asse."""
+    cx = lato * (_BRACCIO_ALTO[0] + (_BRACCIO_BASSO[0] - _BRACCIO_ALTO[0]) * t)
+    cy = _BRACCIO_ALTO[1] + (_BRACCIO_BASSO[1] - _BRACCIO_ALTO[1]) * t
+    r = _BRACCIO_R[0] + (_BRACCIO_R[1] - _BRACCIO_R[0]) * t
+    return cx, cy, r
+
+
+def _dentro_ellisse(dx, dz, rx, rz, scala=1.0):
+    ok = (rx > 1e-6) & (rz > 1e-6)
+    rx_s = np.where(ok, rx, 1.0)
+    rz_s = np.where(ok, rz, 1.0)
+    return ok & ((dx / rx_s) ** 2 + (dz / rz_s) ** 2 < scala)
+
+
+def _davanti_ellisse(dx, rx, rz, cz=0.0):
+    ok = rx > 1e-6
+    q = 1.0 - (dx / np.where(ok, rx, 1.0)) ** 2
+    return np.where(ok & (q > 0.0), cz + rz * np.sqrt(np.clip(q, 0.0, None)), -np.inf)
+
+
+class _Pezzo:
+    """Un solido del busto. Vedi il commento sopra: forma, asse, dentro, davanti."""
+
+    def __init__(self, nome, forma, asse, dentro, davanti, peso):
+        self.nome = nome
+        self.forma = forma
+        self.asse = asse
+        self.dentro = dentro
+        self.davanti = davanti
+        self.peso = peso              # quota di candidati, circa la sua area
+
+
+def _ellissoide(nome, centro, raggi, peso) -> _Pezzo:
+    """Un ellissoide con l'asse verticale: spalle e orecchie."""
+    cx, cy, cz = centro
+    rx, ry, rz = raggi
+
+    def forma(a, t):
+        th = np.pi * t
+        return (cx + rx * np.sin(th) * np.cos(a), cy + ry * np.cos(th),
+                cz + rz * np.sin(th) * np.sin(a))
+
+    def asse(t):
+        return cx + 0.0 * t, cy + ry * np.cos(np.pi * t), cz + 0.0 * t
+
+    def dentro(x, y, z, scala=1.0):
+        return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 + ((z - cz) / rz) ** 2 < scala
+
+    def davanti(x, y):
+        q = 1.0 - ((x - cx) / rx) ** 2 - ((y - cy) / ry) ** 2
+        return np.where(q > 0.0, cz + rz * np.sqrt(np.clip(q, 0.0, None)), -np.inf)
+
+    return _Pezzo(nome, forma, asse, dentro, davanti, peso)
+
+
+def _pezzi() -> list[_Pezzo]:
+    pezzi: list[_Pezzo] = []
+
+    # --- testa --------------------------------------------------------
+    def testa_forma(a, t):
+        c = np.cos(np.pi * t)
+        rx, rz = _testa_raggi(c)
+        return rx * np.cos(a), _TESTA_Y + _TESTA_H * c, rz * np.sin(a)
+
+    def testa_asse(t):
+        return 0.0 * t, _TESTA_Y + _TESTA_H * np.cos(np.pi * t), 0.0 * t
+
+    def testa_dentro(x, y, z, scala=1.0):
+        c = (y - _TESTA_Y) / _TESTA_H
+        rx, rz = _testa_raggi(np.clip(c, -1.0, 1.0))
+        return (np.abs(c) < 1.0) & _dentro_ellisse(x, z, rx, rz, scala)
+
+    def testa_davanti(x, y):
+        c = (y - _TESTA_Y) / _TESTA_H
+        rx, rz = _testa_raggi(np.clip(c, -1.0, 1.0))
+        return np.where(np.abs(c) < 1.0, _davanti_ellisse(x, rx, rz), -np.inf)
+
+    pezzi.append(_Pezzo("testa", testa_forma, testa_asse, testa_dentro, testa_davanti, 0.20))
+
+    # --- orecchie -----------------------------------------------------
+    for lato in (-1.0, 1.0):
+        pezzi.append(_ellissoide(
+            "orecchio", (lato * _ORECCHIO[0], _ORECCHIO[1], _ORECCHIO[2]), _ORECCHIO_R, 0.012))
+
+    # --- collo --------------------------------------------------------
+    def collo_r(y):
+        k = np.clip((_COLLO_ALTO - y) / (_COLLO_ALTO - _COLLO_BASSO), 0.0, 1.0)
+        r = 0.190 + 0.035 * k
+        return r, r * 0.85
+
+    def collo_forma(a, t):
+        y = _COLLO_ALTO + (_COLLO_BASSO - _COLLO_ALTO) * t
+        rx, rz = collo_r(y)
+        return rx * np.cos(a), y, _COLLO_Z + rz * np.sin(a)
+
+    def collo_asse(t):
+        return 0.0 * t, _COLLO_ALTO + (_COLLO_BASSO - _COLLO_ALTO) * t, _COLLO_Z + 0.0 * t
+
+    def collo_dentro(x, y, z, scala=1.0):
+        rx, rz = collo_r(y)
+        return ((y < _COLLO_ALTO) & (y > _COLLO_BASSO)
+                & _dentro_ellisse(x, z - _COLLO_Z, rx, rz, scala))
+
+    def collo_davanti(x, y):
+        rx, rz = collo_r(y)
+        ok = (y < _COLLO_ALTO) & (y > _COLLO_BASSO)
+        return np.where(ok, _davanti_ellisse(x, rx, rz, _COLLO_Z), -np.inf)
+
+    pezzi.append(_Pezzo("collo", collo_forma, collo_asse, collo_dentro, collo_davanti, 0.05))
+
+    # --- tronco -------------------------------------------------------
+    y0, y1 = -0.02, Y_BASSO
+
+    def tronco_forma(a, t):
+        y = y0 + (y1 - y0) * t
+        rx, rz = _tronco_raggi(y)
+        return rx * np.cos(a), y, rz * np.sin(a)
+
+    def tronco_asse(t):
+        return 0.0 * t, y0 + (y1 - y0) * t, 0.0 * t
+
+    def tronco_dentro(x, y, z, scala=1.0):
+        rx, rz = _tronco_raggi(y)
+        return (y < y0) & (y > y1) & _dentro_ellisse(x, z, rx, rz, scala)
+
+    def tronco_davanti(x, y):
+        rx, rz = _tronco_raggi(y)
+        return np.where((y < y0) & (y > y1), _davanti_ellisse(x, rx, rz), -np.inf)
+
+    pezzi.append(_Pezzo("tronco", tronco_forma, tronco_asse, tronco_dentro, tronco_davanti, 0.36))
+
+    # --- spalle e braccia, a sinistra e a destra ----------------------
+    for lato in (-1.0, 1.0):
+        pezzi.append(_ellissoide("spalla", (lato * _SPALLA_X, _SPALLA_Y, 0.0), _SPALLA_R, 0.05))
+
+        def braccio_forma(a, t, lato=lato):
+            cx, cy, r = _braccio(t, lato)
+            return cx + r * np.cos(a), cy, r * 0.95 * np.sin(a)
+
+        def braccio_asse(t, lato=lato):
+            cx, cy, _ = _braccio(t, lato)
+            return cx, cy, 0.0 * t
+
+        def _t_braccio(y):
+            return (_BRACCIO_ALTO[1] - y) / (_BRACCIO_ALTO[1] - _BRACCIO_BASSO[1])
+
+        def braccio_dentro(x, y, z, scala=1.0, lato=lato):
+            t = _t_braccio(y)
+            cx, _, r = _braccio(np.clip(t, 0.0, 1.0), lato)
+            return (t > 0.0) & (t < 1.0) & _dentro_ellisse(x - cx, z, r, r * 0.95, scala)
+
+        def braccio_davanti(x, y, lato=lato):
+            t = _t_braccio(y)
+            cx, _, r = _braccio(np.clip(t, 0.0, 1.0), lato)
+            ok = (t > 0.0) & (t < 1.0)
+            return np.where(ok, _davanti_ellisse(x - cx, r, r * 0.95), -np.inf)
+
+        pezzi.append(_Pezzo("braccio", braccio_forma, braccio_asse, braccio_dentro,
+                            braccio_davanti, 0.10))
+
+    return pezzi
+
+
+def _dettagli(x: np.ndarray, y: np.ndarray, nz: np.ndarray, nome: np.ndarray) -> np.ndarray:
+    """I dettagli che nell'immagine si leggono dalla densita' dei punti.
+
+    Sono accenni, non disegni: il viso deve restare liscio e appena
+    suggerito. Tutti agiscono dove la superficie guarda verso di noi —
+    cioe' dentro la zona che il bordo ha gia' diradato — quindi pesano
+    poco, ed e' quello che si vuole.
+
+    - Le orbite e le guance appena sotto sono piu' rade: e' l'ombra
+      degli occhi, non un disegno.
+    - Sul collo due fasce piu' fitte scendono da sotto le orecchie alla
+      fossetta dello sterno: la "V" dei muscoli del collo.
+    - La canna del naso e' appena piu' fitta.
+    """
+    fattore = np.ones_like(x)
+    ax = np.abs(x)
+
+    viso = (nome == "testa") & (nz > 0.40)
+    orbite = np.exp(-((ax - 0.110) / 0.070) ** 2 - ((y - 0.50) / 0.050) ** 2)
+    canna = np.exp(-(x / 0.020) ** 2) * _smooth((0.50 - y) / 0.03) * _smooth((y - 0.36) / 0.03)
+    fattore = np.where(viso, fattore * (1.0 - 0.35 * orbite) * (1.0 + 0.45 * canna), fattore)
+
+    collo = (nome == "collo") & (nz > 0.0)
+    # Distanza dalla retta che va da (0.17, 0.14) a (0.0, -0.07).
+    ux, uy = 0.17, 0.21
+    lung = np.hypot(ux, uy)
+    distanza = np.abs((ax * uy - (y + 0.07) * ux) / lung)
+    fascia = np.exp(-(distanza / 0.026) ** 2) * _smooth((0.14 - y) / 0.03) * _smooth((y + 0.09) / 0.03)
+    fattore = np.where(collo, fattore * (1.0 + 2.0 * fascia), fattore)
+    return fattore
 
 
 def _costruisci() -> dict[str, np.ndarray]:
     """Le particelle del busto, e dove stanno sulla sfera di partenza."""
     rng = np.random.default_rng(48)
+    pezzi = _pezzi()
 
-    # --- campioni sulla superficie ----------------------------------
-    # Altezza e angolo uniformi non danno punti uniformi sulla superficie
-    # (sulla cima della testa si ammucchierebbero): ogni candidato pesa
-    # quanto l'area che rappresenta.
-    m = 160_000
-    y = rng.uniform(Y_BASSO, Y_ALTO, m)
-    ang = rng.uniform(0.0, 2.0 * np.pi, m)
-    rx, rz = _profilo(y)
-    h = 1e-3
-    rx_su, rz_su = _profilo(y + h)
-    rx_giu, rz_giu = _profilo(y - h)
-    drx = (rx_su - rx_giu) / (2.0 * h)
-    drz = (rz_su - rz_giu) / (2.0 * h)
+    xs, ys, zs, nys, nzs, aree, qual = [], [], [], [], [], [], []
+    totale = 520_000
+    h = 1e-4
+    for i, pz in enumerate(pezzi):
+        m = int(totale * pz.peso)
+        a = rng.uniform(0.0, 2.0 * np.pi, m)
+        t = rng.uniform(h, 1.0 - h, m)
+        x, y, z = pz.forma(a, t)
+        xa1, ya1, za1 = pz.forma(a + h, t)
+        xa0, ya0, za0 = pz.forma(a - h, t)
+        xt1, yt1, zt1 = pz.forma(a, t + h)
+        xt0, yt0, zt0 = pz.forma(a, t - h)
+        pa = np.stack([(xa1 - xa0), (ya1 - ya0), (za1 - za0)]) / (2 * h)
+        pt = np.stack([(xt1 - xt0), (yt1 - yt0), (zt1 - zt0)]) / (2 * h)
+        n = np.cross(pt, pa, axis=0)
+        area = np.linalg.norm(n, axis=0)
+        n = n / np.maximum(area, 1e-12)
+        # La normale deve uscire dal solido: si confronta con la
+        # direzione dall'asse al punto e, se serve, si gira.
+        axp, ayp, azp = pz.asse(t)
+        verso = np.sign(n[0] * (x - axp) + n[1] * (y - ayp) + n[2] * (z - azp))
+        n = n * np.where(verso == 0, 1.0, verso)
+        # Densita' uniforme sulla superficie: ogni candidato pesa l'area
+        # che rappresenta, divisa per quanti candidati ha avuto il pezzo.
+        aree.append(area * (1.0 / pz.peso))
+        xs.append(x)
+        ys.append(y)
+        zs.append(z)
+        nys.append(n[1])
+        nzs.append(n[2])
+        qual.append(np.full(m, i))
 
-    c, s = np.cos(ang), np.sin(ang)
-    # Normale = d/dy x d/dangolo, che esce dalla figura (ad angolo zero
-    # punta verso +x). La sua lunghezza e' l'area del candidato.
-    nx = rz * c
-    ny = -(rx * drx * c * c + rz * drz * s * s)
-    nz = rx * s
-    area = np.sqrt(nx * nx + ny * ny + nz * nz)
-    lung = np.maximum(area, 1e-9)
-    nx, ny, nz = nx / lung, ny / lung, nz / lung
+    x, y, z = np.concatenate(xs), np.concatenate(ys), np.concatenate(zs)
+    ny, nz = np.concatenate(nys), np.concatenate(nzs)
+    area = np.concatenate(aree)
+    indice = np.concatenate(qual)
+    nome = np.array([pz.nome for pz in pezzi])[indice]
 
-    # --- quanta luce, e quanto e' di taglio -------------------------
-    luce = np.clip(nx * LUCE[0] + ny * LUCE[1] + nz * LUCE[2], 0.0, 1.0)
-    taglio = 1.0 - np.abs(nz)
-    # La parte dietro non si vede: sopravvive solo quella che sporge
-    # oltre il bordo, che e' ancora silhouette.
-    davanti = np.clip((nz + 0.25) / 0.40, 0.0, 1.0)
-    davanti = davanti * davanti * (3.0 - 2.0 * davanti)
+    # --- l'unione dei solidi, e cosa si vede davvero ------------------
+    visibile = np.ones(x.size, dtype=bool)
+    for j, pz in enumerate(pezzi):
+        altri = indice != j
+        # Dentro un altro pezzo: e' la parte del braccio che entra nella
+        # spalla, del collo che entra nella testa. Non e' superficie.
+        visibile &= ~(altri & pz.dentro(x, y, z, 0.985))
+        # Coperto da un pezzo che sta davanti: il collo sotto la mandibola.
+        visibile &= ~(altri & (pz.davanti(x, y) > z + 0.012))
 
-    # Il bordo tiene punti anche in ombra, ma meno che in luce: e' cosi'
-    # che il contorno destro resta leggibile senza pareggiare il sinistro.
-    bordo = 0.55 * taglio ** 2.5 * (0.45 + 0.55 * np.sqrt(luce))
-    illuminato = 0.04 + 0.42 * luce ** 2.0
-    vivo = np.clip((bordo + illuminato) / 0.75, 0.0, 1.0) * davanti
+    # La parte dietro non si vede: sopravvive solo quella che sporge oltre
+    # il bordo, che e' ancora silhouette.
+    davanti = _smooth((nz + 0.20) / 0.35)
 
-    peso_area = np.clip(area / np.quantile(area, 0.99), 0.0, 1.0)
-    (tenuti,) = np.nonzero(rng.random(m) < vivo * peso_area)
+    # --- il bordo, non il riempimento ---------------------------------
+    # Qui sta la differenza fra un busto di punti e una macchia chiara.
+    # Il contorno lo fanno i punti la cui superficie scorre di taglio
+    # rispetto a chi guarda, cioe' quelli con |nz| vicino a zero: il
+    # profilo della testa, il fianco delle spalle, il bordo esterno delle
+    # braccia, lo sterno. Il centro del petto e del viso, che guarda
+    # dritto verso di noi (|nz| vicino a uno), tiene solo MINIMO_INTERNO
+    # dei suoi punti: e' quel vuoto a far leggere il volume, e senza di
+    # esso la figura diventa una sagoma piena e piatta.
+    bordo = 1.0 - np.abs(nz)
+    vivo = (davanti * _dettagli(x, y, nz, nome)
+            * (MINIMO_INTERNO + (1.0 - MINIMO_INTERNO) * bordo ** BORDO_POTENZA))
+
+    # In basso la figura si dissolve invece di essere troncata dal bordo
+    # del riquadro: scendendo i punti si diradano e si spengono insieme.
+    dissolvenza = _smooth((y - Y_SFUMO) / FASCIA_SFUMO)
+
+    peso_area = np.clip(area / np.quantile(area[visibile], 0.99), 0.0, 1.0)
+    prob = (np.clip(vivo, 0.0, 1.0) * peso_area * visibile
+            * (SFUMO_MIN_DENSITA + (1.0 - SFUMO_MIN_DENSITA) * dissolvenza))
+    (tenuti,) = np.nonzero(rng.random(x.size) < prob)
     if tenuti.size > N_PUNTI:
         tenuti = rng.choice(tenuti, N_PUNTI, replace=False)
 
-    y, ang = y[tenuti], ang[tenuti]
-    rx, rz, luce = rx[tenuti], rz[tenuti], luce[tenuti]
+    x, y, z = x[tenuti], y[tenuti], z[tenuti]
+    ny, nz, nome = ny[tenuti], nz[tenuti], nome[tenuti]
+    dissolvenza = dissolvenza[tenuti]
+    taglio = 1.0 - np.abs(nz)
 
     # In ordine di altezza (e di angolo dentro la stessa fascia): la
     # fascia piu' alta del busto e' il polo nord della sfera.
-    alto = (Y_ALTO - y) / (Y_ALTO - Y_BASSO)
-    banda = np.clip((alto * BANDE).astype(int), 0, BANDE - 1)
+    ang = np.arctan2(z, x)
+    rho = np.hypot(x, z)
+    frazione = (Y_ALTO - y) / (Y_ALTO - Y_BASSO)
+    banda = np.clip((frazione * BANDE).astype(int), 0, BANDE - 1)
     ordine = np.lexsort((ang, banda))
-    y, ang, rx, rz, luce, banda, alto = (
-        y[ordine], ang[ordine], rx[ordine], rz[ordine],
-        luce[ordine], banda[ordine], alto[ordine])
+    # La dissolvenza va riordinata insieme a tutto il resto: e' l'unica
+    # fra le grandezze per punto che si calcola prima della selezione, e
+    # dimenticarla qui la fa scivolare su un punto per l'altro — si
+    # vedrebbe un fondo che si spegne a chiazze sparse per la figura.
+    x, y, z, ang, rho, taglio, ny, nome, banda, frazione, dissolvenza = (
+        x[ordine], y[ordine], z[ordine], ang[ordine], rho[ordine],
+        taglio[ordine], ny[ordine], nome[ordine], banda[ordine],
+        frazione[ordine], dissolvenza[ordine])
     n = y.size
 
     # --- la stessa particella sulla sfera ---------------------------
-    # Latitudine dall'altezza, longitudine = il suo angolo: con l'angolo
-    # conservato ogni punto va al suo posto dalla stessa parte.
-    theta = np.pi * np.clip(alto, 0.0, 1.0)
+    # Latitudine dall'altezza, longitudine = il suo angolo attorno
+    # all'asse verticale: con l'angolo conservato ogni punto va al suo
+    # posto dalla stessa parte, braccia comprese.
+    theta = np.pi * np.clip(frazione, 0.0, 1.0)
     ux = np.sin(theta) * np.cos(ang)
     uy = np.cos(theta)
     uz = np.sin(theta) * np.sin(ang)
 
     # Ordine di arrivo: dal basso verso l'alto, con un po' di casualita'
     # perche' non si veda una riga che sale.
-    ritardo = np.clip((1.0 - alto) * 0.8 + rng.random(n) * 0.2, 0.0, 1.0)
+    ritardo = np.clip((1.0 - frazione) * 0.8 + rng.random(n) * 0.2, 0.0, 1.0)
 
     # --- come e' fatta ogni particella ------------------------------
-    # Dimensione da 1 a 4 pixel e opacita' da 0.3 a 1, a caso: ma il caso
-    # e' piegato dalla luce, cosi' le particelle grandi e piene stanno
-    # soprattutto dal lato illuminato. La maggior parte resta piccola:
-    # nell'immagine e' una polvere, con qualche punto grosso qua e la'.
-    dim = 1.0 + 3.0 * rng.random(n) ** (2.8 - 1.4 * luce)
-    alpha = 0.30 + 0.70 * rng.random(n) ** (1.7 - 1.3 * luce)
+    # Punti piccoli, da 1 a 3 pixel, con l'opacita' che va da 0.25 a 1 e
+    # cresce sul bordo e in cima (testa, spalle), dove la superficie
+    # scorre di taglio. Qualche punto piu' acceso degli altri, sparso:
+    # sono quelli che danno la profondita', e se fossero tutti uguali la
+    # polvere sarebbe piatta. In fondo agisce anche la dissolvenza,
+    # quindi l'opacita' minima della figura intera scende sotto 0.25: e'
+    # voluto, e per questo il minimo si verifica solo sopra la fascia.
+    dall_alto = np.clip(ny, 0.0, 1.0)
+    dim = 1.0 + 2.0 * rng.random(n) ** (2.0 - 0.6 * taglio)
+    alpha = 0.25 + 0.45 * rng.random(n) ** 1.6 + 0.25 * taglio ** 2 + 0.10 * dall_alto
+    alpha = np.clip(alpha, 0.25, 1.0)
+    sparsi = rng.random(n) < 0.04
+    alpha = np.where(sparsi, np.maximum(alpha, 0.85 + 0.15 * rng.random(n)), alpha)
+    alpha = alpha * (SFUMO_MIN_ALPHA + (1.0 - SFUMO_MIN_ALPHA) * dissolvenza)
+    # Il tono: i punti pieni sono bianchi, quelli fiochi grigio freddo.
+    tono = np.clip(1.0 - (alpha - 0.25) / 0.75 + rng.normal(0.0, 0.15, n), 0.0, 1.0)
 
     return {
-        "x": rx * np.cos(ang), "y": y, "z": rz * np.sin(ang),
-        "rx": rx, "rz": rz, "ang": ang, "banda": banda,
-        "ritardo": ritardo, "dim": dim, "alpha": alpha,
+        "x": x, "y": y, "z": z,
+        # Distanza dall'asse verticale: e' il raggio a cui il punto arriva
+        # nell'interpolazione cilindrica della trasformazione.
+        "rx": rho, "rz": rho, "ang": ang, "banda": banda, "nome": nome,
+        "ritardo": ritardo, "dim": dim, "alpha": alpha, "tono": tono,
+        "taglio": taglio,
         "ux": ux, "uy": uy, "uz": uz,
         # Coordinate pre-scalate per il rumore, come in FlowMesh: non
         # cambiano mai, e rifare la moltiplicazione a ogni fotogramma
@@ -334,18 +633,39 @@ for _i in range(1, _N_PUNTI + 1):
         _inizio = _i
 
 # ── gli sprite ────────────────────────────────────────────────────────
-# Quattro disegni, uno per dimensione (1, 2, 3, 4 px): un punto pieno e il
-# suo bagliore, affiancati in un'unica immagine.
+# Un disegno per ogni coppia (dimensione, tono): tre dimensioni (1-3 px)
+# per tre toni fra bianco e grigio freddo, affiancati in un'unica
+# immagine. Il tono sta nello sprite e non nell'opacita': un punto
+# grigio pieno e un punto bianco trasparente non sono la stessa cosa.
 #
-# Ogni dimensione ha la sua cella, e la cella e' appena piu' grande del
-# bagliore con la voce al massimo. Il costo di uno sprite e' quanti pixel
-# copre, e la maggior parte delle particelle e' da un pixel: con una
-# cella unica da 30 costavano come quelle da quattro. Misurato: 20 ms con
-# celle uniche disegnate al doppio e rimpicciolite, 3 con queste.
-CELLE = (12, 14, 18, 22)       # lato della cella per dimensione 1, 2, 3, 4
+# Ogni dimensione ha la sua cella, appena piu' grande dell'alone con la
+# voce al massimo. Il costo di uno sprite e' quanti pixel copre, e
+# l'alone qui e' piccolo apposta: deve suggerire un alone, non accendere
+# un bagliore attorno alla sagoma.
+CELLE = (9, 11, 13)            # lato della cella per dimensione 1, 2, 3
+TONI = 3
+# L'alone: quanto sporge oltre il punto e quanto e' opaco. Il raggio
+# resta sotto i due pixel perche' un alone largo impasta i punti vicini
+# e fa una macchia chiara; l'opacita' e' bassissima, e sale solo con la
+# voce — serve a far vedere che V.O.I.D. parla, non a illuminare.
+RAGGIO_ALONE_PX = 1.6
+FORZA_ALONE = 0.10
+FORZA_ALONE_VOCE = 0.14
 LIVELLI_VOCE = 12              # quanti atlanti diversi per l'intensita' della voce
-_CLASSE = (np.clip(np.rint(_F["dim"]), 1, 4).astype(int) - 1)
-_CELLA_X = [float(sum(CELLE[:i])) for i in range(4)]
+_CLASSE_DIM = np.clip(np.rint(_F["dim"]), 1, len(CELLE)).astype(int) - 1
+_CLASSE_TONO = np.clip(np.rint(_F["tono"] * (TONI - 1)), 0, TONI - 1).astype(int)
+_CELLA_X = [float(sum(CELLE[:d]) * TONI + CELLE[d] * k)
+            for d in range(len(CELLE)) for k in range(TONI)]
+_CELLA_LATO = [float(CELLE[d]) for d in range(len(CELLE)) for _ in range(TONI)]
+_CLASSE = _CLASSE_DIM * TONI + _CLASSE_TONO
+
+
+def colore_tono(k: int) -> tuple[int, int, int]:
+    """Il colore del tono k, da 0 (bianco) a TONI-1 (grigio freddo)."""
+    f = k / (TONI - 1)
+    r, g, b = (round(p + (q - p) * f) for p, q in zip(BIANCO, BIANCO_FREDDO, strict=True))
+    return r, g, b
+
 
 # Gli anelli della sfera durante la discesa: latitudini fisse, disegnate
 # come polilinee. Esistono solo finche' e' una sfera.
@@ -415,32 +735,36 @@ def _ambra(alpha: float) -> QColor:
 
 
 def atlante(voce: float) -> QPixmap:
-    """I quattro sprite, con il bagliore gonfiato quanto dice la voce.
+    """Tutti gli sprite, con l'alone che si alza appena con la voce.
+
+    Il punto pieno ha il colore del suo tono, bianco o grigio freddo;
+    attorno un alone bianco, piccolo e quasi trasparente. Nessuna tinta:
+    un alone azzurro, anche debole, tinge la figura intera. Dove i punti
+    sono fitti — sul bordo — gli aloni si sommano da soli, ed e' li' che
+    la sagoma prende il suo chiarore.
 
     Serve una QGuiApplication viva: si chiama dal widget, non all'import.
     """
-    img = QImage(sum(CELLE), max(CELLE), QImage.Format.Format_ARGB32_Premultiplied)
+    img = QImage(int(sum(CELLE) * TONI), max(CELLE), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(QColor(0, 0, 0, 0))
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     p.setPen(Qt.PenStyle.NoPen)
-    for i, lato in enumerate(CELLE):
-        dim = i + 1.0
-        centro = QPointF(_CELLA_X[i] + lato / 2.0, lato / 2.0)
+    for classe in range(len(CELLE) * TONI):
+        dim = classe // TONI + 1.0
+        lato = _CELLA_LATO[classe]
+        centro = QPointF(_CELLA_X[classe] + lato / 2.0, lato / 2.0)
         r_punto = dim / 2.0
-        # Il bagliore e' leggero: attorno al punto, non una nebbia. Con la
-        # voce si allarga fino al bordo della cella e si accende un poco.
-        r_max = lato / 2.0 - 0.5
-        r_alone = r_max * (0.72 + 0.28 * voce)
-        forza = 0.26 + 0.20 * voce
+        r_alone = r_punto + RAGGIO_ALONE_PX + 0.8 * voce
+        forza = FORZA_ALONE + FORZA_ALONE_VOCE * voce
         g = QRadialGradient(centro, r_alone)
-        g.setColorAt(0.0, _bianco(forza))
-        g.setColorAt(min(0.9, r_punto / r_alone), _bianco(forza * 0.85))
-        g.setColorAt(0.55, _bianco(forza * 0.22))
-        g.setColorAt(1.0, _bianco(0.0))
+        g.setColorAt(0.0, QColor(*BAGLIORE, int(255 * forza)))
+        g.setColorAt(min(0.9, r_punto / r_alone), QColor(*BAGLIORE, int(255 * forza * 0.75)))
+        g.setColorAt(0.45, QColor(*BAGLIORE, int(255 * forza * 0.22)))
+        g.setColorAt(1.0, QColor(*BAGLIORE, 0))
         p.setBrush(g)
         p.drawEllipse(centro, r_alone, r_alone)
-        p.setBrush(QColor(255, 255, 255))
+        p.setBrush(QColor(*colore_tono(classe % TONI)))
         p.drawEllipse(centro, r_punto, r_punto)
     p.end()
     return QPixmap.fromImage(img)
@@ -501,7 +825,7 @@ class VoltoUmano(QWidget):
         self._atlanti: list[QPixmap] = []
         self._frammenti = [
             QPainter.PixmapFragment.create(
-                QPointF(), QRectF(_CELLA_X[c], 0.0, float(CELLE[c]), float(CELLE[c])),
+                QPointF(), QRectF(_CELLA_X[c], 0.0, _CELLA_LATO[c], _CELLA_LATO[c]),
                 1.0, 1.0, 0.0, float(a))
             for c, a in zip(_CLASSE.tolist(), _F["alpha"].tolist(), strict=True)
         ]
@@ -566,7 +890,7 @@ class VoltoUmano(QWidget):
         self._stato = testo.upper()
 
     def push_voice(self, livelli: Sequence[float]) -> None:
-        """Inviluppo dell'audio in uscita: il bagliore si allarga con la voce."""
+        """Inviluppo dell'audio in uscita: l'alone si alza con la voce."""
         q = self._voice_q
         q.extend(livelli)
         while len(q) > VOICE_MAX_LAG:

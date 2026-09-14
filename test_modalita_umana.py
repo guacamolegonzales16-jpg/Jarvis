@@ -256,54 +256,82 @@ check("e lascia la scia mentre si muove", velo(0.2) < 160, f"({velo(0.2)})")
 
 
 # --- come appare a riposo ----------------------------------------------
-# La figura e' fatta solo di particelle: tutto quello che la rende un
-# busto e non una nuvola sta nei numeri qui sotto.
+# La figura e' nera con dentro una polvere chiara: la sagoma si legge dal
+# bordo, l'interno resta quasi vuoto, e in basso si dissolve invece di
+# essere troncata dal riquadro.
 print("\n[7b] la figura a riposo")
 
 alpha, dim = ui_volto._F["alpha"], ui_volto._F["dim"]
-check("opacita' fra 0.3 e 1", float(alpha.min()) >= 0.3 - 1e-9
-      and float(alpha.max()) <= 1.0 + 1e-9 and float(alpha.max() - alpha.min()) > 0.6,
-      f"({alpha.min():.2f}-{alpha.max():.2f})")
-check("dimensioni fra 1 e 4 pixel", float(dim.min()) >= 1.0 and float(dim.max()) <= 4.0,
+nome = ui_volto._F["nome"]
+davanti = z > 0
+
+# L'opacita' minima della figura intera sta sotto 0.25, ed e' la
+# dissolvenza del fondo. L'intervallo dichiarato vale dove la figura e'
+# piena, cioe' sopra la fascia che si scioglie.
+piena = y > ui_volto.Y_SFUMO + ui_volto.FASCIA_SFUMO
+check("opacita' fra 0.25 e 1 dove la figura e' piena",
+      float(alpha[piena].min()) >= 0.25 - 1e-9 and float(alpha.max()) <= 1.0 + 1e-9,
+      f"({alpha[piena].min():.2f}-{alpha.max():.2f})")
+check("e scende sotto, perche' il fondo si spegne",
+      float(alpha.min()) < 0.25 - 1e-9, f"({alpha.min():.2f})")
+check("dimensioni fra 1 e 3 pixel", float(dim.min()) >= 1.0 and float(dim.max()) <= 3.0,
       f"({dim.min():.2f}-{dim.max():.2f})")
-check("e soprattutto piccole: e' una polvere", float(np.median(dim)) < 2.2,
-      f"(mediana {np.median(dim):.2f})")
 
-# La luce viene da sinistra: da quella parte ci sono piu' punti, e piu'
-# grandi e pieni.
-peso = alpha * dim
-sinistra = float(peso[x < 0].sum() / peso[x > 0].sum())
-check("il lato sinistro e' piu' luminoso del destro", sinistra > 1.5,
-      f"({sinistra:.2f} volte)")
+# L'anatomia che nell'immagine si riconosce a colpo d'occhio.
+check("ci sono le orecchie", int((nome == "orecchio").sum()) > 30,
+      f"({int((nome == 'orecchio').sum())} punti)")
+mento = int(((nome == "testa") & (y > 0.12) & (y < 0.22) & (np.abs(x) < 0.15) & davanti).sum())
+check("il mento sta davanti al collo, non ci sparisce dentro", mento > 40, f"({mento} punti)")
+interno_braccia = int(((nome == "braccio") & (np.abs(x) < 0.56) & (y < -0.60)).sum())
+check("si vede il bordo interno delle braccia", interno_braccia > 40,
+      f"({interno_braccia} punti)")
 
-# La forma si legge per sottrazione: i bordi della silhouette sono piu'
-# fitti del centro, sulla testa e sul petto. Densita' per unita' di
-# larghezza vista di fronte.
-for nome, basso, alto_y in (("sulla testa", 0.30, 0.75), ("sul petto", -0.44, -0.10)):
-    sel = (y > basso) & (y < alto_y)
-    rx_sel, _ = ui_volto._profilo(y[sel])
-    u = np.abs(x[sel]) / np.maximum(rx_sel, 1e-6)
-    bordo = (u > 0.75).sum() / 0.25
-    centro = max(1, (u < 0.35).sum()) / 0.35
-    check(f"{nome} il bordo e' piu' fitto del centro", bordo > centro * 2.0,
-          f"({bordo / centro:.1f} volte)")
+collo_davanti = (nome == "collo") & (z > -0.06) & (y < 0.12) & (y > -0.06)
+distanza_v = np.abs((np.abs(x) * 0.21 - (y + 0.07) * 0.17) / np.hypot(0.17, 0.21))
+nella_v = int((collo_davanti & (distanza_v < 0.03)).sum()) / 0.03
+fuori_v = max(1, int((collo_davanti & (distanza_v > 0.06)).sum())) / 0.14
+check("sul collo si legge la V dei muscoli", nella_v > fuori_v * 1.8,
+      f"({nella_v / fuori_v:.1f} volte)")
+
+# Il fondo: la figura non e' troncata dal bordo del riquadro, si
+# dissolve. Scendendo i punti si diradano e si spengono insieme, quindi
+# si guardano entrambe le cose — quanti ne restano e quanto sono accesi.
+sopra = (y > -0.30) & (y < -0.10)
+sotto = (y > -0.83) & (y < -0.75)
+margine = sopra.sum() / max(1, sotto.sum())
+check("in basso i punti si diradano", margine > 2.0, f"({margine:.1f} volte)")
+check("e si spengono", float(alpha[sotto].mean()) < float(alpha[sopra].mean()) * 0.7,
+      f"({alpha[sopra].mean():.2f} -> {alpha[sotto].mean():.2f})")
+
+# Il colore: bianco e grigio freddo, e nessun capo della scala con il blu
+# sopra il rosso. E' la cosa che si sbaglia piu' facilmente: basta poco
+# perche' la figura intera si legga azzurra invece che nera.
+toni = [ui_volto.colore_tono(k) for k in range(ui_volto.TONI)]
+check("i punti vanno dal bianco al grigio freddo #b8bcc0",
+      toni[0] == (255, 255, 255) and toni[-1] == ui_volto.BIANCO_FREDDO, f"({toni})")
+check("e nessun tono ha il blu sopra il rosso",
+      all(b - r <= 8 for r, _, b in toni), f"({toni})")
+check("l'alone e' bianco neutro, non azzurro",
+      ui_volto.BAGLIORE == (255, 255, 255), f"({ui_volto.BAGLIORE})")
 
 from PyQt6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 v = ui_volto.VoltoUmano()
-L, A = 960, 336
+L, A = 1024, 559                 # la misura dell'immagine di riferimento
 cx_v, cy_v, scala_v = ui_volto.inquadratura(L, A)
 check("centrata in orizzontale", abs(cx_v - L / 2) < 1e-9)
 
 v._voice = 0.0
 v._t = 0.0
 px, py = v._riposo(L, A, cx_v, cy_v, scala_v)
-check("la testa sta dentro, sotto il bordo alto", float(py.min()) > 0.0,
+check("la testa comincia dove nell'immagine (60 px su 559)", abs(float(py.min()) - 60.0) < 6.0,
       f"({py.min():.0f} px)")
-check("il petto esce dal bordo in basso", float(py.max()) > A,
-      f"({py.max():.0f} px su {A})")
+check("il busto esce dal bordo in basso", float(py.max()) > A, f"({py.max():.0f} px su {A})")
+larghezza = float(px.max() - px.min())
+check("le spalle sono larghe come nell'immagine (450 px)", abs(larghezza - 450.0) < 30.0,
+      f"({larghezza:.0f} px)")
 
 respiri = []
 for t in np.linspace(0.0, ui_volto.RESPIRO_PERIODO_S, 201):
@@ -322,6 +350,7 @@ for t in np.linspace(0.0, 30.0, 150):
 check("il tremolio resta entro 2 pixel", 1.0 <= tremolio <= 2.0 + 1e-9,
       f"({tremolio:.2f} px)")
 
+
 # Nessuna rotazione: tolto il tremolio, a un ciclo di respiro di distanza
 # ogni punto e' esattamente dov'era.
 def _senza_tremolio(t: float) -> tuple[np.ndarray, np.ndarray]:
@@ -330,13 +359,15 @@ def _senza_tremolio(t: float) -> tuple[np.ndarray, np.ndarray]:
     jx, jy = v._tremolio()
     return qx - jx, qy - jy
 
+
 ax, ay = _senza_tremolio(0.7)
 bx, by = _senza_tremolio(0.7 + ui_volto.RESPIRO_PERIODO_S)
 check("a riposo non gira e non si sposta",
       bool(np.allclose(ax, bx, atol=1e-6) and np.allclose(ay, by, atol=1e-6)))
 
-# Su nero pieno, e solo bianco: un fotogramma vero, disegnato. L'etichetta
-# di stato a destra e' ambra di proposito e sta fuori dalla figura.
+# Un fotogramma vero, disegnato: nero pieno intorno, superficie piena,
+# contorno piu' acceso, luce bianca. L'etichetta di stato a destra e'
+# ambra di proposito e sta fuori dalla figura.
 v._acceso, v._p, v._verso = True, 1.0, 0.0
 foto = QImage(L, A, QImage.Format.Format_RGB32)
 foto.fill(QColor(255, 0, 0))
@@ -346,16 +377,43 @@ pittore.end()
 angoli = [foto.pixelColor(0, 0), foto.pixelColor(L - 1, 0), foto.pixelColor(0, A - 1)]
 check("lo sfondo e' nero pieno",
       all((c.red(), c.green(), c.blue()) == (0, 0, 0) for c in angoli))
-colorati = accesi = 0
+accesi = azzurri = 0
 for yy in range(0, A, 2):
     for xx in range(0, int(L * 0.70), 2):
         c = foto.pixelColor(xx, yy)
-        if c.red() or c.green() or c.blue():
+        if c.value() > 60:
             accesi += 1
-            if max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) > 1:
-                colorati += 1
-check("la figura c'e'", accesi > 2000, f"({accesi} pixel campionati accesi)")
-check("ed e' solo bianca, nessun colore", colorati == 0, f"({colorati} colorati)")
+            if c.blue() - c.red() > 60:
+                azzurri += 1
+# La soglia e' bassa di proposito e non misura quanto e' luminosa la
+# figura: la sagoma si legge dal bordo, quindi i pixel accesi sono molti
+# meno di quelli di una figura riempita. Serve solo a distinguere "c'e'"
+# da "il disegno e' vuoto".
+check("la figura c'e'", accesi > 1200, f"({accesi} pixel campionati accesi)")
+check("ed e' luce bianca, non azzurra", azzurri == 0, f"({azzurri} azzurri)")
+
+
+def _luce_media(x0: float, y0: float, lato: int) -> float:
+    somma = 0.0
+    for yy in range(int(y0), int(y0) + lato):
+        for xx in range(int(x0), int(x0) + lato):
+            somma += foto.pixelColor(xx, yy).value()
+    return somma / (lato * lato)
+
+
+# Tre punti dello stesso fotogramma: il profilo del cranio, il petto fra
+# sterno e braccio, e il fondo. E' la prova che la sagoma si legge dal
+# bordo — contorno acceso, interno quasi nero — e che il fondo si e'
+# dissolto invece di finire sul bordo del riquadro.
+cranio_px = _luce_media(cx_v - ui_volto._TESTA_RX * scala_v - 8,
+                        cy_v - ui_volto._TESTA_Y * scala_v - 10, 20)
+petto_px = _luce_media(cx_v + 0.24 * scala_v - 10, cy_v + 0.18 * scala_v, 20)
+fondo_px = _luce_media(cx_v - 10, cy_v + 0.80 * scala_v, 20)
+check("l'interno del petto resta quasi nero", petto_px < 10.0, f"({petto_px:.0f} su 255)")
+check("e il contorno e' molto piu' acceso dell'interno",
+      cranio_px > max(petto_px, 1.0) * 3.0, f"({cranio_px:.0f} contro {petto_px:.0f})")
+check("in basso la figura si e' dissolta", fondo_px < cranio_px * 0.4,
+      f"({fondo_px:.0f} contro {cranio_px:.0f})")
 
 
 # ── 8. l'aggancio in VoidLive ────────────────────────────────────────
