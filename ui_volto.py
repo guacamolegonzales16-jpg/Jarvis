@@ -31,16 +31,26 @@ fa una volta sola, all'import.
 PERCHE' UNA SOLA ANIMAZIONE E NON DUE
 Far sparire la massa e accendere una figura altrove sono due eventi, e
 si vedono come due eventi. Questa invece e' una cosa sola che cambia
-forma, e per leggersi cosi' deve partire esattamente da dove stava la
-massa e con il suo raggio — per questo apri() li vuole come argomenti.
+forma.
 
-I punti sono sempre gli stessi dal primo fotogramma all'ultimo: sulla
-sfera stanno a una latitudine che corrisponde alla loro altezza sul
-busto, e ogni punto tiene il suo angolo attorno all'asse verticale,
-quindi nessuno attraversa la figura per andare al proprio posto. Gli
-anelli della sfera si vedono solo finche' e' una sfera: sono loro a farla
-sembrare la massa di un attimo prima, e spariscono prima che la forma
-cominci.
+E la cosa che cambia forma e' la massa vera, non una sfera fatta
+apposta per l'animazione. Una copia, per quanto simile, aveva un'altra
+griglia, un'altra rotazione e un'altra fase del rumore: al primo
+fotogramma si vedeva il cambio. Qui il volto non disegna nessuna sfera
+sua: chiede a FlowMesh di disegnarsi dentro di lui (disegna_sfera), piu'
+in basso e piu' piccola a ogni fotogramma. Il widget della massa resta
+nascosto ma il suo timer continua a girare, quindi rotazione,
+deformazione e voce vanno avanti come se niente fosse; e chiudendo la
+massa torna al suo posto esattamente nello stato in cui il volto la
+lascia.
+
+Quando la massa e' arrivata in basso comincia a sfumare, e mentre sfuma
+si accendono le particelle, che partono dalla sua superficie con la sua
+stessa fase di rumore. I punti sono sempre gli stessi dal primo
+fotogramma all'ultimo: sulla sfera stanno a una latitudine che
+corrisponde alla loro altezza sul busto, e ogni punto tiene il suo angolo
+attorno all'asse verticale, quindi nessuno attraversa la figura per
+andare al proprio posto.
 
 LA SCIA
 Durante la trasformazione il velo nero e' parziale: i punti lasciano una
@@ -79,7 +89,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -89,9 +99,7 @@ from PyQt6.QtGui import (
     QImage,
     QPainter,
     QPaintEvent,
-    QPen,
     QPixmap,
-    QPolygonF,
     QRadialGradient,
     QResizeEvent,
 )
@@ -667,15 +675,26 @@ def colore_tono(k: int) -> tuple[int, int, int]:
     return r, g, b
 
 
-# Gli anelli della sfera durante la discesa: latitudini fisse, disegnate
-# come polilinee. Esistono solo finche' e' una sfera.
-ANELLI = 12
-_SEGMENTI = 48
-_lat = np.pi * (np.arange(ANELLI) + 0.5) / ANELLI
-_lon = np.linspace(0.0, 2.0 * np.pi, _SEGMENTI + 1)
-_ANELLO_X = np.sin(_lat)[:, None] * np.cos(_lon)[None, :]
-_ANELLO_Y = np.cos(_lat)[:, None] * np.ones_like(_lon)[None, :]
-_ANELLO_Z = np.sin(_lat)[:, None] * np.sin(_lon)[None, :]
+class Massa(Protocol):
+    """Quello che il volto chiede alla sfera dell'HUD (FlowMesh, in ui.py).
+
+    Un protocollo e non un import: ui.py importa questo modulo, e il
+    contrario sarebbe un giro chiuso.
+    """
+
+    @property
+    def tempo(self) -> float: ...
+
+    def disegna_sfera(self, p: QPainter, cx: float, cy: float, raggio: float,
+                      forza: float = 1.0) -> None: ...
+
+
+# Quanto della formazione serve alla sfera per sciogliersi, e alle
+# particelle per accendersi. Si sovrappongono: nel mezzo si vedono tutte
+# e due, ed e' li' che la massa sembra diventare polvere invece di
+# sparire mentre la polvere compare.
+SFUMO_MASSA = 0.45
+ACCENSIONE_PARTICELLE = 0.30
 
 
 def _rumore(t: float) -> np.ndarray:
@@ -770,24 +789,6 @@ def atlante(voce: float) -> QPixmap:
     return QPixmap.fromImage(img)
 
 
-def _poligono(n: int) -> tuple[QPolygonF, np.ndarray]:
-    """Un QPolygonF di n punti e una vista numpy sulla sua memoria.
-
-    Scrivere nella vista e' scrivere nel poligono: nessuna copia, nessun
-    QPointF. Il poligono non va mai copiato dopo, o la vista resterebbe
-    attaccata alla memoria vecchia.
-    """
-    poly = QPolygonF([QPointF()] * n)
-    ptr = poly.data()
-    assert ptr is not None
-    ptr.setsize(16 * n)
-    # sip.voidptr espone la sua memoria come buffer, ma gli stub di PyQt6
-    # non lo dichiarano: il cast dice a pyright quello che a runtime e'
-    # gia' vero (e verificato dai test, che disegnano davvero).
-    vista = np.frombuffer(cast(Any, ptr), dtype=np.float64).reshape(n, 2)
-    return poly, vista
-
-
 # ══════════════════════════════════════════════════════════════════════
 #  Il widget
 # ══════════════════════════════════════════════════════════════════════
@@ -807,7 +808,6 @@ class VoltoUmano(QWidget):
         self._t = 0.0                  # tempo dell'animazione
         self._p = 0.0                  # 0 = la sfera di prima, 1 = il busto
         self._verso = 0.0              # +1 apre, -1 chiude, 0 ferma
-        self._giro = 0.0               # rotazione accumulata degli anelli
         self._stato = ""
         self._acceso = False
         self._ultimo = 0.0             # quando e' passato l'ultimo fotogramma
@@ -816,6 +816,11 @@ class VoltoUmano(QWidget):
         # widget, cioe' dove sta disegnata la massa dell'HUD. Se nessuno
         # lo dice (prova a se stante) si parte da sopra il centro.
         self._sfera: tuple[float, float, float] | None = None
+
+        # La sfera vera dell'HUD, che durante la trasformazione disegna se
+        # stessa qui dentro. Senza (prova a se stante, test) si vedono
+        # solo le particelle.
+        self._massa: Massa | None = None
 
         self._voice_q: deque[float] = deque()
         self._voice = 0.0
@@ -829,7 +834,6 @@ class VoltoUmano(QWidget):
                 1.0, 1.0, 0.0, float(a))
             for c, a in zip(_CLASSE.tolist(), _F["alpha"].tolist(), strict=True)
         ]
-        self._anelli = [_poligono(_SEGMENTI + 1) for _ in range(ANELLI)]
 
         # Il busto fermo in pixel, ricalcolato solo quando cambia la
         # misura: e' l'unica cosa che il ridimensionamento tocca.
@@ -855,15 +859,22 @@ class VoltoUmano(QWidget):
         """Vero da quando si chiede l'apertura a quando la chiusura finisce."""
         return self._acceso
 
-    def apri(self, cx: float = 0.0, cy: float = 0.0, raggio: float = 0.0) -> None:
+    def apri(self, cx: float = 0.0, cy: float = 0.0, raggio: float = 0.0,
+             massa: Massa | None = None) -> None:
         """Comincia la trasformazione.
 
         (cx, cy, raggio) sono dove sta disegnata la massa normale, in
-        pixel di questo widget: la sfera parte esattamente da li', ed e'
-        l'unico modo perche' il passaggio non si veda come un taglio.
+        pixel di questo widget. `massa` e' la massa stessa: durante la
+        discesa non si disegna una sfera che le somiglia, si chiede a lei
+        di disegnarsi qui, piu' in basso e piu' piccola. Stessa rotazione,
+        stessa deformazione, stesso codice — e' l'unico modo perche' il
+        primo fotogramma della trasformazione sia identico all'ultimo
+        prima.
         """
         if raggio > 0:
             self.aggiorna_sfera(cx, cy, raggio)
+        if massa is not None:
+            self._massa = massa
         if self._acceso and self._verso >= 0:
             return
         self._acceso = True
@@ -931,11 +942,6 @@ class VoltoUmano(QWidget):
                 self._buffer = None
                 self.hide()
                 return
-
-        # Gli anelli girano finche' e' una sfera e si fermano diventando
-        # corpo. Si accumula l'angolo invece di ricalcolarlo: scalare la
-        # velocita' e' una frenata, scalare l'angolo sarebbe un salto.
-        self._giro += dt * 1.5 * (1.0 - self.formata)
 
         raw = self._voice_q.popleft() if self._voice_q else 0.0
         target = min(1.0, (raw * VOICE_GAIN) ** VOICE_CURVE) if raw > 0 else 0.0
@@ -1086,15 +1092,25 @@ class VoltoUmano(QWidget):
         centro_y = partenza_y + (Y_RACCOLTA - partenza_y) * scesa
         raggio = partenza_r + (RAGGIO_RACCOLTA - partenza_r) * scesa
 
-        # --- gli anelli: la sfera sembra ancora la massa --------------
-        anelli = 1.0 - min(1.0, self._p / FORMA)
-        if anelli > 0.02:
-            self._disegna_anelli(p, cx, cy, scala, centro_x, centro_y,
-                                 raggio, anelli)
+        # --- la massa vera, che scende e poi si scioglie ---------------
+        # Resta piena per tutta la discesa, e comincia a sfumare solo
+        # quando le particelle cominciano ad aprirsi: fino a li' non c'e'
+        # niente da vedere se non lei.
+        massa = self._massa
+        if massa is not None:
+            k = min(1.0, formata / SFUMO_MASSA)
+            forza_massa = 1.0 - k * k * (3.0 - 2.0 * k)
+            if forza_massa > 0.01:
+                massa.disegna_sfera(p, cx + centro_x * scala, cy - centro_y * scala,
+                                    raggio * scala, forza_massa)
 
-        # Il rumore la deforma come deforma la massa normale, e si calma
-        # mentre diventa un corpo: un busto che ondeggia sarebbe gelatina.
-        rr = raggio * (1.0 + _rumore(self._t) * DEFORMAZIONE * (1.0 - formata))
+        # Le particelle partono dalla superficie della massa, e con la
+        # sua stessa fase di rumore: nell'istante in cui compaiono stanno
+        # dove sta lei, non su una sfera che le assomiglia. Poi il rumore
+        # si calma mentre diventano un corpo: un busto che ondeggia
+        # sarebbe gelatina.
+        fase = massa.tempo if massa is not None else self._t
+        rr = raggio * (1.0 + _rumore(fase) * DEFORMAZIONE * (1.0 - formata))
         sfera_y = centro_y + _F["uy"] * rr
         sfera_r = np.sqrt(_F["ux"] ** 2 + _F["uz"] ** 2) * rr
 
@@ -1132,26 +1148,14 @@ class VoltoUmano(QWidget):
         # A meta' strada i punti sono polvere in aria, non superficie di
         # qualcosa, e stanno piu' fiochi.
         in_volo = 1.0 - abs(1.0 - 2.0 * formata)
-        self._particelle(p, px, py, 1.0 - 0.35 * in_volo)
-
-    def _disegna_anelli(self, p: QPainter, cx: float, cy: float, scala: float,
-                        centro_x: float, centro_y: float, raggio: float,
-                        forza: float) -> None:
-        cos_y, sin_y = np.cos(self._giro), np.sin(self._giro)
-        xr = _ANELLO_X * cos_y - _ANELLO_Z * sin_y
-        zr = _ANELLO_X * sin_y + _ANELLO_Z * cos_y
-        persp = 2.6 / (2.6 - zr * raggio)
-        px = cx + (centro_x + xr * raggio) * scala * persp
-        py = cy - (centro_y + _ANELLO_Y * raggio) * scala * persp
-        vicino = np.clip((zr.mean(axis=1) + 1.0) / 2.0, 0.0, 1.0)
-        for i, (poly, vista) in enumerate(self._anelli):
-            alpha = (0.025 + float(vicino[i]) * 0.115) * forza
-            if alpha < 0.012:
-                continue
-            vista[:, 0] = px[i]
-            vista[:, 1] = py[i]
-            p.setPen(QPen(_bianco(alpha), 0.8))
-            p.drawPolyline(poly)
+        vivo = 1.0 - 0.35 * in_volo
+        if massa is not None:
+            # Finche' la massa e' intera le particelle non ci sono: si
+            # accendono mentre lei si scioglie.
+            k = min(1.0, formata / ACCENSIONE_PARTICELLE)
+            vivo *= k * k * (3.0 - 2.0 * k)
+        if vivo > 0.01:
+            self._particelle(p, px, py, vivo)
 
     def _etichette(self, p: QPainter, w: int, h: int) -> None:
         """Due scritte piccole, di lato: cos'e' e cosa sta facendo.
@@ -1190,12 +1194,18 @@ if __name__ == "__main__":
 
     from PyQt6.QtWidgets import QApplication
 
+    # La massa vera, importata qui e non in cima: ui.py importa questo
+    # modulo, e qui dentro ci si arriva solo lanciando il file da solo.
+    from ui import FlowMesh
+
     app = QApplication(sys.argv)
     v = VoltoUmano()
     v.resize(1280, 640)
     v.show()
+    massa = FlowMesh()
+    massa.resize(560, 560)          # la misura da cui prende il raggio
     # Come la chiama ui.py: la massa sta in alto al centro.
-    v.apri(640.0, 230.0, 150.0)
+    v.apri(640.0, 230.0, massa.raggio_disegnato(), massa=massa)
     v.set_stato("in ascolto")
 
     # Un finto inviluppo vocale, per vedere il bagliore muoversi.

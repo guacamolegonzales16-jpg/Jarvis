@@ -347,6 +347,28 @@ class FlowMesh(QWidget):
         return max(1, min(255, round((1.0 - (1.0 - base) ** passo) * 255)))
 
     def _draw_mesh(self, p: QPainter, w: int, h: int) -> None:
+        self.disegna_sfera(p, w / 2.0, h / 2.0, self.raggio_disegnato())
+
+    @property
+    def tempo(self) -> float:
+        """Il tempo dell'animazione: la fase del rumore che la deforma."""
+        return self._t
+
+    def disegna_sfera(self, p: QPainter, cx: float, cy: float, raggio: float,
+                      forza: float = 1.0) -> None:
+        """La sfera, con il suo stato di adesso, dove e grande quanto si vuole.
+
+        Normalmente la disegna questo widget al proprio centro. Il volto
+        della modalità umana la chiama per disegnarla altrove: durante
+        la trasformazione è QUESTA sfera — stessa rotazione, stessa
+        deformazione, stessa voce, stesso codice — a scendere e a
+        sciogliersi nelle particelle, non una copia fatta apposta. Il
+        widget intanto è nascosto ma il suo timer continua a girare, così
+        lo stato resta vivo e al ritorno lo riprende da dove è.
+
+        `raggio` è quello a riposo, senza il respiro della voce, che si
+        aggiunge qui; `forza` moltiplica tutte le opacità, per sfumarla.
+        """
         e = self._energy
         v = self._voice
 
@@ -357,8 +379,7 @@ class FlowMesh(QWidget):
         # e increspatura (fino a ~1.50 col rumore al picco) la massa arriva a
         # ~0.46 del lato, quindi resta dentro il widget anche sulle sillabe
         # più forti invece di venire tagliata ai bordi.
-        radius = self.raggio_disegnato() * (1.0 + v * 0.13)
-        cx, cy = w / 2.0, h / 2.0
+        radius = raggio * (1.0 + v * 0.13)
         amp = 0.22 + e * 0.16 + v * 0.22
 
         # --- deformazione + rotazione + prospettiva, tutto vettorizzato ---
@@ -389,7 +410,7 @@ class FlowMesh(QWidget):
                 punto.setX(x)
                 punto.setY(y)
 
-        g = self._gain
+        g = self._gain * forza
 
         # --- meridiani ---
         mid = NLAT // 2
@@ -1469,8 +1490,11 @@ class MainWindow(QMainWindow):
         """
         g = self._mesh.geometry()
         v = self._volto.geometry()
-        return (float(g.center().x() - v.x()),
-                float(g.center().y() - v.y()),
+        # Il centro come lo usa la massa (w/2.0), non QRect.center(), che
+        # arrotonda all'intero e con un lato pari lo sposta di mezzo pixel:
+        # abbastanza da far tremare la griglia nel passaggio.
+        return (g.x() + g.width() / 2.0 - v.x(),
+                g.y() + g.height() / 2.0 - v.y(),
                 self._mesh.raggio_disegnato())
 
     def _mostra_volto(self, acceso: bool) -> None:
@@ -1481,10 +1505,12 @@ class MainWindow(QMainWindow):
         qualcosa invece di un secondo di nero.
         """
         if acceso:
-            # Prima si misura dov'è la massa, poi si nasconde: il volto
-            # riparte da quel punto e da quel raggio, e la sfera sembra
-            # scendere invece di essere sostituita.
-            self._volto.apri(*self._sfera_mesh())
+            # Prima si misura dov'è la massa, poi la si consegna al volto:
+            # è lei stessa, disegnata da lui, a scendere e a trasformarsi.
+            # Il widget si nasconde nello stesso istante, quindi fra
+            # l'ultimo fotogramma disegnato qui e il primo disegnato là
+            # cambia solo chi tiene il pennello.
+            self._volto.apri(*self._sfera_mesh(), massa=self._mesh)
             self._mesh.hide()
             self._volto.set_stato(
                 self.STATES.get(self._state, ("", 0.0, 1.0))[0])
