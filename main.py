@@ -89,6 +89,7 @@ from actions.pc_tweaks         import pc_tweaks
 from actions.pc_diagnostics    import diagnose_slowdown
 from actions.spotify_control   import known_names, spotify_control
 from actions.gmail_control     import gmail_control
+from actions.calendar_control  import calendar_control
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -596,6 +597,124 @@ TOOL_DECLARATIONS = [
                 "count": {
                     "type": "INTEGER",
                     "description": "Quante mail elencare (default 5, massimo 20).",
+                },
+            },
+            "required": ["action"],
+        }
+    },
+    {
+        "name": "calendar",
+        "description": (
+            "L'agenda di Google Calendar: leggere gli impegni, cercarli, "
+            "crearne di nuovi, spostarli, cancellarli. Usa questo tool per "
+            "QUALSIASI cosa riguardi appuntamenti, riunioni, impegni, "
+            "scadenze, 'cosa ho domani', 'segnami che...', 'sposta la "
+            "riunione'. NON usare reminder per questo: reminder mette una "
+            "sveglia sul computer e non sa niente dell'agenda — sono due "
+            "cose diverse e l'utente si aspetta il calendario.\n"
+            "TRADURRE LE DATE È COMPITO TUO. 'domani', 'giovedì prossimo', "
+            "'stasera', 'fra due ore' vanno convertiti in data e ora esatte "
+            "nel fuso dell'utente PRIMA di chiamare il tool: il tool "
+            "accetta solo date scritte ('2026-09-14 15:00'), non le parole "
+            "che ha detto l'utente. Se il giorno è ambiguo, chiediglielo "
+            "invece di indovinare: un appuntamento nel giorno sbagliato è "
+            "peggio di una domanda.\n"
+            "CONFERMA PRIMA DI CANCELLARE. 'delete' è l'unica azione che "
+            "distrugge qualcosa che l'utente aveva messo in agenda: "
+            "rileggi ad alta voce quale impegno stai per cancellare e "
+            "aspetta un sì. Vale anche per 'move' quando sposta un "
+            "impegno con altre persone.\n"
+            "'move' e 'delete' agiscono sull'ULTIMO elenco mostrato: se "
+            "l'utente dice 'cancella il secondo', passa event_id='2' senza "
+            "richiamare prima list. Se non hai appena elencato qualcosa, "
+            "richiama prima action='list'. Puoi anche passare il titolo "
+            "('cena') e il tool lo cerca da solo.\n"
+            "Per l'orario di fine: se non lo dici, dura un'ora. Se sposti "
+            "solo l'inizio, la durata resta quella che aveva."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "list (gli impegni da adesso in avanti) | "
+                        "search (cerca per parole) | calendars (i calendari "
+                        "dell'utente) | create (nuovo impegno) | "
+                        "move (sposta o riprogramma) | delete (cancella)"
+                    ),
+                },
+                "title": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'create' e 'move': il titolo dell'impegno, "
+                        "come lo direbbe l'utente."
+                    ),
+                },
+                "start": {
+                    "type": "STRING",
+                    "description": (
+                        "Data e ora di inizio, scritta per esteso: "
+                        "'2026-09-14 15:00'. Con 'list' e 'search' è il "
+                        "limite da cui cominciare a guardare."
+                    ),
+                },
+                "end": {
+                    "type": "STRING",
+                    "description": (
+                        "Data e ora di fine, stesso formato. Se manca, "
+                        "l'impegno dura un'ora."
+                    ),
+                },
+                "when": {
+                    "type": "STRING",
+                    "description": (
+                        "Alternativa a 'start' quando l'impegno è a un'ora "
+                        "sola. Usa 'start': questo c'è per sicurezza."
+                    ),
+                },
+                "query": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'search': le parole da cercare. Con 'move' e "
+                        "'delete': il titolo dell'impegno, se non hai un "
+                        "elenco appena mostrato."
+                    ),
+                },
+                "event_id": {
+                    "type": "STRING",
+                    "description": (
+                        "Con 'move' e 'delete': l'id dell'impegno, quello "
+                        "stampato accanto all'evento nell'elenco, oppure il "
+                        "suo numero nell'elenco ('il secondo' → 2)."
+                    ),
+                },
+                "count": {
+                    "type": "INTEGER",
+                    "description": "Quanti impegni elencare (default 10, massimo 50).",
+                },
+                "location": {
+                    "type": "STRING",
+                    "description": "Dove si tiene, se l'utente l'ha detto.",
+                },
+                "description": {
+                    "type": "STRING",
+                    "description": "Note da allegare all'impegno, se l'utente le ha dette.",
+                },
+                "all_day": {
+                    "type": "BOOLEAN",
+                    "description": (
+                        "true se l'impegno occupa la giornata intera invece "
+                        "di un'ora precisa. Default false."
+                    ),
+                },
+                "calendar": {
+                    "type": "STRING",
+                    "description": (
+                        "L'id del calendario su cui agire. Lascialo vuoto "
+                        "per il calendario principale; usa action='calendars' "
+                        "per sapere gli altri."
+                    ),
                 },
             },
             "required": ["action"],
@@ -2075,6 +2194,15 @@ class VoidLive:
                 )
                 result = r or "Fatto."
 
+            elif name == "calendar":
+                # Stessa ragione di Gmail: sono chiamate di rete bloccanti,
+                # e in esecuzione diretta spezzerebbero l'audio della
+                # sessione Live.
+                r = await loop.run_in_executor(
+                    None, lambda: calendar_control(parameters=args, player=self.ui)
+                )
+                result = r or "Fatto."
+
             elif name == "web_search":
                 r = await loop.run_in_executor(None, lambda: web_search_action(parameters=args, player=self.ui))
                 result = r or "Done."
@@ -2886,6 +3014,7 @@ class VoidLive:
             except KeyboardInterrupt:
                 raise
             except SystemExit:
+
                 raise
             except BaseException as e:
                 # Catches both Exception and BaseExceptionGroup (Python 3.11+

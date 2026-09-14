@@ -186,6 +186,36 @@ except Exception as e:
     riporta(MALE, "gmail", f"{type(e).__name__}: {e}")
 
 
+titolo("Google Calendar")
+try:
+    from actions.calendar_control import is_linked, stato, usa_ponte
+    if not is_linked():
+        # Due casi diversi, come per Gmail: "non l'hai collegato" e
+        # "l'hai collegato a metà" si risolvono in modi diversi. Qui si
+        # indica la strada che non passa da Google Cloud, che è la più
+        # semplice: l'altra resta scritta in CLAUDE.md per chi la vuole.
+        riporta(ATTENZIONE, "non collegato",
+                "lancia: python setup_calendar_bridge.py")
+    else:
+        # Sapere da quale delle due strade passa è la prima cosa da
+        # controllare quando qualcosa non torna: si risolvono in modi
+        # diversi, e i messaggi d'errore parlano di cose diverse.
+        riporta(BENE, "strada in uso",
+                "ponte Apps Script" if usa_ponte() else "API di Google")
+        esito = stato()
+        if esito.get("errore"):
+            riporta(MALE, "collegato ma non risponde",
+                    str(esito["errore"])[:80])
+        else:
+            riporta(BENE, "collegato",
+                    f"agenda «{esito.get('calendario') or '?'}»")
+            prossimo = esito.get("prossimo")
+            riporta(BENE, "prossimo impegno" if prossimo else "agenda vuota",
+                    str(prossimo or "niente in programma"))
+except Exception as e:
+    riporta(MALE, "google calendar", f"{type(e).__name__}: {e}")
+
+
 titolo("Regolazioni del computer")
 try:
     from actions.pc_tweaks import TWEAKS, siamo_amministratori
@@ -304,11 +334,14 @@ try:
     riporta(BENE if cfg.get("gemini_api_key") else MALE,
             "chiave Gemini", "presente" if cfg.get("gemini_api_key") else "ASSENTE")
     for nome, chiave in (("Spotify", "spotify_client_id"),
+                         ("Google (client id)", "google_client_id"),
+                         ("Google (ponte)", "calendar_bridge_url"),
                          ("Gmail", "gmail_address"),
                          ("Gmail (password per le app)", "gmail_app_password")):
         riporta(BENE if cfg.get(chiave) else ATTENZIONE, f"chiave {nome}",
                 "presente" if cfg.get(chiave) else "assente")
     for f in ("config/api_keys.json", "config/spotify_token.json",
+              "config/calendar_token.json",
               "memory/conversazioni.db", "config/tweaks_journal.json"):
         if Path(f).exists():
             riporta(BENE, f"{f}", "escluso da git" if f in

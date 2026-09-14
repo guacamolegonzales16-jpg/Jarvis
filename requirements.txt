@@ -106,6 +106,10 @@ tqdm==4.70.0
 truststore==0.10.4
 typing-inspection==0.4.4
 typing_extensions==4.16.0
+# Windows non ha un archivio dei fusi orari nel sistema operativo: senza
+# questo pacchetto `zoneinfo` non sa cosa sia "Europe/Rome" e Google
+# Calendar non potrebbe collocare un appuntamento nell'ora giusta.
+tzdata==2026.4
 uncalled-for==0.4.0
 urllib3==2.7.0
 uvicorn==0.52.4

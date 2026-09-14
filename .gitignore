@@ -1,6 +1,11 @@
 # Segreti e configurazione locale
 config/api_keys.json
 config/spotify_token.json
+# La tua autorizzazione a Google Calendar, e il file scaricato da Google
+# Cloud con le credenziali dell'applicazione: roba tua, resta sul tuo PC.
+config/calendar_token.json
+config/calendar_client.json
+config/client_secret*.json
 # Cosa e' stato cambiato su QUESTO computer, per poterlo disfare
 config/tweaks_journal.json
 # Stato del singolo computer prima delle regolazioni: non e' codice
