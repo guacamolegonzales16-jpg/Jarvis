@@ -22,13 +22,6 @@ except ImportError:
     requests = cast(Any, None)
     _REQUESTS_OK = False
 
-try:
-    from youtube_transcript_api import YouTubeTranscriptApi  # pyright: ignore[reportMissingImports]
-    _TRANSCRIPT_OK = True
-except ImportError:
-    YouTubeTranscriptApi = cast(Any, None)
-    _TRANSCRIPT_OK = False
-
 from config import is_windows, is_mac, is_linux
 
 
@@ -127,62 +120,6 @@ def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
     except Exception as e:
         print(f"[YouTube] ⚠️ URL dialog failed: {e}")
         return None
-
-
-def _get_transcript(video_id: str) -> str | None:
-    if not _TRANSCRIPT_OK:
-        return None
-    try:
-        transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
-        transcript      = None
-
-        lang_priority = ["en", "tr", "de", "fr", "es", "it", "pt", "ru", "ja", "ko", "ar", "zh"]
-
-        try:
-            transcript = transcript_list.find_manually_created_transcript(lang_priority)
-        except Exception:
-            pass
-
-        if transcript is None:
-            try:
-                transcript = transcript_list.find_generated_transcript(lang_priority)
-            except Exception:
-                for t in transcript_list:
-                    transcript = t
-                    break
-
-        if transcript is None:
-            return None
-
-        fetched = transcript.fetch()
-        return " ".join(entry["text"] for entry in fetched)
-
-    except Exception as e:
-        print(f"[YouTube] ⚠️ Transcript fetch failed: {e}")
-        return None
-
-
-def _summarize_with_gemini(transcript: str, video_url: str) -> str:
-    from google import genai as _genai
-    from google.genai import types
-
-    _client = _genai.Client(api_key=_get_api_key())
-    max_chars = 80000
-    truncated = transcript[:max_chars] + ("..." if len(transcript) > max_chars else "")
-    response  = _client.models.generate_content(
-        model="gemini-3.5-flash",
-        contents=f"Please summarize this YouTube video transcript:\n\n{truncated}",
-        config=types.GenerateContentConfig(
-            system_instruction=(
-                "You are V.O.I.D., an AI assistant. "
-                "Summarize YouTube video transcripts clearly and concisely. "
-                "Structure: 1-sentence overview, then 3-5 key points. "
-                "Be direct. Address the user as 'sir'. "
-                "Match the language of the transcript."
-            )
-        )
-    )
-    return (response.text or "").strip()
 
 
 def _save_summary(content: str, video_url: str) -> str:
@@ -301,43 +238,21 @@ def _handle_play(parameters: dict, player) -> str:
 
 
 def _handle_summarize(parameters: dict, player, speak) -> str:
-    if not _TRANSCRIPT_OK:
-        return "youtube-transcript-api is not installed. Run: pip install youtube-transcript-api"
+    """Rimandato ad actions/riassunto.py.
 
-    url = _ask_for_url("Please paste the YouTube video URL:")
-    if not url:
-        return "No URL provided, sir. Summary cancelled."
-    if not _is_valid_youtube_url(url):
-        return "That doesn't appear to be a valid YouTube URL, sir."
+    La versione ereditata chiedeva il link in una finestrella da incollare
+    e si appoggiava a youtube-transcript-api, che non e' installata: non
+    poteva funzionare. Il riassunto adesso lo fa lo strumento `riassumi`,
+    che prende il video aperto nel browser e lo fa guardare a Gemini
+    (sottotitoli o no). Resta questo rimando per chi chiama ancora
+    action='summarize'.
+    """
+    from actions.riassunto import riassunto
 
-    video_id = _extract_video_id(url)
-    if not video_id:
-        return "Could not extract video ID from that URL, sir."
-
-    if player:
-        player.write_log(f"[YouTube] Summarizing: {url}")
-    if speak:
-        speak("Fetching the transcript now, sir. One moment.")
-
-    transcript = _get_transcript(video_id)
-    if not transcript:
-        return "I couldn't retrieve a transcript for that video, sir."
-
-    if speak:
-        speak("Transcript retrieved. Generating summary now.")
-
-    try:
-        summary = _summarize_with_gemini(transcript, url)
-    except Exception as e:
-        return f"Summary generation failed, sir: {e}"
-
-    if speak:
-        speak(summary)
-
-    if parameters.get("save", False):
-        saved_path = _save_summary(summary, url)
-        return f"Summary complete and saved to Desktop: {saved_path}"
-
+    summary = riassunto(parameters={"url": parameters.get("url", "")}, player=player)
+    if parameters.get("save", False) and not summary.startswith("Non "):
+        saved_path = _save_summary(summary, parameters.get("url", "") or "video aperto nel browser")
+        return f"{summary}\n\nSalvato sul Desktop: {saved_path}"
     return summary
 
 

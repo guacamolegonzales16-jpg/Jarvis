@@ -97,6 +97,8 @@ from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.youtube_video     import youtube_video
+from actions.riassunto         import esegui as riassunto_esegui
+from actions.riassunto         import prepara as riassunto_prepara
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
@@ -936,17 +938,49 @@ TOOL_DECLARATIONS = [
         }
     },
     {
-        "name": "youtube_video",
+        "name": "riassumi",
         "description": (
-            "Controls YouTube. Use for: playing videos, summarizing a video's content, "
-            "getting video info, or showing trending videos."
+            "Riassume un video YouTube o una pagina web, o risponde a una "
+            "domanda sul loro contenuto. Usa questo tool per 'riassumimi "
+            "questo video', 'di cosa parla questa pagina', 'cosa dice "
+            "l'articolo su...', 'nel video spiega come...?'. Senza 'url' "
+            "prende da solo quello che l'utente ha aperto nel browser: NON "
+            "chiamare prima screen_process per leggere l'indirizzo.\n"
+            "Il riassunto non arriva subito: il tool risponde con cosa sta "
+            "guardando, e il testo arriva dopo in un messaggio che comincia "
+            "con [RIASSUNTO]. Nel frattempo di' solo una frase breve ('lo "
+            "guardo, un momento') e non inventare niente del contenuto."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action": {"type": "STRING", "description": "play | summarize | get_info | trending (default: play)"},
+                "url": {
+                    "type": "STRING",
+                    "description": "Solo se l'utente dice o incolla un indirizzo. Vuoto = la pagina aperta nel browser.",
+                },
+                "domanda": {
+                    "type": "STRING",
+                    "description": "Se l'utente chiede una cosa precisa sul contenuto, la domanda. Vuoto = riassunto.",
+                },
+                "dettaglio": {
+                    "type": "STRING",
+                    "description": "breve (predefinito) | dettagliato, se chiede un riassunto completo o approfondito.",
+                },
+            },
+            "required": []
+        }
+    },
+    {
+        "name": "youtube_video",
+        "description": (
+            "Controls YouTube. Use for: playing videos, getting video info, or "
+            "showing trending videos. To summarize a video use `riassumi`."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "play | get_info | trending (default: play)"},
                 "query":  {"type": "STRING", "description": "Search query for play action"},
-                "save":   {"type": "BOOLEAN", "description": "Save summary to Notepad (summarize only)"},
                 "region": {"type": "STRING", "description": "Country code for trending e.g. TR, US"},
                 "url":    {"type": "STRING", "description": "Video URL for get_info action"},
             },
@@ -2074,6 +2108,42 @@ class VoidLive:
             elif name == "tiktok_control":
                 result = await loop.run_in_executor(
                     None, lambda: tiktok_control(parameters=args, player=self.ui))
+            elif name == "riassumi":
+                # Due tempi, come le analitiche di TikTok. Capire cosa c'e'
+                # aperto costa un secondo, e si fa subito: "non vedo nessuna
+                # pagina" deve arrivare adesso. Il riassunto costa da dieci
+                # a trenta secondi, e una chiamata di strumento che non
+                # torna lascia V.O.I.D. muto per tutto quel tempo: si fa in
+                # sottofondo e arriva dopo, come messaggio [RIASSUNTO].
+                cosa = await loop.run_in_executor(None, lambda: riassunto_prepara(args))
+                if isinstance(cosa, str):
+                    result = cosa
+                else:
+                    self.ui.write_log(f"[Riassunto] {cosa.url}")
+                    dettaglio = str(args.get("dettaglio", "") or "")
+                    domanda = str(args.get("domanda", "") or "")
+
+                    async def _riassunto(cosa=cosa, dettaglio=dettaglio, domanda=domanda):
+                        testo = await loop.run_in_executor(
+                            None, lambda: riassunto_esegui(cosa, dettaglio, domanda))
+                        # Anche a schermo: un riassunto lungo si rilegge.
+                        self.ui.show_content(f"RIASSUNTO — {cosa.titolo or cosa.url}", testo)
+                        if self.session:
+                            try:
+                                await self.session.send_realtime_input(text=f"[RIASSUNTO] {testo}")
+                            except Exception as e:
+                                print(f"[Riassunto] invio fallito: {e}")
+
+                    in_sottofondo(_riassunto(), "riassunto")
+                    cosa_e = "il video" if cosa.video else "la pagina"
+                    titolo = f" «{cosa.titolo}»" if cosa.titolo else ""
+                    result = (
+                        f"Sto guardando {cosa_e}{titolo}. Di' subito UNA frase breve "
+                        "nella lingua dell'utente, del tipo 'lo guardo, un momento'. "
+                        "Il contenuto arriva nel messaggio successivo, [RIASSUNTO]: "
+                        "non anticiparne niente adesso."
+                    )
+
             elif name == "youtube_video":
                 r = await loop.run_in_executor(None, lambda: youtube_video(parameters=args, response=None, player=self.ui))
                 result = r or "Done."
