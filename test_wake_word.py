@@ -276,7 +276,8 @@ check("e' un tetto: niente proroghe mentre si parla",
       "self._armed_until = adesso + LISTEN_WINDOW_S" not in sorgente)
 check("il conto parte dal richiamo",
       "self._armed_until = time.monotonic() + LISTEN_WINDOW_S" in sorgente)
-check("il pre-rullo parte dal richiamo", "last_wake_at + WAKE_SKIP_S" in sorgente)
+check("il pre-rullo parte da dove comincia il comando",
+      "inizio_comando(blocchi, richiamo_at)" in sorgente)
 check("il riconoscitore riceve l'audio riportato a livello",
       "self._wake.feed(udito" in sorgente)
 check("il guadagno si applica una volta sola",

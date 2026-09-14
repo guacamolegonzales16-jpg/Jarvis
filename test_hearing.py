@@ -17,7 +17,14 @@ from typing import Any
 import numpy as np
 
 import main as M
-from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
+from core.mic_preprocess import (
+    ANTICIPO_RICHIAMO_S,
+    ATTESA_DOPO_RICHIAMO_S,
+    PAUSA_BLOCCHI,
+    AutoGain,
+    PreRoll,
+    inizio_comando,
+)
 from core.wake_word import WakeWordDetector
 from core.console import assicura_utf8
 
@@ -71,7 +78,7 @@ istante_richiamo = t + 0.128
 for i in range(20):
     pr.push(bytes([i]) * 8, t)
     t += 0.064
-recuperati = pr.drain_since(istante_richiamo + WAKE_SKIP_S)
+recuperati = pr.drain_since(istante_richiamo)
 check("qualcosa viene recuperato", len(recuperati) > 0, f"({len(recuperati)})")
 check("scarta ciò che precede il richiamo", len(recuperati) < 20,
       f"({len(recuperati)} su 20)")
@@ -142,15 +149,97 @@ live.ui = type("U", (), {
 # riconoscitore sta ancora chiudendo la frase.
 adesso = M.time.monotonic()
 live._wake.last_wake_at = adesso
+live._recupero_fino = 0.0
 for i in range(6):
     live._preroll.push(parlato(), adesso + 0.2 + i * 0.064)
 live._on_wake()
-check("il pre-rullo viene consegnato", len(inviati) > 0,
+check("al richiamo non si consegna subito: si aspetta un attimo",
+      len(inviati) == 0 and live._recupero_fino > adesso,
+      f"(attesa {live._recupero_fino - adesso:.2f} s)")
+check("e l'attesa e' quella dichiarata",
+      abs(live._recupero_fino - adesso - ATTESA_DOPO_RICHIAMO_S) < 1e-9)
+check("l'ascolto e' aperto", live._is_armed() is True)
+
+
+class FintoLoop:
+    """call_soon_threadsafe che esegue subito: qui non c'e' un event loop."""
+
+    def call_soon_threadsafe(self, fn, *args):
+        fn(*args)
+
+
+live._consegna_recupero(FintoLoop())
+check("passata l'attesa il pre-rullo viene consegnato", len(inviati) > 0,
       f"({len(inviati)} blocchi)")
 check("l'audio consegnato ha il formato giusto",
       all(b["mime_type"].startswith("audio/pcm") for b in inviati))
 check("l'anello si svuota", len(live._preroll) == 0)
-check("l'ascolto e' aperto", live._is_armed() is True)
+check("e l'attesa e' finita", live._recupero_fino == 0.0)
+
+# Gia' sveglio (un secondo richiamo dentro la finestra): l'audio sta gia'
+# andando a Gemini, e recuperarlo lo manderebbe due volte.
+live._wake.last_wake_at = M.time.monotonic()
+live._on_wake()
+check("un richiamo da gia' svegli non ricomincia il recupero", live._recupero_fino == 0.0)
+
+print("--- 8b. da dove comincia il comando ---")
+# Blocchi da 32 ms come quelli veri, attorno a un richiamo all'istante 10.
+PASSO = 512 / SR
+RICHIAMO = 10.0
+
+
+def fila(livelli: list[float], da: float) -> list[tuple[float, bytes]]:
+    return [(da + i * PASSO, parlato(amp=a, n=512) if a > 0 else bytes(1024))
+            for i, a in enumerate(livelli)]
+
+
+# Tutta la finestra, da 0,33 s prima a 0,2 s dopo: circa 17 blocchi.
+N = int(round((ANTICIPO_RICHIAMO_S + 0.20) / PASSO))
+inizio = RICHIAMO - ANTICIPO_RICHIAMO_S
+
+# a) comando attaccato a "void": voce dall'inizio alla fine.
+bl = fila([0.3] * N, inizio)
+check("comando attaccato: si manda tutto dall'anticipo", inizio_comando(bl, RICHIAMO) == 0)
+
+# b) "ok void" e poi silenzio: coda di void, poi pausa lunga.
+bl = fila([0.3] * 4 + [0.0] * (N - 4), inizio)
+check("richiamo da solo: la coda di void resta fuori", inizio_comando(bl, RICHIAMO) == N,
+      f"({inizio_comando(bl, RICHIAMO)} su {N})")
+
+# c) coda di void, pausa, e poi il comando.
+bl = fila([0.3] * 3 + [0.0] * 8 + [0.3] * (N - 11), inizio)
+check("pausa e poi comando: si parte dal comando", inizio_comando(bl, RICHIAMO) == 11)
+
+# d) un buco breve (la "tt" di "metti") non e' una pausa.
+buco = PAUSA_BLOCCHI - 2
+bl = fila([0.3] * 4 + [0.0] * buco + [0.3] * (N - 4 - buco), inizio)
+check("un buco da consonante non taglia niente", inizio_comando(bl, RICHIAMO) == 0)
+
+# e) una pausa che comincia tardi e' dentro il comando: non si taglia.
+tardi = int(round((ANTICIPO_RICHIAMO_S + 0.15) / PASSO))
+bl = fila([0.3] * tardi + [0.0] * (N - tardi), inizio)
+check("una pausa dentro il comando non taglia l'inizio", inizio_comando(bl, RICHIAMO) == 0)
+
+# f) col rumore: il silenzio non e' zero, e' il fondo della stanza —
+#    misurato sui blocchi prima della finestra. Qui e' al 15% della voce:
+#    sopra la soglia sul solo picco (8%), ma riconosciuto grazie al fondo.
+rumore_prima = fila([0.045] * 20, inizio - 20 * PASSO)
+bl = rumore_prima + fila([0.3] * 4 + [0.045] * (N - 4), inizio)
+check("col rumore di fondo la pausa si riconosce lo stesso",
+      inizio_comando(bl, RICHIAMO) == len(bl),
+      f"({inizio_comando(bl, RICHIAMO)} su {len(bl)})")
+check("e i blocchi prima della finestra non partono mai",
+      inizio_comando(rumore_prima + fila([0.3] * N, inizio), RICHIAMO) == 20)
+
+# g) il caso trovato dal test: pre-rullo tutto parlato, niente silenzio
+#    prima. Il "fondo" e' la voce stessa, e non deve far sembrare silenzio
+#    il comando.
+parlato_prima = fila([0.3] * 20, inizio - 20 * PASSO)
+check("parlando di fila il comando non viene tagliato",
+      inizio_comando(parlato_prima + fila([0.3] * N, inizio), RICHIAMO) == 20)
+variabile = fila([0.3, 0.12, 0.25, 0.1, 0.3, 0.15] * 4, inizio - 24 * PASSO)
+check("nemmeno con una voce che sale e scende",
+      inizio_comando(variabile + fila([0.3, 0.12, 0.25, 0.1, 0.3, 0.15] * 3, inizio), RICHIAMO) == 24)
 
 print("--- 9. il vocabolario dei nomi propri ---")
 import actions.spotify_control as SP  # noqa: E402

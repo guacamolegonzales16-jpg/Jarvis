@@ -74,7 +74,7 @@ from core.console import assicura_utf8
 from core.diario import diario
 from core.ascolto_continuo import SentinellaVoce, rms
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
-from core.mic_preprocess import WAKE_SKIP_S, AutoGain, PreRoll
+from core.mic_preprocess import ATTESA_DOPO_RICHIAMO_S, AutoGain, PreRoll, inizio_comando
 from ui import VoidUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
@@ -1499,6 +1499,10 @@ class VoidLive:
         # Il richiamo si riconosce a parola finita: senza un pre-rullo, chi
         # dice "ok void" e prosegue senza pause perde le prime parole.
         self._preroll = PreRoll(SEND_SAMPLE_RATE, block_samples=CHUNK_SIZE)
+        # Dopo un richiamo, fino a quando si aspetta prima di decidere da
+        # dove comincia il comando (vedi _consegna_recupero). Zero: non si
+        # sta aspettando niente.
+        self._recupero_fino = 0.0
         self._gain = AutoGain()
         self._vocab_cache: str | None = None
         self._proactive        = ProactiveEngine()
@@ -1608,6 +1612,7 @@ class VoidLive:
         self.ui.mostra_volto(acceso)
         self._sentinella.azzera()
         self._preroll.clear()
+        self._recupero_fino = 0.0          # un recupero a meta' non vale piu'
         if self._wake is not None:
             self._wake.reset()
 
@@ -2326,34 +2331,63 @@ class VoidLive:
         return time.monotonic() < self._armed_until
 
     def _on_wake(self) -> None:
-        """Nome riconosciuto: si apre la finestra d'ascolto."""
+        """Nome riconosciuto: si apre la finestra d'ascolto.
+
+        Il pre-rullo non si consegna qui ma nel thread del microfono, poco
+        dopo (_consegna_recupero): per sapere da dove comincia il comando
+        bisogna sentire ancora un attimo cosa succede dopo "void", e solo
+        il microfono sa quando quell'attimo e' passato. Farlo li' tiene
+        anche i blocchi in ordine senza lock: e' l'unico thread che li
+        produce.
+        """
         gia_sveglio = self._is_armed()
+        if not gia_sveglio and self._wake is not None:
+            # Prima del tempo d'ascolto: il microfono deve trovarsi in
+            # attesa del recupero nel momento stesso in cui si scopre
+            # armato, o manderebbe i blocchi nuovi prima di quelli vecchi.
+            # Chi era gia' sveglio invece sta gia' mandando tutto, e
+            # recuperare rimanderebbe audio gia' consegnato.
+            self._recupero_fino = self._wake.last_wake_at + ATTESA_DOPO_RICHIAMO_S
         self._armed_until = time.monotonic() + LISTEN_WINDOW_S
         self._scambio_aperto = True
 
-        # Tutto ciò che è stato detto dopo il richiamo va consegnato
-        # adesso, altrimenti la frase arriverebbe monca. Si scarta solo la
-        # coda del richiamo stesso, che a Gemini non serve.
-        recuperati = self._preroll.drain_since(
-            self._wake.last_wake_at + WAKE_SKIP_S if self._wake else 0.0
-        )
-        # I blocchi sono già passati per il guadagno quando sono stati
-        # registrati: riapplicarlo qui, per giunta fuori sequenza,
-        # falserebbe la misura del livello.
-        for blocco in recuperati:
-            self._enqueue_audio({
-                "data": blocco,
-                "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
-            })
-
         if not gia_sveglio:
             print(f"[VOID] 👂 Chiamato — in ascolto "
-                  f"({len(recuperati)} blocchi recuperati, "
-                  f"guadagno {self._gain.gain:.1f}x)")
+                  f"(guadagno {self._gain.gain:.1f}x)")
             self.ui.write_log("SYS: Chiamato per nome — in ascolto.")
             self.ui.wake_ack()
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
+
+    def _consegna_recupero(self, loop) -> None:
+        """Manda a Gemini quello che e' stato detto dal richiamo in poi.
+
+        Si chiama dal thread del microfono, quando dopo il richiamo e'
+        passato ATTESA_DOPO_RICHIAMO_S. Da dove si comincia lo decide
+        inizio_comando: da poco prima dell'istante in cui il richiamo e'
+        stato riconosciuto, perche' il riconoscitore se ne accorge in
+        ritardo e chi prosegue senza pause ha gia' cominciato il comando;
+        oppure da dopo la pausa, se dopo "void" una pausa c'e' stata.
+
+        Misurato sulle stesse frasi mandate a Gemini (bench_trascrizione.py
+        --richiamo): la prima parola del comando arrivava giusta 2 volte
+        su 16, adesso 11 — e con il microfono vicino 8 su 8. E "ok void"
+        da solo non manda nessun frammento: con il solo anticipo Gemini
+        sentiva "ind" e rispondeva a quello.
+        """
+        richiamo_at = self._wake.last_wake_at if self._wake is not None else 0.0
+        self._recupero_fino = 0.0
+        blocchi = self._preroll.drain_con_tempi(0.0)
+        da = inizio_comando(blocchi, richiamo_at)
+        # I blocchi sono già passati per il guadagno quando sono stati
+        # registrati: riapplicarlo qui, per giunta fuori sequenza,
+        # falserebbe la misura del livello.
+        for _, pcm in blocchi[da:]:
+            loop.call_soon_threadsafe(self._enqueue_audio, {
+                "data": pcm,
+                "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+            })
+        print(f"[VOID] 👂 Recuperati {len(blocchi) - da} blocchi dal richiamo")
 
     def _disarm(self) -> None:
         """Torna dormiente: da qui in poi il microfono non passa piu'.
@@ -2370,6 +2404,7 @@ class VoidLive:
             return                 # gia' dormiente: non c'e' niente da chiudere
         self._armed_until = 0.0
         self._scambio_aperto = False
+        self._recupero_fino = 0.0
         self._wake.reset()
         self._preroll.clear()
         print("[VOID] 💤 Dormiente — di' \"ok void\" per parlare")
@@ -2447,6 +2482,14 @@ class VoidLive:
             if (self._wake is not None and not self._umano
                     and self._wake.feed(udito, now=adesso)):
                 loop.call_soon_threadsafe(self._on_wake)
+                return
+
+            if self._recupero_fino:
+                # Appena chiamato: si aspetta un attimo per vedere se
+                # dopo "void" c'e' una pausa. Il blocco e' gia' nel
+                # pre-rullo, e partira' con gli altri.
+                if adesso >= self._recupero_fino:
+                    self._consegna_recupero(loop)
                 return
 
             if not self._is_armed():
