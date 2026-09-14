@@ -25,6 +25,7 @@ import json
 import os
 import platform
 import sys
+import textwrap
 import threading
 import time
 from collections import deque
@@ -39,6 +40,7 @@ from PyQt6.QtGui import (
     QDropEvent,
     QFont,
     QFontDatabase,
+    QFontMetrics,
     QImage,
     QKeyEvent,
     QKeySequence,
@@ -49,6 +51,7 @@ from PyQt6.QtGui import (
     QPolygonF,
     QResizeEvent,
     QShortcut,
+    QWheelEvent,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -662,6 +665,246 @@ class VoidPrompt(QWidget):
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  Registro — la chat in basso, che si puo' scorrere
+# ══════════════════════════════════════════════════════════════════════
+
+# Le battute tenute in memoria. Cinquecento sono ore di conversazione, e
+# il costo e' zero: si disegnano solo le righe visibili. Per quello che
+# e' stato detto ieri c'e' il diario (core/diario.py), non questo.
+REGISTRO_MASSIMO = 500
+
+# Quanto e' larga la colonna di testo, al massimo, sulla finestra di
+# riferimento. Una risposta di V.O.I.D. spezzata sull'intera larghezza di
+# un monitor diventa una riga da duecento caratteri che l'occhio perde a
+# meta'; una colonna si legge.
+REGISTRO_COLONNA_PX = 780
+
+# A riposo le righe piu' vecchie sbiadiscono: la memoria si dissolve nel
+# vuoto, come prima. Questa e' l'opacita' della riga in fondo e quanto se
+# ne perde a ogni riga piu' in su.
+REGISTRO_ALPHA_FONDO = 0.38
+REGISTRO_CALO = 0.72
+REGISTRO_ALPHA_MINIMA = 0.05
+
+# Mentre si scorre invece non sbiadisce niente: chi torna indietro sta
+# leggendo, e una risposta vecchia quasi invisibile non servirebbe a
+# nessuno.
+REGISTRO_ALPHA_LETTURA = 0.60
+
+# Uno scatto di rotella (120 unita') sposta tre righe. I touchpad mandano
+# frazioni di scatto: si accumulano, invece di arrotondare ognuna a una
+# riga intera e far correre il testo.
+REGISTRO_UNITA_PER_RIGA = 40
+
+
+def spezza(testo: str, colonne: int) -> list[str]:
+    """Una battuta a righe della larghezza data. Mai una lista vuota."""
+    testo = " ".join((testo or "").split())
+    if not testo:
+        return [""]
+    return textwrap.wrap(testo, width=max(8, colonne),
+                         break_long_words=True, break_on_hyphens=False) or [""]
+
+
+def finestra(totale: int, visibili: int, indietro: int) -> tuple[int, int, int]:
+    """Quali righe si vedono: (inizio, fine, indietro corretto).
+
+    `indietro` e' quante righe si e' risaliti dal fondo. Si corregge qui
+    e non a chi lo chiede: dopo un ridimensionamento o una pulizia il
+    numero puo' essere diventato impossibile, e deve tornare nei limiti
+    senza che nessuno debba ricordarsene.
+    """
+    visibili = max(1, visibili)
+    indietro = max(0, min(indietro, totale - visibili))
+    fine = totale - indietro
+    return max(0, fine - visibili), fine, indietro
+
+
+def alpha_a_riposo(dal_fondo: int) -> float:
+    """Opacita' di una riga a riposo, contando da quella in fondo (0)."""
+    return max(REGISTRO_ALPHA_MINIMA,
+               REGISTRO_ALPHA_FONDO * REGISTRO_CALO ** dal_fondo)
+
+
+class Registro(QWidget):
+    """Quello che vi siete detti in questa accensione, e si puo' rileggere.
+
+    A riposo e' la striscia di sempre: le ultime righe in fondo, le piu'
+    vecchie che sbiadiscono. Con la rotella del mouse sopra, o con PagSu e
+    PagGiu', si torna indietro; li' le righe smettono di sbiadire e in
+    fondo compare quanto manca per tornare giu'.
+
+    Prima era un'etichetta con le ultime quattro righe tagliate a 110
+    caratteri: una risposta di V.O.I.D. arrivava mozzata e, dopo quattro
+    battute, spariva del tutto. Adesso le risposte si tengono intere e si
+    vanno a capo sulla larghezza della colonna.
+
+    Se arriva qualcosa mentre si sta leggendo indietro, la vista non
+    salta in fondo — sarebbe il modo piu' sicuro di perdere il segno — ma
+    l'avviso in basso dice che ci sono messaggi nuovi.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Il fuoco resta al prompt: cliccare qui per scorrere non deve
+        # interrompere quello che si sta scrivendo.
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        # Ogni battuta con le sue righe gia' spezzate: si rispezzano solo
+        # quando cambia la larghezza, non a ogni disegno.
+        self._voci: deque[tuple[str, list[str]]] = deque(maxlen=REGISTRO_MASSIMO)
+        self._colonne = 80
+        self._k = 1.0
+        self._indietro = 0
+        self._nuove = 0
+        self._resto_rotella = 0
+        self._font = mono(9, QFont.Weight.Light)
+        self._font_avviso = mono(8, QFont.Weight.Normal, 2.2)
+
+    # ────────────────────────────────────────────────────────────── API
+
+    def aggiungi(self, testo: str) -> None:
+        pezzi = spezza(testo, self._colonne)
+        self._voci.append((testo.strip(), pezzi))
+        if self._indietro > 0:
+            # Si sta leggendo piu' su: la vista resta ferma dov'e'. Le
+            # righe nuove si aggiungono sotto, quindi la distanza dal fondo
+            # cresce di altrettanto.
+            self._indietro += len(pezzi)
+            self._nuove += 1
+        self.update()
+
+    def pulisci(self) -> None:
+        self._voci.clear()
+        self._indietro = 0
+        self._nuove = 0
+        self.update()
+
+    def scorri(self, righe: int) -> None:
+        """Positivo risale verso il passato, negativo scende verso adesso."""
+        voluto = self._indietro + righe
+        # Il limite si calcola con le righe della vista in cui si arriva:
+        # leggendo indietro una riga va all'avviso, e con quella di riposo
+        # la prima battuta in cima non si raggiungerebbe mai.
+        _, _, self._indietro = finestra(self._totale(),
+                                        self._visibili(voluto > 0), voluto)
+        if self._indietro == 0:
+            self._nuove = 0
+        self.update()
+
+    def scorri_pagina(self, verso: int) -> None:
+        """PagSu (+1) e PagGiu' (-1): quasi una schermata, una riga in comune."""
+        self.scorri(verso * max(1, self._visibili(True) - 1))
+
+    def in_fondo(self) -> None:
+        self._indietro = 0
+        self._nuove = 0
+        self.update()
+
+    @property
+    def indietro(self) -> int:
+        return self._indietro
+
+    def riscala(self, k: float) -> None:
+        self._k = k
+        self._font = mono(max(7, int(9 * k)), QFont.Weight.Light)
+        self._font_avviso = mono(max(7, int(8 * k)), QFont.Weight.Normal, 2.2 * k)
+        self._rispezza()
+
+    # ─────────────────────────────────────────────────────────── misure
+
+    def _passo_riga(self) -> int:
+        return max(10, QFontMetrics(self._font).lineSpacing())
+
+    def _larghezza_colonna(self) -> int:
+        return max(120, min(self.width() - int(40 * self._k),
+                            int(REGISTRO_COLONNA_PX * self._k)))
+
+    def _visibili(self, in_lettura: bool) -> int:
+        """Righe di testo che ci stanno. Mentre si legge indietro una va
+        all'avviso, altrimenti l'avviso coprirebbe l'ultima riga."""
+        n = max(1, self.height() // self._passo_riga())
+        return max(1, n - 1) if in_lettura else n
+
+    def _totale(self) -> int:
+        return sum(len(pezzi) for _, pezzi in self._voci)
+
+    def _rispezza(self) -> None:
+        # Il carattere e' monospazio: quante colonne ci stanno si sa con
+        # una divisione, senza misurare parola per parola.
+        avanzo = max(1, QFontMetrics(self._font).horizontalAdvance("M"))
+        colonne = max(8, self._larghezza_colonna() // avanzo)
+        if colonne != self._colonne:
+            self._colonne = colonne
+            self._voci = deque(((t, spezza(t, colonne)) for t, _ in self._voci),
+                               maxlen=REGISTRO_MASSIMO)
+        self.update()
+
+    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+        super().resizeEvent(a0)
+        self._rispezza()
+
+    # ─────────────────────────────────────────────────────────── eventi
+
+    def wheelEvent(self, a0: QWheelEvent | None) -> None:
+        if a0 is None:
+            return
+        self._resto_rotella += a0.angleDelta().y()
+        righe = int(self._resto_rotella / REGISTRO_UNITA_PER_RIGA)
+        if righe:
+            self._resto_rotella -= righe * REGISTRO_UNITA_PER_RIGA
+            self.scorri(righe)
+        a0.accept()
+
+    # ─────────────────────────────────────────────────────────── disegno
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        if not self._voci:
+            return
+        righe = [r for _, pezzi in self._voci for r in pezzi]
+        visibili = self._visibili(self._indietro > 0)
+        inizio, fine, self._indietro = finestra(len(righe), visibili, self._indietro)
+        if self._indietro == 0 and visibili != self._visibili(False):
+            # La correzione ha riportato in fondo (la finestra si e'
+            # allargata, o la chat e' stata pulita): l'avviso non serve
+            # piu' e la sua riga torna al testo.
+            visibili = self._visibili(False)
+            inizio, fine, _ = finestra(len(righe), visibili, 0)
+        mostrate = righe[inizio:fine]
+
+        p = QPainter(self)
+        p.setFont(self._font)
+        passo = self._passo_riga()
+        w = self.width()
+
+        # Le righe stanno appoggiate al fondo dello spazio del testo, come
+        # prima: con poche battute la chat parte da sotto, non da sopra.
+        base = visibili * passo - len(mostrate) * passo
+        in_lettura = self._indietro > 0
+        for i, riga in enumerate(mostrate):
+            dal_fondo = len(mostrate) - 1 - i
+            alpha = REGISTRO_ALPHA_LETTURA if in_lettura else alpha_a_riposo(dal_fondo)
+            p.setPen(C.white(alpha))
+            p.drawText(QRectF(0, base + i * passo, w, passo),
+                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                       riga)
+
+        if in_lettura:
+            if self._nuove:
+                avviso = (f"\u2193  {self._nuove} "
+                          f"{'MESSAGGIO NUOVO' if self._nuove == 1 else 'MESSAGGI NUOVI'}"
+                          "  \u00b7  PAG GI\u00d9")
+            else:
+                avviso = f"\u2193  ALTRE {self._indietro} RIGHE  \u00b7  PAG GI\u00d9"
+            p.setFont(self._font_avviso)
+            p.setPen(C.white(0.34))
+            p.drawText(QRectF(0, visibili * passo, w, passo),
+                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                       avviso)
+        p.end()
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  Strati effimeri
 # ══════════════════════════════════════════════════════════════════════
 class Veil(QWidget):
@@ -929,7 +1172,6 @@ class MainWindow(QMainWindow):
         self._muted = False
         self._state = "LISTENING"
         self._current_file: str | None = None
-        self._log_lines: list[str] = []
 
         root = QWidget()
         root.setStyleSheet("background: #000000;")
@@ -963,11 +1205,7 @@ class MainWindow(QMainWindow):
         self._status.setFont(mono(8, QFont.Weight.Normal, 3.4))
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self._log = QLabel("", root)
-        self._log.setFont(mono(9, QFont.Weight.Light))
-        self._log.setStyleSheet("color: rgba(255,255,255,41);")
-        self._log.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._log.setTextFormat(Qt.TextFormat.RichText)
+        self._log = Registro(root)
 
         self._file_hint = QLabel("", root)
         self._file_hint.setFont(mono(9, QFont.Weight.Light))
@@ -1012,6 +1250,10 @@ class MainWindow(QMainWindow):
             ("F4", self._toggle_mute),
             ("F11", self._toggle_fullscreen),
             ("Escape", self._on_escape),
+            # Il fuoco sta sempre nel prompt, che PagSu e PagGiu' non li
+            # usa: si possono dare alla chat senza rubare niente a chi scrive.
+            ("PgUp", lambda: self._log.scorri_pagina(+1)),
+            ("PgDown", lambda: self._log.scorri_pagina(-1)),
         ):
             QShortcut(QKeySequence(seq), self).activated.connect(slot)
 
@@ -1051,7 +1293,7 @@ class MainWindow(QMainWindow):
                                 QFont.Weight.Normal, 7.4 * k))
         self._status.setFont(mono(max(7, int(8 * k)),
                                   QFont.Weight.Normal, 3.4 * k))
-        self._log.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
+        self._log.riscala(k)
         self._file_hint.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
         self._prompt.riscala(k)
         self._riscala_pannello(k)
@@ -1195,7 +1437,11 @@ class MainWindow(QMainWindow):
         self._file_hint.setGeometry(0, int(h * 0.685), libero, int(16 * k))
         self._prompt.setGeometry(0, int(h * 0.72), libero, int(30 * k))
         self._status.setGeometry(0, int(h * 0.78), libero, int(14 * k))
-        self._log.setGeometry(0, int(h * 0.83), libero, int(64 * k))
+        # Fino in fondo alla finestra, non quattro righe: e' lo spazio in
+        # cui si scorre, e piu' ne ha piu' risposta si legge per volta.
+        cima_log = int(h * 0.83)
+        self._log.setGeometry(0, cima_log, libero,
+                              max(int(40 * k), h - cima_log - int(14 * k)))
 
     # ------------------------------------------------------------- stato
 
@@ -1270,20 +1516,7 @@ class MainWindow(QMainWindow):
         self._clock.setText(time.strftime("%H:%M:%S"))
 
     def _append_log(self, text: str) -> None:
-        self._log_lines.append(text.strip())
-        self._log_lines = self._log_lines[-4:]
-        # Le righe più vecchie sbiadiscono: la memoria si dissolve nel vuoto.
-        alphas = (0.10, 0.16, 0.24, 0.38)
-        n = len(self._log_lines)
-        rows = []
-        for i, line in enumerate(self._log_lines):
-            a = alphas[len(alphas) - n + i]
-            safe = (line.replace("&", "&amp;").replace("<", "&lt;")
-                        .replace(">", "&gt;"))[:110]
-            rows.append(
-                f'<div style="color:rgba(255,255,255,{a});">{safe}</div>'
-            )
-        self._log.setText("".join(rows))
+        self._log.aggiungi(text)
 
     # ------------------------------------------------------------ azioni
 
@@ -1301,11 +1534,11 @@ class MainWindow(QMainWindow):
             self._toggle_umano()
             return
         if low == "/clear":
-            self._log_lines.clear()
-            self._log.setText("")
+            self._log.pulisci()
             self._content_veil.hide()
             return
 
+        self._log.in_fondo()
         self._append_log(f"› {line}")
         if callable(self.on_text_command):
             self.on_text_command(line)
