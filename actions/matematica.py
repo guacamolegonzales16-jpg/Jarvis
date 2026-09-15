@@ -708,6 +708,88 @@ def _risolvi_una(sinistra: str, segno: str, destra: str, variabile: str) -> tupl
     return insieme, x, righe
 
 
+def _insieme_esercizio(testo: str) -> tuple[Any, Any]:
+    """(insieme delle soluzioni reali, variabile) di un'equazione o disequazione."""
+    parti = spezza_disequazione(testo)
+    if parti:
+        insiemi = [_risolvi_una(*p, "")[:2] for p in parti]
+        x = insiemi[0][1]
+        totale: Any = sp.S.Reals
+        for insieme, _ in insiemi:
+            totale = totale.intersect(insieme)
+        return totale, x
+    membri = spezza_equazione(testo)
+    if not membri:
+        raise ErroreMatematica("né equazione né disequazione")
+    f = leggi(membri[0]) - leggi(membri[1])
+    libera = _variabile_scelta(f, "")
+    x = sp.Symbol(libera.name, real=True)
+    return sp.solveset(f.subs(libera, x), x, sp.S.Reals), x
+
+
+def _insieme_risposta(risposta: str, x: Any) -> Any:
+    """La soluzione scritta come la scrive un libro, in insieme.
+
+    "x ≤ -3 ∨ 0 ≤ x ≤ 3", "x < 3 ∧ x ≠ 0", "impossibile", "∀x ∈ ℝ",
+    "x = 2 ∨ x = 3". Solleva ErroreMatematica se non si capisce.
+    """
+    t = (risposta or "").strip().strip("[]").strip()
+    basso = t.lower()
+    if not t:
+        raise ErroreMatematica("risposta vuota")
+    if "impossibil" in basso or basso in ("∅", "nessuna soluzione"):
+        return sp.S.EmptySet
+    if "∀" in t or "per ogni" in basso or basso in ("ℝ", "r", "sempre verificata"):
+        return sp.S.Reals
+    totale: Any = sp.S.EmptySet
+    for alternativa in re.split(r"∨|\bor\b|\boppure\b|;", t):
+        pezzo_insieme: Any = sp.S.Reals
+        for condizione in re.split(r"∧|\band\b|\be\b|,", alternativa):
+            c = condizione.strip()
+            if not c:
+                continue
+            if "≠" in c or "!=" in c:
+                sinistra, destra = re.split(r"≠|!=", c, maxsplit=1)
+                valore = leggi(destra) if sinistra.strip() == x.name else leggi(sinistra)
+                pezzo_insieme = pezzo_insieme - sp.FiniteSet(valore)
+                continue
+            parti = spezza_disequazione(c)
+            if parti:
+                for sinistra, segno, destra in parti:
+                    relazione = getattr(sp, _RELAZIONI[segno])(leggi(sinistra).subs(sp.Symbol(x.name), x),
+                                                               leggi(destra).subs(sp.Symbol(x.name), x))
+                    pezzo_insieme = pezzo_insieme.intersect(
+                        sp.solve_univariate_inequality(relazione, x, relational=False, domain=sp.S.Reals)
+                        if relazione not in (sp.true, sp.false)
+                        else (sp.S.Reals if relazione == sp.true else sp.S.EmptySet))
+                continue
+            membri = spezza_equazione(c)
+            if membri and membri[0].strip() == x.name:
+                pezzo_insieme = pezzo_insieme.intersect(sp.FiniteSet(leggi(membri[1])))
+                continue
+            raise ErroreMatematica(f"non capisco «{c}»")
+        totale = totale.union(pezzo_insieme)
+    return totale
+
+
+def confronta_soluzione(esercizio: str, risposta: str) -> bool | None:
+    """La risposta (per esempio quella stampata sul libro) e' la soluzione?
+
+    Vero o falso se si riesce a confrontare, None se l'esercizio o la
+    risposta non si capiscono: in quel caso non si dice niente, invece di
+    dire una cosa sbagliata.
+    """
+    if not _SYMPY:
+        return None
+    try:
+        giusto, x = _insieme_esercizio(esercizio)
+        detto = _insieme_risposta(risposta, x)
+        differenza = sp.Union(sp.Complement(giusto, detto), sp.Complement(detto, giusto))
+        return bool(sp.simplify(differenza) == sp.S.EmptySet)
+    except (ErroreMatematica, TypeError, ValueError, NotImplementedError, AttributeError):
+        return None
+
+
 def disequazione(testo: str, variabile: str = "") -> list[str]:
     """Una disequazione, o una doppia ("-1 < 2x+1 <= 5")."""
     parti = spezza_disequazione(testo)

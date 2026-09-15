@@ -30,6 +30,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -46,6 +48,27 @@ CARTELLA = "V.O.I.D. Compiti"
 
 class CompitiError(RuntimeError):
     """Errore con un messaggio già comprensibile all'utente."""
+
+
+# Quando tutti i modelli di Gemini sono pieni, un riassunto si arrende
+# subito e lo dice: l'utente e' li' che aspetta. I compiti invece girano in
+# sottofondo per minuti, e arrendersi a meta' per un minuto di traffico
+# vorrebbe dire buttare le pagine gia' lette: si aspetta e si riprova.
+# Visto il 2026-09-15: tutti e cinque pieni nello stesso momento.
+ATTESE_MODELLI_OCCUPATI_S = (20.0, 30.0, 45.0, 60.0)
+# Prima di riprovare gli esercizi rimasti indietro per lo stesso motivo.
+PAUSA_PRIMA_DEI_RIMANDATI_S = 90.0
+
+
+def genera_paziente(contenuto: Any, config: Any = None) -> str:
+    for attesa in (*ATTESE_MODELLI_OCCUPATI_S, None):
+        try:
+            return genera(contenuto, config)
+        except ModelliOccupati:
+            if attesa is None:
+                raise
+            time.sleep(attesa)
+    raise ModelliOccupati("modelli occupati")  # pragma: no cover
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -150,6 +173,10 @@ Per ognuno trascrivi il testo ESATTAMENTE com'e' scritto, senza risolverlo:
   pagina dopo;
 - se un numero non c'e' in questa pagina, non inventarlo: mettilo in
   'non_trovati'.
+- 'risultato_libro' e' la soluzione stampata accanto all'esercizio, di solito
+  fra parentesi quadre (per esempio [x ≤ -3 ∨ 0 ≤ x ≤ 3], [impossibile]):
+  copiala senza parentesi, in notazione lineare ma lasciando ∨ ∧ ≠; vuota
+  se non c'e'.
 'pagina_visibile' e' il numero di pagina stampato, se si legge."""
 
 
@@ -162,7 +189,7 @@ def _schema_lettura(gt: Any) -> Any:
             "esercizi": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(
                 type=gt.Type.OBJECT,
                 properties={"numero": testo, "testo": testo, "consegna_gruppo": testo,
-                            "completo": gt.Schema(type=gt.Type.BOOLEAN)},
+                            "risultato_libro": testo, "completo": gt.Schema(type=gt.Type.BOOLEAN)},
                 required=["numero", "testo", "completo"])),
             "non_trovati": gt.Schema(type=gt.Type.ARRAY, items=testo),
         },
@@ -183,13 +210,17 @@ class Esercizio:
     verificato: bool = False
     calcolo: str = ""
     problema: str = ""
+    # La soluzione stampata dal libro accanto all'esercizio, e se coincide
+    # con il calcolo (None: non c'e', o non si e' potuta confrontare).
+    risultato_libro: str = ""
+    libro: bool | None = None
 
 
 def leggi_esercizi(png: bytes, pagina: int, numeri: list[str]) -> dict[str, Esercizio]:
     """Gli esercizi trovati nella fotografia, per numero."""
     from google.genai import types as gt
 
-    risposta = genera(
+    risposta = genera_paziente(
         [gt.Part.from_bytes(data=png, mime_type="image/png"),
          _ISTRUZIONI_LETTURA.format(numeri=", ".join(numeri))],
         gt.GenerateContentConfig(
@@ -199,13 +230,20 @@ def leggi_esercizi(png: bytes, pagina: int, numeri: list[str]) -> dict[str, Eser
         dati = json.loads(risposta)
     except ValueError:
         raise CompitiError("la lettura della pagina non ha dato una risposta leggibile") from None
+    # L'ultima difesa contro la pagina sbagliata: se il numero stampato si
+    # legge ed e' un altro, ci si ferma. Un esercizio 286 letto dalla pagina
+    # sbagliata e' un compito diverso, risolto benissimo e consegnato male.
+    visibile = re.sub(r"\D", "", str(dati.get("pagina_visibile") or ""))
+    if visibile and int(visibile) != pagina:
+        raise CompitiError(f"la fotografia mostra pagina {visibile}, non {pagina}: il lettore non è andato alla pagina giusta")
     trovati: dict[str, Esercizio] = {}
     for e in dati.get("esercizi") or []:
         numero = str(e.get("numero", "")).strip().lower().rstrip(".")
         if numero in numeri and str(e.get("testo", "")).strip():
             trovati[numero] = Esercizio(pagina, numero, str(e["testo"]).strip(),
                                         str(e.get("consegna_gruppo") or "").strip(),
-                                        bool(e.get("completo", True)), True)
+                                        bool(e.get("completo", True)), True,
+                                        risultato_libro=str(e.get("risultato_libro") or "").strip())
     return trovati
 
 
@@ -300,7 +338,7 @@ def risolvi_esercizio(es: Esercizio, materia: str,
     if indicazioni:
         consegna += (f"Indicazioni del docente per i compiti (valgono per l'esercizio {es.numero} "
                      f"se lo nominano, per esempio il metodo da usare): {indicazioni}\n")
-    piano = _json(genera(
+    piano = _json(genera_paziente(
         _ISTRUZIONI_PIANO.format(materia=materia or "matematica", consegna=consegna,
                                  testo=es.testo, azioni=", ".join(_AZIONI_CALCOLO)),
         gt.GenerateContentConfig(response_mime_type="application/json",
@@ -326,6 +364,15 @@ def risolvi_esercizio(es: Esercizio, materia: str,
     es.calcolo = "\n\n".join(uscite)
     es.verificato = bool(conti) and riusciti == len(uscite) and riusciti > 0
 
+    # Il secondo controllo, gratis: il libro stampa la soluzione accanto a
+    # molti esercizi. Il calcolo e' esatto per il testo che ha ricevuto; se
+    # il libro dice un'altra cosa, quasi sempre e' il testo a essere stato
+    # letto male dalla fotografia (un esponente, un segno), e va detto.
+    validi = [c for c in conti[:6] if str(c.get("azione", "")) in ("disequazione", "risolvi")]
+    if es.risultato_libro and es.verificato and len(validi) == len(conti) == 1:
+        from actions.matematica import confronta_soluzione
+        es.libro = confronta_soluzione(str(validi[0].get("espressione", "")), es.risultato_libro)
+
     if es.verificato:
         calcoli = ("Risultati ESATTI, calcolati e verificati da un calcolatore simbolico "
                    "(scomposizione, studio del segno e verifica compresi):\n" + es.calcolo)
@@ -336,7 +383,7 @@ def risolvi_esercizio(es: Esercizio, materia: str,
                    + (f"\nTentativi del calcolatore, non riusciti:\n{es.calcolo}" if es.calcolo else ""))
         regola = ("- risolvilo tu con cura; se non sei sicuro di un passaggio o il testo "
                   "e' incompleto, dillo nello svolgimento invece di inventare.")
-    soluzione = _json(genera(
+    soluzione = _json(genera_paziente(
         _ISTRUZIONI_SOLUZIONE.format(materia=materia or "matematica", consegna=consegna,
                                      testo=es.testo, calcoli=calcoli, regola_risultato=regola),
         gt.GenerateContentConfig(response_mime_type="application/json",
@@ -450,6 +497,13 @@ def scrivi_documento(esercizi: list[Esercizio], materia: str, consegna: str,
         risultato.add_run(risultato_leggibile(es.risultato)).bold = True
         if es.verificato:
             nota("✓ Risultato calcolato e verificato con il calcolo simbolico.", RGBColor(0x2E, 0x7D, 0x32))
+            if es.libro is True:
+                nota(f"✓ Coincide anche con la soluzione stampata sul libro: {leggibile(es.risultato_libro)}",
+                     RGBColor(0x2E, 0x7D, 0x32))
+            elif es.libro is False:
+                nota(f"⚠ ATTENZIONE: il libro riporta {leggibile(es.risultato_libro)}, che non coincide. "
+                     "Probabilmente il testo dell'esercizio è stato letto male: confrontalo con il libro "
+                     "prima di ricopiarlo.", RGBColor(0xC0, 0x20, 0x20))
         else:
             nota("⚠ Non verificato con il calcolo simbolico: ricontrolla i passaggi prima di consegnarlo.",
                  RGBColor(0xB0, 0x40, 0x00))
@@ -495,6 +549,12 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
             esercizi.append(trovati.get(numero) or Esercizio(
                 r.pagina, numero, problema=f"Non l'ho trovato né a pagina {r.pagina} né alla successiva."))
 
+    # Un esercizio che non si risolve perche' Gemini e' pieno si mette da
+    # parte, e si va avanti. Prima l'errore faceva saltare tutto: visto sul
+    # compito vero, cinque esercizi risolti su sei e dieci minuti buttati,
+    # nessun file. Quelli messi da parte si riprovano alla fine, dopo una
+    # pausa; se ancora non va, il file si scrive lo stesso e lo dice.
+    rimandati: list[Esercizio] = []
     for i, es in enumerate(esercizi, 1):
         if not es.trovato:
             continue
@@ -503,9 +563,21 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
         try:
             risolvi_esercizio(es, materia, indicazioni=consegna)
         except ModelliOccupati:
-            raise
+            rimandati.append(es)
         except (RiassuntoError, CompitiError) as e:
             es.problema = f"Non sono riuscito a risolverlo: {e}"
+    if rimandati:
+        if avanzamento is not None:
+            avanzamento(f"Gemini è pieno: riprovo fra poco {len(rimandati)} esercizi")
+        time.sleep(PAUSA_PRIMA_DEI_RIMANDATI_S)
+        for es in rimandati:
+            try:
+                risolvi_esercizio(es, materia, indicazioni=consegna)
+            except ModelliOccupati:
+                es.problema = ("Gemini era troppo occupato per risolverlo: rilancia i compiti più tardi "
+                               "per completarlo")
+            except (RiassuntoError, CompitiError) as e:
+                es.problema = f"Non sono riuscito a risolverlo: {e}"
 
     percorso = scrivi_documento(esercizi, materia, consegna, giorno, cartella)
     fatti = [e for e in esercizi if e.trovato and not e.problema]
@@ -514,6 +586,13 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
     if fatti:
         riassunto += (f", {verificati} con il risultato verificato dal calcolo"
                       + (f" e {len(fatti) - verificati} da ricontrollare" if verificati < len(fatti) else ""))
+    col_libro = sum(e.libro is True for e in fatti)
+    contro_libro = [e.numero for e in fatti if e.libro is False]
+    if col_libro:
+        riassunto += f"; {col_libro} coincidono anche con la soluzione del libro"
+    if contro_libro:
+        riassunto += (f"; ATTENZIONE, per {', '.join(contro_libro)} il libro riporta un'altra soluzione: "
+                      "probabilmente il testo è stato letto male, va controllato")
     problemi = [f"{e.numero}: {e.problema.rstrip('.')}" for e in esercizi if e.problema]
     if problemi:
         riassunto += ". Problemi: " + "; ".join(problemi)
@@ -525,3 +604,95 @@ def apri_file(percorso: Path) -> None:
         os.startfile(str(percorso))  # type: ignore[attr-defined]
     except (OSError, AttributeError):
         pass
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Lo strumento (lo chiama main.py in due tempi)
+# ══════════════════════════════════════════════════════════════════════
+
+@dataclass
+class Preparato:
+    materia: str
+    consegna: str
+    giorno: date | None
+    esercizi: int
+
+
+_in_corso = threading.Lock()
+
+
+def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
+    """Il testo dei compiti di quella materia, dal registro.
+
+    Con il giorno: quelli da consegnare quel giorno. Senza: quelli dei
+    prossimi sette giorni.
+    """
+    import actions.classeviva_control as CV
+
+    if not CV.is_linked():
+        raise CompitiError("il registro ClasseViva non è collegato, quindi non so quali sono i compiti: dimmi "
+                           "pagina e numeri degli esercizi")
+    try:
+        inizio, fine = CV._intervallo(giorno.isoformat() if giorno else "",
+                                      giorno.isoformat() if giorno else "", "")
+        eventi = CV._con_consegne(CV._agenda(inizio, fine), inizio, fine)
+    except CV.ClasseVivaError as e:
+        raise CompitiError(str(e)) from None
+    testi = []
+    for e in eventi:
+        g = CV._data(e.get("evtDatetimeBegin"))
+        if (e.get("evtCode") == CV.CODICE_COMPITI and g is not None and inizio <= g <= fine
+                and CV.materia_corrisponde(materia, e.get("subjectDesc"))):
+            testi.append(CV._testo_evento(e))
+    return testi
+
+
+def prepara(parameters: dict | None) -> Preparato | str:
+    """La parte veloce: cosa c'e' da fare. Oppure perche' non si puo'."""
+    import actions.classeviva_control as CV
+
+    args = parameters or {}
+    materia = str(args.get("materia", "") or "").strip()
+    if not materia:
+        return "Di quale materia sono i compiti?"
+    giorno = CV.data_richiesta(args.get("giorno"))
+    consegna = str(args.get("consegna", "") or "").strip()
+    if _in_corso.locked():
+        return "Sto già facendo dei compiti: aspetta che finisca quelli."
+    if not consegna:
+        try:
+            testi = consegne_dal_registro(materia, giorno)
+        except CompitiError as e:
+            return f"Non posso partire: {e}."
+        quando = f"per {CV.giorno_detto(giorno)}" if giorno else "nei prossimi sette giorni"
+        if not testi:
+            return f"Nel registro non ci sono compiti di {materia} {quando}."
+        con_esercizi = [t for t in testi if any(r.numeri for r in riferimenti(t))]
+        if not con_esercizi:
+            return (f"I compiti di {materia} {quando} non indicano esercizi con pagina e numero "
+                    f"(dicono: «{' / '.join(testi)[:200]}»): non c'è niente da svolgere dal libro.")
+        consegna = " ; ".join(con_esercizi)
+    rif = [r for r in riferimenti(consegna) if r.numeri]
+    totale = sum(len(r.numeri) for r in rif)
+    if not totale:
+        return f"In «{consegna}» non trovo pagina e numero degli esercizi."
+    if totale > ESERCIZI_MASSIMI:
+        return f"Sono {totale} esercizi: troppi per farli in una volta sola. Dimmi quali."
+    return Preparato(materia, consegna, giorno, totale)
+
+
+def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) -> str:
+    """La parte lenta: sfoglia, risolve, scrive e apre il file. Il riassunto da dire."""
+    from actions.lettore_zanichelli import Lettore, LettoreError
+
+    if not _in_corso.acquire(blocking=False):
+        return "Sto già facendo dei compiti: aspetta che finisca quelli."
+    try:
+        percorso, riassunto = svolgi(prep.consegna, prep.materia, prep.giorno,
+                                     Lettore(prep.materia).pagina, avanzamento=avanzamento)
+        apri_file(percorso)
+        return riassunto + " L'ho aperto."
+    except (CompitiError, LettoreError, RiassuntoError) as e:
+        return f"Non sono riuscito a fare i compiti di {prep.materia}: {str(e).rstrip('.')}."
+    finally:
+        _in_corso.release()

@@ -86,6 +86,11 @@ def _prodotti_impliciti(testo: str) -> str:
     testo = re.sub(r"\)\s*([A-Za-z0-9(])", r")*\1", testo)
     # simbolo seguito da parentesi:  x(x+1) -> x*(x+1). Le funzioni note
     # restano tali: sin(x) non deve diventare s*i*n*(x).
+    # Il commento qui sopra c'era, la riga no: "x(x+1)" dava NameError, e
+    # "-2x(8x^2 - x^4 + 9) <= 0" — un esercizio vero del libro — non si
+    # leggeva. Solo una lettera ISOLATA: quelle attaccate ad altre lettere
+    # sono il nome di una funzione (sin, sqrt, log).
+    testo = re.sub(r"(?<![A-Za-z_])([A-Za-z])\s*\(", r"\1*(", testo)
 
     for i, numero in enumerate(protetti):
         testo = testo.replace(f"§{i}§", numero)

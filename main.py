@@ -99,6 +99,8 @@ from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.youtube_video     import youtube_video
 from actions.riassunto         import esegui as riassunto_esegui
 from actions.riassunto         import prepara as riassunto_prepara
+from actions.compiti_libro     import esegui as compiti_esegui
+from actions.compiti_libro     import prepara as compiti_prepara
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
@@ -935,6 +937,43 @@ TOOL_DECLARATIONS = [
                 },
             },
             "required": []
+        }
+    },
+    {
+        "name": "compiti_libro",
+        "description": (
+            "Svolge i compiti assegnati sul libro digitale Zanichelli (app laZ "
+            "Ebook) e scrive le soluzioni complete in un file Word, che poi apre. "
+            "Usa questo tool per 'fammi i compiti di matematica per venerdì', "
+            "'svolgi gli esercizi di pag 1118 n 286 e 292'. Prende da solo la "
+            "consegna dal registro ClasseViva (non chiamare prima classeviva), "
+            "sfoglia il libro, legge gli esercizi, li risolve con il calcolo "
+            "verificato e li confronta con le soluzioni stampate sul libro.\n"
+            "LE DATE LE TRADUCI TU: 'giorno' è il giorno di consegna in "
+            "AAAA-MM-GG ('per venerdì' = il prossimo venerdì). Se l'utente "
+            "detta pagina e numeri, passali in 'consegna'.\n"
+            "Ci mette qualche minuto: il tool risponde subito, e il risultato "
+            "arriva dopo in un messaggio che comincia con [COMPITI]. Nel "
+            "frattempo di' UNA frase breve, e chiedi all'utente di non usare "
+            "mouse e tastiera per circa un minuto, mentre sfogli il libro."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "materia": {
+                    "type": "STRING",
+                    "description": "La materia, come la dice l'utente ('matematica').",
+                },
+                "giorno": {
+                    "type": "STRING",
+                    "description": "Giorno di consegna, AAAA-MM-GG. Vuoto = i compiti dei prossimi 7 giorni.",
+                },
+                "consegna": {
+                    "type": "STRING",
+                    "description": "Solo se l'utente detta gli esercizi: 'pag 1118 n 286, 292'. Vuoto = dal registro.",
+                },
+            },
+            "required": ["materia"]
         }
     },
     {
@@ -2112,6 +2151,35 @@ class VoidLive:
             elif name == "tiktok_control":
                 result = await loop.run_in_executor(
                     None, lambda: tiktok_control(parameters=args, player=self.ui))
+            elif name == "compiti_libro":
+                # Due tempi, come riassumi: capire cosa c'e' da fare costa un
+                # secondo e si dice subito; sfogliare, risolvere e scrivere
+                # costa minuti, e si fa in sottofondo.
+                preparato = await loop.run_in_executor(None, lambda: compiti_prepara(args))
+                if isinstance(preparato, str):
+                    result = preparato
+                else:
+                    self.ui.write_log(f"[Compiti] {preparato.materia}: {preparato.consegna[:60]}")
+
+                    async def _compiti(preparato=preparato):
+                        testo = await loop.run_in_executor(
+                            None, lambda: compiti_esegui(
+                                preparato, avanzamento=lambda s: self.ui.write_log(f"[Compiti] {s}")))
+                        self.ui.show_content(f"COMPITI — {preparato.materia}", testo)
+                        if self.session:
+                            try:
+                                await self.session.send_realtime_input(text=f"[COMPITI] {testo}")
+                            except Exception as e:
+                                print(f"[Compiti] invio fallito: {e}")
+
+                    in_sottofondo(_compiti(), "compiti-libro")
+                    result = (
+                        f"Comincio: {preparato.esercizi} esercizi di {preparato.materia} "
+                        f"({preparato.consegna[:120]}). Di' subito UNA frase breve nella lingua "
+                        "dell'utente: che li stai facendo, e che per circa un minuto non usi "
+                        "mouse e tastiera mentre sfogli il libro. Il risultato arriva nel "
+                        "messaggio [COMPITI]: non anticipare niente."
+                    )
             elif name == "riassumi":
                 # Due tempi, come le analitiche di TikTok. Capire cosa c'e'
                 # aperto costa un secondo, e si fa subito: "non vedo nessuna

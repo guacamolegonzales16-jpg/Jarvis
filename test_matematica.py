@@ -212,6 +212,40 @@ check("con due lettere chiede qual è l'incognita", "incognita" in r)
 r = m(action="risolvi", expression="x^2 - 5x + 6 = 0")
 check("e le equazioni restano equazioni", "x = 2" in r and "Disequazione" not in r)
 
+# Una lettera seguita da parentesi e' una moltiplicazione: "x(x+1)" dava
+# NameError, e con lui un esercizio vero del libro (il 323 di pag 1119).
+r = m(action="semplifica", expression="x(x+1)")
+check("x(x+1) si legge come prodotto", "Non riesco" not in r, r.splitlines()[0][:60])
+r = m(action="disequazione", expression="-2x(8x^2 - x^4 + 9) <= 0")
+check("il 323 del libro si risolve", "Soluzione: x ≤ -3  oppure  0 ≤ x ≤ 3" in r, soluzione(r))
+r = m(action="calcola", expression="sin(pi/2)(3)")
+check("sin(...) resta una funzione", "3" in r and "Non riesco" not in r, r.splitlines()[-1][:40])
+
+print("--- 5c. la soluzione stampata sul libro ---")
+from actions.matematica import confronta_soluzione  # noqa: E402
+
+for esercizio, libro, atteso in (
+        # Esercizi e soluzioni veri di pag. 1119, letti dalla pagina.
+        ("-2x(8x^2 - x^4 + 9) <= 0", "x ≤ -3 ∨ 0 ≤ x ≤ 3", True),
+        ("4 + 25x^4 - 20x^2 < 0", "impossibile", True),
+        ("x^5 - 25x^3 >= 0", "-5 ≤ x ≤ 0 ∨ x ≥ 5", True),
+        ("4x^3 + 10x^2 - 6x < 0", "x < -3 ∨ 0 < x < 1/2", True),
+        ("-2x^3 + 3x^2 + 8x - 12 <= 0", "-2 ≤ x ≤ 3/2 ∨ x ≥ 2", True),
+        ("8y^3 - 27 >= 0", "y ≥ 3/2", True),
+        ("x(4x-1)^4(x^2-3x) < 0", "x < 3 ∧ x ≠ 0 ∧ x ≠ 1/4", True),
+        ("(x^2-5x)^3(x-5) <= 0", "x ≤ 0 ∨ x = 5", True),
+        ("x^2 - 5x + 6 = 0", "x = 2 ∨ x = 3", True),
+        ("x^2+1>0", "∀x ∈ ℝ", True),
+        # Un estremo sbagliato si vede: e' quello che succede quando il
+        # testo e' stato letto male.
+        ("-2x(8x^2 - x^4 + 9) <= 0", "x ≤ -3 ∨ 0 < x ≤ 3", False),
+        ("x^5 - 25x^3 >= 0", "x ≥ 5", False),
+        # Quello che non si capisce non si giudica.
+        ("boh", "x > 1", None),
+        ("x^2 > 4", "vedi grafico", None)):
+    esito = confronta_soluzione(esercizio, libro)
+    check(f"{esercizio}  [{libro}] → {atteso}", esito is atteso, f"({esito})")
+
 
 # ── 6. limiti ────────────────────────────────────────────────────────────
 

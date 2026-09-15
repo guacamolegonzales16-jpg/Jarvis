@@ -1,0 +1,383 @@
+"""
+actions/lettore_zanichelli.py
+------------------------------
+Guida laZ Ebook, il lettore dei libri Zanichelli, per portarlo alla pagina
+di un esercizio e fotografarla. Lo usa actions/compiti_libro.py.
+
+COME SI GUIDA UN'APP CHE NON SI LASCIA GUIDARE
+laZ Ebook e' fatta in Flutter e non espone i suoi pulsanti all'accessibilita'
+di Windows: l'albero di UI Automation contiene un riquadro solo,
+FLUTTERVIEW, e dentro niente (verificato, anche dopo aver aspettato). Quindi
+si fa quello che farebbe una persona: si guarda lo schermo e si usano mouse
+e tastiera.
+- La barra in alto del lettore ha misure fisse: il riquadro del numero di
+  pagina e "Torna alla libreria" stanno nello stesso punto con la finestra
+  a 1200x800 e a schermo intero (misurato). Li' si clicca a coordinate.
+- La libreria invece si dispone secondo la larghezza: il pulsante "Leggi
+  ebook" del libro giusto lo trova Gemini sulla fotografia.
+- Nel riquadro della pagina si scrive il numero e si preme Invio: il lettore
+  apre le due pagine affiancate (1118-1119), pari a sinistra.
+
+L'INGRANDIMENTO CHE LA FA CADERE
+ShowWindow(SW_MAXIMIZE) chiamato da un altro processo fa crashare l'app
+(violazione d'accesso in flutter_windows.dll, visto il 2026-09-15). Il
+pulsante della finestra invece funziona, e manda WM_SYSCOMMAND/SC_MAXIMIZE:
+si usa quello, provato piu' volte senza problemi. A finestra piccola le
+cifre degli esponenti non si leggono con certezza ("8y³" o "9y³"), quindi
+ingrandirla non e' un vezzo.
+
+IL LIBRO NON SI TOCCA
+Si fotografa la pagina che l'app mostra all'utente, col suo account. Niente
+download del libro, niente estrazione dei contenuti protetti.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import time
+from typing import Any
+
+PROCESSO = "laz_ebook.exe"
+# Come si apre un'app dello Store: shell:AppsFolder\<famiglia>!<id>.
+APP = "ZanichelliEditore.laZEbook_jyj39qhejnf34!lazebook"
+
+# Posizioni nella barra del lettore, in pixel della finestra a scala 100%.
+CAMPO_PAGINA = (505, 112)
+TORNA_ALLA_LIBRERIA = (133, 58)
+# Dove cominciano le pagine: sotto la barra, a destra del menu laterale.
+MARGINE_SINISTRO = 180
+MARGINE_ALTO = 130
+
+ATTESA_AVVIO_S = 25.0
+ATTESA_LIBRO_S = 9.0
+ATTESA_PAGINA_S = 4.5
+
+
+class LettoreError(RuntimeError):
+    """Errore con un messaggio già comprensibile all'utente."""
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  La finestra
+# ══════════════════════════════════════════════════════════════════════
+
+def finestra() -> int | None:
+    """La finestra principale di laZ Ebook, se l'app e' aperta."""
+    if sys.platform != "win32":
+        return None
+    import psutil
+    import win32gui
+    import win32process
+
+    trovate: list[int] = []
+
+    def guarda(h: int, _: Any) -> bool:
+        if not win32gui.IsWindowVisible(h) or not win32gui.GetWindowText(h):
+            return True
+        try:
+            nome = psutil.Process(win32process.GetWindowThreadProcessId(h)[1]).name().lower()
+        except psutil.Error:
+            return True
+        if nome == PROCESSO:
+            trovate.append(h)
+        return True
+
+    win32gui.EnumWindows(guarda, None)
+    return trovate[0] if trovate else None
+
+
+def avvia() -> int:
+    """La finestra di laZ Ebook, aprendo l'app se non lo e'."""
+    h = finestra()
+    if h is not None:
+        return h
+    try:
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{APP}"])
+    except OSError:
+        raise LettoreError("non riesco ad aprire laZ Ebook: è installata?") from None
+    fine = time.monotonic() + ATTESA_AVVIO_S
+    while time.monotonic() < fine:
+        time.sleep(1.0)
+        h = finestra()
+        if h is not None:
+            time.sleep(3.0)          # il tempo di disegnare la libreria
+            return h
+    raise LettoreError("laZ Ebook non si è aperta: controlla che sia installata e che tu abbia fatto l'accesso")
+
+
+def _scala(h: int) -> float:
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetDpiForWindow(h) / 96.0 or 1.0
+    except (AttributeError, OSError):
+        return 1.0
+
+
+def prepara_finestra(h: int) -> None:
+    """Davanti e ingrandita, senza farla cadere (vedi sopra)."""
+    import win32api
+    import win32con
+    import win32gui
+
+    if win32gui.GetWindowPlacement(h)[1] != win32con.SW_SHOWMAXIMIZED:
+        win32api.PostMessage(h, win32con.WM_SYSCOMMAND, win32con.SC_MAXIMIZE, 0)
+        time.sleep(2.5)
+    if win32gui.GetForegroundWindow() != h:
+        _porta_davanti(h)
+    if win32gui.GetForegroundWindow() != h:
+        raise LettoreError(
+            "non riesco a portare davanti laZ Ebook: c'è un'altra finestra davanti, forse un gioco a "
+            "schermo intero. Riducila e poi richiedimelo")
+
+
+def _porta_davanti(h: int) -> None:
+    """Porta davanti la finestra senza cliccare da nessuna parte.
+
+    La prima versione cliccava sulla barra del titolo "come una persona":
+    ma se davanti c'e' un'altra finestra a schermo intero il clic finisce
+    a lei. E' successo con un gioco aperto: i clic sono arrivati al gioco.
+    Qui si usa il meccanismo di Windows (agganciarsi per un attimo al
+    thread della finestra in primo piano, che e' il permesso che Windows
+    chiede per cedere il primo piano), e chi chiama controlla che abbia
+    funzionato. Non il tasto Alt: provato, finiva a Flutter e il clic dopo
+    andava perso.
+    """
+    import win32api
+    import win32gui
+    import win32process
+
+    davanti = win32gui.GetForegroundWindow()
+    mio = win32api.GetCurrentThreadId()
+    suo = win32process.GetWindowThreadProcessId(davanti)[0] if davanti else 0
+    agganciato = False
+    try:
+        if suo and suo != mio:
+            win32process.AttachThreadInput(suo, mio, True)
+            agganciato = True
+        win32gui.BringWindowToTop(h)
+        win32gui.SetForegroundWindow(h)
+    except Exception:
+        pass
+    finally:
+        if agganciato:
+            try:
+                win32process.AttachThreadInput(suo, mio, False)
+            except Exception:
+                pass
+    time.sleep(0.8)
+
+
+def finestra_sotto(x: int, y: int) -> int:
+    """La finestra principale che sta nel punto (x, y) dello schermo."""
+    import win32con
+    import win32gui
+
+    sotto = win32gui.WindowFromPoint((x, y))
+    return win32gui.GetAncestor(sotto, win32con.GA_ROOT) if sotto else 0
+
+
+def fotografa(h: int) -> Any:
+    """La finestra, come immagine PIL a piena risoluzione."""
+    import mss
+    from PIL import Image
+    import win32gui
+
+    # Si fotografa lo SCHERMO nel rettangolo della finestra: se davanti c'e'
+    # un'altra finestra, nella foto c'e' lei. Visto: un gioco a schermo
+    # intero giudicato da Gemini come "la libreria non si vede".
+    if win32gui.GetForegroundWindow() != h:
+        raise LettoreError("laZ Ebook non è più in primo piano: mi fermo invece di leggere un'altra finestra")
+    l, t, r, b = win32gui.GetWindowRect(h)
+    crea = getattr(mss, "MSS", None) or mss.mss
+    with crea() as sct:
+        s = sct.monitors[0]
+        x0, y0 = max(l, s["left"]), max(t, s["top"])
+        x1, y1 = min(r, s["left"] + s["width"]), min(b, s["top"] + s["height"])
+        scatto = sct.grab({"left": x0, "top": y0, "width": x1 - x0, "height": y1 - y0})
+    return Image.frombytes("RGB", scatto.size, scatto.rgb), (x0 - l, y0 - t)
+
+
+def _clic(h: int, x: float, y: float) -> None:
+    """Un clic nella finestra di laZ Ebook, e SOLO li'.
+
+    Prima di ogni clic si guarda quale finestra c'e' davvero sotto quel
+    punto: se non e' laZ Ebook — un'altra app, un gioco a schermo intero,
+    una notifica — non si clicca e ci si ferma. Un clic finito nella
+    finestra sbagliata e' un'azione fatta a nome dell'utente in un posto
+    dove non l'ha chiesta.
+    """
+    import pyautogui
+    import win32gui
+
+    l, t, _, _ = win32gui.GetWindowRect(h)
+    s = _scala(h)
+    px, py = int(l + x * s), int(t + y * s)
+    if finestra_sotto(px, py) != h or win32gui.GetForegroundWindow() != h:
+        raise LettoreError(
+            "laZ Ebook è coperta da un'altra finestra: mi fermo invece di cliccare nel posto sbagliato")
+    pyautogui.click(px, py)
+
+
+def _png(img: Any) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Cosa c'e' sullo schermo: lo dice Gemini
+# ══════════════════════════════════════════════════════════════════════
+
+_ISTRUZIONI_SCHERMATA = """Questa e' la finestra dell'app laZ Ebook di Zanichelli.
+Dimmi:
+- 'schermata': "libreria" se mostra l'elenco dei libri con i pulsanti
+  LEGGI EBOOK, "lettore" se mostra le pagine di un libro aperto, "altro"
+  (accesso, caricamento, errori) altrimenti;
+- se e' la libreria: 'titoli' dei libri, e 'pulsante' = il riquadro del
+  pulsante LEGGI EBOOK del libro di {materia} (il libro il cui titolo
+  corrisponde a quella materia), come [ymin, xmin, ymax, xmax] in
+  millesimi dell'immagine. Se nessun libro e' di {materia}, pulsante null."""
+
+
+def _schema_schermata(gt: Any) -> Any:
+    return gt.Schema(type=gt.Type.OBJECT, properties={
+        "schermata": gt.Schema(type=gt.Type.STRING, enum=["libreria", "lettore", "altro"]),
+        "titoli": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.STRING)),
+        "pulsante": gt.Schema(type=gt.Type.ARRAY, nullable=True, items=gt.Schema(type=gt.Type.INTEGER)),
+    }, required=["schermata"])
+
+
+def guarda(img: Any, materia: str) -> dict[str, Any]:
+    from google.genai import types as gt
+
+    from actions.compiti_libro import genera_paziente as genera
+
+    ridotta = img.copy()
+    ridotta.thumbnail((1600, 1600))
+    testo = genera([gt.Part.from_bytes(data=_png(ridotta), mime_type="image/png"),
+                    _ISTRUZIONI_SCHERMATA.format(materia=materia)],
+                   gt.GenerateContentConfig(response_mime_type="application/json",
+                                            response_schema=_schema_schermata(gt), temperature=0.0))
+    try:
+        dati = json.loads(testo)
+    except ValueError:
+        raise LettoreError("non riesco a capire cosa mostra laZ Ebook") from None
+    return dati if isinstance(dati, dict) else {}
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Il lettore
+# ══════════════════════════════════════════════════════════════════════
+
+def pagine_affiancate(img: Any, pagina: int, scala: float = 1.0) -> dict[int, bytes]:
+    """Le due pagine mostrate, separate e col loro numero.
+
+    Pari a sinistra e dispari a destra, come in ogni libro stampato: la
+    1118 sta a sinistra della 1119. Si taglia qualche pixel oltre la meta',
+    per non perdere un numero d'esercizio che stia a filo.
+    """
+    area = img.crop((int(MARGINE_SINISTRO * scala), int(MARGINE_ALTO * scala), img.width, img.height))
+    meta = area.width // 2
+    sinistra = area.crop((0, 0, min(area.width, meta + 20), area.height))
+    destra = area.crop((max(0, meta - 20), 0, area.width, area.height))
+    pari = pagina if pagina % 2 == 0 else pagina - 1
+    return {pari: _png(sinistra), pari + 1: _png(destra)}
+
+
+class Lettore:
+    """Il lettore portato al libro di una materia, pagina per pagina.
+
+    Si ricorda l'ultima coppia di pagine fotografata: gli esercizi di una
+    consegna stanno quasi sempre su due pagine affiancate, e la seconda
+    non va cercata di nuovo.
+    """
+
+    def __init__(self, materia: str) -> None:
+        self.materia = materia
+        self.h: int | None = None
+        self._scatti: dict[int, bytes] = {}
+
+    def _apri_libro(self) -> None:
+        h = self.h = avvia()
+        prepara_finestra(h)
+        img, _ = fotografa(h)
+        stato = guarda(img, self.materia)
+        if stato.get("schermata") == "lettore":
+            # Un libro e' gia' aperto, ma quale non si vede dalla barra:
+            # si torna alla libreria e si apre quello giusto.
+            _clic(h, *TORNA_ALLA_LIBRERIA)
+            time.sleep(3.0)
+            img, _ = fotografa(h)
+            stato = guarda(img, self.materia)
+        if stato.get("schermata") != "libreria":
+            raise LettoreError("laZ Ebook non mostra la libreria: forse devi ancora fare l'accesso")
+        box = stato.get("pulsante")
+        if not box or len(box) != 4:
+            titoli = ", ".join(stato.get("titoli") or []) or "nessuno"
+            raise LettoreError(f"nella libreria di laZ Ebook non vedo un libro di {self.materia} (ci sono: {titoli})")
+        ymin, xmin, ymax, xmax = (float(v) for v in box)
+        s = _scala(h)
+        _clic(h, (xmin + xmax) / 2000 * img.width / s, (ymin + ymax) / 2000 * img.height / s)
+        time.sleep(ATTESA_LIBRO_S)
+
+    def _scrivi_pagina(self, h: int, numero: int) -> bool:
+        """Porta il lettore a `numero`. Vero se le pagine sono cambiate.
+
+        Il riquadro, cliccato, diventa un campo vuoto col cursore: si
+        controlla che la barra sia davvero cambiata prima di scrivere.
+        Senza quel controllo le cifre finivano nella pagina (che e' una
+        pagina web dentro l'app) e il Ctrl+A di prima selezionava tutto
+        il libro: visto, con la fotografia della 1118 salvata come 1120.
+        """
+        import numpy as np
+        import pyautogui
+        import win32gui
+
+        s = _scala(h)
+        x, y = CAMPO_PAGINA
+
+        def barra() -> Any:
+            img, _ = fotografa(h)
+            return np.asarray(img.crop((int((x - 60) * s), int((y - 20) * s),
+                                        int((x + 60) * s), int((y + 20) * s))))
+
+        prima_pagine = np.asarray(fotografa(h)[0])
+        riquadro = barra()
+        for _ in range(3):
+            _clic(h, x, y)
+            time.sleep(0.7)
+            if (barra() != riquadro).any():
+                break
+        else:
+            raise LettoreError("non riesco ad attivare il riquadro del numero di pagina di laZ Ebook")
+        # I tasti vanno alla finestra in primo piano, qualunque sia: se nel
+        # frattempo e' passata davanti un'altra, non si scrive niente.
+        if win32gui.GetForegroundWindow() != h:
+            raise LettoreError("laZ Ebook non è più in primo piano: non scrivo nell'altra finestra")
+        pyautogui.typewrite(str(numero), interval=0.05)
+        pyautogui.press("enter")
+        time.sleep(ATTESA_PAGINA_S)
+        dopo = np.asarray(fotografa(h)[0])
+        return dopo.shape != prima_pagine.shape or float((dopo != prima_pagine).any(axis=2).mean()) > 0.05
+
+    def pagina(self, numero: int) -> bytes | None:
+        if numero in self._scatti:
+            return self._scatti[numero]
+        if self.h is None or finestra() != self.h:
+            self._apri_libro()
+        h = self.h
+        assert h is not None
+        prepara_finestra(h)
+        if not self._scrivi_pagina(h, numero):
+            # Niente e' cambiato: o il lettore era gia' su quella pagina, o
+            # il numero non e' entrato. Per saperlo si va alla pagina dopo
+            # la coppia e si torna: questa volta il cambio si deve vedere.
+            altrove = (numero // 2) * 2 + 2
+            if not (self._scrivi_pagina(h, altrove) and self._scrivi_pagina(h, numero)):
+                raise LettoreError(f"laZ Ebook non va a pagina {numero}: forse il libro non ha quella pagina")
+        img, _ = fotografa(h)
+        self._scatti.update(pagine_affiancate(img, numero, _scala(h)))
+        return self._scatti.get(numero)

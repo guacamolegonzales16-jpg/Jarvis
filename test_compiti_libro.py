@@ -84,9 +84,12 @@ print("--- 3. il lavoro intero, con un Gemini finto ---")
 
 # Cosa "c'e' scritto" sulle pagine finte: il modello finto lo trascrive.
 PAGINE_TESTO = {
-    b"pagina 1118": {"286": ("x^4-5x^2+4>0", "Risolvi le seguenti disequazioni."),
+    b"pagina 1118": {"286": ("x^4-5x^2+4>0", "Risolvi le seguenti disequazioni.",
+                             "x < -2 ∨ -1 < x < 1 ∨ x > 2"),
                      "302": ("Un rettangolo ha il perimetro di 20 cm: trova i lati se l'area e' 24", "")},
-    b"pagina 1119": {"323": ("(x^2-9)/(x-1)>=0", "")},
+    # Qui il "libro" riporta una soluzione diversa dal calcolo: e' il caso
+    # di un testo letto male, e il file lo deve gridare.
+    b"pagina 1119": {"323": ("(x^2-9)/(x-1)>=0", "", "x ≥ 3")},
 }
 chiamate: list[str] = []
 # Il risultato che il modello "vorrebbe" scrivere: sbagliato apposta. Se
@@ -100,7 +103,8 @@ def finto_genera(contenuto: Any, config: Any = None, controllo: Any = None) -> s
         immagine, istruzioni = contenuto
         chiesti = istruzioni.split("con questi numeri: ")[1].split(".")[0].split(", ")
         pagina = PAGINE_TESTO.get(immagine.inline_data.data, {})
-        esercizi = [{"numero": n, "testo": pagina[n][0], "consegna_gruppo": pagina[n][1], "completo": True}
+        esercizi = [{"numero": n, "testo": pagina[n][0], "consegna_gruppo": pagina[n][1], "completo": True,
+                     "risultato_libro": pagina[n][2] if len(pagina[n]) > 2 else ""}
                     for n in chiesti if n in pagina]
         return json.dumps({"pagina_visibile": None, "esercizi": esercizi,
                            "non_trovati": [n for n in chiesti if n not in pagina]})
@@ -168,6 +172,167 @@ check("un secondo file non sovrascrive il primo", secondo != percorso and percor
 
 
 # ══════════════════════════════════════════════════════════════════════
+check("la soluzione del libro che coincide: detta", "✓ Coincide anche con la soluzione stampata sul libro" in testo_doc)
+check("quella che non coincide: avviso", "ATTENZIONE: il libro riporta x ≥ 3" in testo_doc)
+check("e anche nel riassunto", "1 coincidono anche con la soluzione del libro" in riassunto
+      and "per 323 il libro riporta un'altra soluzione" in riassunto, f"({riassunto})")
+
+
+print("--- 3b. la pagina sbagliata ---")
+
+
+def pagina_sbagliata(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
+    return json.dumps({"pagina_visibile": "1120", "esercizi": [
+        {"numero": "286", "testo": "x>0", "completo": True}], "non_trovati": []})
+
+
+C.genera = pagina_sbagliata  # type: ignore[assignment]
+try:
+    C.leggi_esercizi(b"png", 1118, ["286"])
+    check("il numero stampato è un altro: ci si ferma", False)
+except C.CompitiError as e:
+    check("il numero stampato è un altro: ci si ferma", "pagina 1120, non 1118" in str(e), f"({e})")
+
+
+def pagina_senza_numero(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
+    return json.dumps({"pagina_visibile": None, "esercizi": [
+        {"numero": "286", "testo": "x>0", "completo": True}], "non_trovati": []})
+
+
+C.genera = pagina_senza_numero  # type: ignore[assignment]
+check("numero di pagina non leggibile: si va avanti", "286" in C.leggi_esercizi(b"png", 1118, ["286"]))
+C.genera = finto_genera  # type: ignore[assignment]
+
+
+print("--- 3c. le pagine affiancate del lettore ---")
+import actions.lettore_zanichelli as L  # noqa: E402
+from PIL import Image  # noqa: E402
+
+schermo = Image.new("RGB", (2560, 1440), "white")
+for pari_chiesta, attese in ((1118, (1118, 1119)), (1119, (1118, 1119)), (1, (0, 1))):
+    fuori = L.pagine_affiancate(schermo, pari_chiesta)
+    check(f"chiesta {pari_chiesta}: sinistra {attese[0]}, destra {attese[1]}", sorted(fuori) == list(attese),
+          f"({sorted(fuori)})")
+sinistra = Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, 1118)[1118]))
+check("senza il menu laterale e la barra in alto, con un filo oltre la metà",
+      sinistra.size == ((2560 - L.MARGINE_SINISTRO) // 2 + 20, 1440 - L.MARGINE_ALTO), f"({sinistra.size})")
+check("a scala 150% i margini si allargano",
+      Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, 1118, 1.5)[1119])).size[1]
+      == 1440 - int(L.MARGINE_ALTO * 1.5))
+
+
+print("--- 3c-bis. mai clic o tasti in un'altra finestra ---")
+# Il guasto vero: laZ Ebook stava dietro un gioco a schermo intero, e i
+# clic per "portarla davanti" e per tornare alla libreria sono finiti nel
+# gioco. Qui la finestra, il mouse e la tastiera sono finti.
+if sys.platform == "win32":
+    import pyautogui  # noqa: E402
+    import win32gui  # noqa: E402
+
+    LAZ, GIOCO = 111, 222
+    clic_fatti: list[tuple[int, int]] = []
+    tasti: list[str] = []
+    stato_finto = {"davanti": GIOCO, "sotto": GIOCO}
+    veri = (win32gui.GetForegroundWindow, win32gui.GetWindowRect, L.finestra_sotto, L._scala,
+            pyautogui.click, pyautogui.typewrite, pyautogui.press, L._porta_davanti)
+    win32gui.GetForegroundWindow = lambda: stato_finto["davanti"]  # type: ignore[assignment]
+    win32gui.GetWindowRect = lambda h: (0, 0, 2560, 1440)  # type: ignore[assignment]
+    L.finestra_sotto = lambda x, y: stato_finto["sotto"]  # type: ignore[assignment]
+    L._scala = lambda h: 1.0  # type: ignore[assignment]
+    pyautogui.click = lambda x, y: clic_fatti.append((x, y))  # type: ignore[assignment]
+    pyautogui.typewrite = lambda t, interval=0.0: tasti.append(t)  # type: ignore[assignment]
+    pyautogui.press = lambda t: tasti.append(t)  # type: ignore[assignment]
+    L._porta_davanti = lambda h: None  # type: ignore[assignment]   # Windows che rifiuta
+    try:
+        try:
+            L._clic(LAZ, *L.CAMPO_PAGINA)
+            check("coperta da un'altra finestra: nessun clic", False)
+        except L.LettoreError:
+            check("coperta da un'altra finestra: nessun clic", clic_fatti == [])
+        try:
+            L.fotografa(LAZ)
+            check("e nessuna fotografia dell'altra finestra", False)
+        except L.LettoreError:
+            check("e nessuna fotografia dell'altra finestra", True)
+        stato_finto["davanti"] = LAZ    # in primo piano, ma un'altra finestra sopra quel punto
+        try:
+            L._clic(LAZ, *L.CAMPO_PAGINA)
+            check("davanti ma coperta in quel punto: nessun clic", False)
+        except L.LettoreError:
+            check("davanti ma coperta in quel punto: nessun clic", clic_fatti == [])
+        stato_finto["sotto"] = LAZ
+        L._clic(LAZ, *L.CAMPO_PAGINA)
+        check("libera: il clic parte, nel punto giusto", clic_fatti == [L.CAMPO_PAGINA], f"({clic_fatti})")
+        stato_finto["davanti"] = GIOCO
+        import win32con  # noqa: E402
+        vero_posto = win32gui.GetWindowPlacement
+        win32gui.GetWindowPlacement = lambda h: (0, win32con.SW_SHOWMAXIMIZED, 0, 0, 0)  # type: ignore[assignment]
+        try:
+            L.prepara_finestra(LAZ)
+            check("se Windows non la porta davanti: si ferma", False)
+        except L.LettoreError as e:
+            check("se Windows non la porta davanti: si ferma, e dice perché",
+                  "un'altra finestra davanti" in str(e) and clic_fatti == [L.CAMPO_PAGINA] and tasti == [])
+        finally:
+            win32gui.GetWindowPlacement = vero_posto  # type: ignore[assignment]
+    finally:
+        (win32gui.GetForegroundWindow, win32gui.GetWindowRect, L.finestra_sotto, L._scala,  # type: ignore[assignment]
+         pyautogui.click, pyautogui.typewrite, pyautogui.press, L._porta_davanti) = veri
+
+
+print("--- 3d. prepara: dal registro alla consegna ---")
+registro: dict[str, list[str]] = {"matematica": [
+    "Disequazioni di grado superiore al secondo: pag 1118 n 286, n 292( sostituzione t=x^2 "
+    "vedi fondamentali pag 1118 b), n 302,303,304,323"],
+    "fisica": ["Ripetere moto uniforme e moto uniformemente accelerato"]}
+vero_registro = C.consegne_dal_registro
+C.consegne_dal_registro = lambda materia, giorno: registro.get(materia, [])  # type: ignore[assignment]
+p = C.prepara({"materia": "matematica", "giorno": "2026-09-18"})
+check("la consegna vera diventa 6 esercizi", isinstance(p, C.Preparato) and p.esercizi == 6, f"({p})")
+p = C.prepara({"materia": "fisica"})
+check("compiti senza esercizi: lo dice, con il testo", isinstance(p, str) and "Ripetere moto" in p)
+p = C.prepara({"materia": "storia"})
+check("nessun compito: lo dice", isinstance(p, str) and "non ci sono compiti di storia" in p)
+p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3"})
+check("consegna dettata: il registro non serve", isinstance(p, C.Preparato) and p.esercizi == 3)
+check("senza materia: la chiede", C.prepara({}) == "Di quale materia sono i compiti?")
+C._in_corso.acquire()
+check("un compito alla volta", "Sto già facendo" in str(C.prepara({"materia": "matematica"})))
+C._in_corso.release()
+C.consegne_dal_registro = vero_registro  # type: ignore[assignment]
+
+
+print("--- 3e. Gemini pieno a metà lavoro ---")
+# Il guasto vero: al quinto esercizio su sei tutti i modelli pieni, e
+# l'errore buttava via anche i cinque gia' risolti. Nessun file.
+C.PAUSA_PRIMA_DEI_RIMANDATI_S = 0.0
+C.ATTESE_MODELLI_OCCUPATI_S = ()
+pieni = {"323": 99}          # quante volte ancora il 323 trova Gemini pieno
+
+
+def genera_a_tratti(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
+    if not isinstance(contenuto, list) and "(x^2-9)/(x-1)>=0" in contenuto and pieni["323"] > 0:
+        pieni["323"] -= 1
+        raise C.ModelliOccupati("I modelli di Gemini sono tutti occupati")
+    return finto_genera(contenuto, config, controllo)
+
+
+C.genera = genera_a_tratti  # type: ignore[assignment]
+percorso_pieno, riassunto_pieno = C.svolgi("pag 1118 n 286, 323", "matematica", None, fotografa, cartella=cartella)
+testo_pieno = "\n".join(p.text for p in Document(str(percorso_pieno)).paragraphs)
+check("il file si scrive lo stesso", percorso_pieno.exists())
+check("con l'esercizio riuscito", "Risultato: x < -2  oppure  -1 < x < 1  oppure  x > 2" in testo_pieno)
+check("e quello rimasto indietro detto chiaro", "rilancia i compiti più tardi" in testo_pieno
+      and "323: Gemini era troppo occupato" in riassunto_pieno, f"({riassunto_pieno})")
+
+pieni["323"] = 1             # pieno una volta sola: al secondo giro passa
+percorso_ripreso, riassunto_ripreso = C.svolgi("pag 1118 n 286, 323", "matematica", None, fotografa,
+                                               cartella=cartella)
+check("se al secondo giro Gemini risponde, l'esercizio si fa", "2 esercizi su 2" in riassunto_ripreso,
+      f"({riassunto_ripreso})")
+C.genera = finto_genera  # type: ignore[assignment]
+
+
 print("--- 4. quando il risultato del calcolo non passa ---")
 es = C.Esercizio(1, "1", "x^2+1<0", trovato=True)
 

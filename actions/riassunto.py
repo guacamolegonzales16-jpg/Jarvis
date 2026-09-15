@@ -63,7 +63,10 @@ MODELLI = (
     "gemini-3.5-flash",
     "gemini-flash-latest",
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
+    # L'ultimo: il piu' leggero, meno preciso sulle cifre piccole, ma
+    # meglio di niente. Al suo posto c'era gemini-2.5-flash, che dal
+    # 2026-09-15 risponde 404 "no longer available to new users".
+    "gemini-3.1-flash-lite",
 )
 # Quanto saltare un modello che ha appena detto "pieno" o "quota finita".
 PAUSA_MODELLO_S = 120.0
@@ -448,7 +451,11 @@ def _motivo(e: Exception) -> str:
     testo = str(e)
     if "429" in testo or "RESOURCE_EXHAUSTED" in testo:
         return "quota"
-    if "503" in testo or "UNAVAILABLE" in testo or "overloaded" in testo.lower():
+    # 504 e' il modello che non ha finito in tempo: e' carico, non e' la
+    # richiesta a essere sbagliata (visto con la fotografia di due pagine
+    # di libro a 2560x1440). Il modello dopo puo' farcela.
+    if ("503" in testo or "UNAVAILABLE" in testo or "overloaded" in testo.lower()
+            or "504" in testo or "DEADLINE_EXCEEDED" in testo):
         return "pieno"
     if "404" in testo or "not found" in testo.lower():
         return "inesistente"
