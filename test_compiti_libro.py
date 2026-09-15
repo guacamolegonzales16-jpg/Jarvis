@@ -299,12 +299,14 @@ if sys.platform == "win32":
     import pyautogui  # noqa: E402
     import win32gui  # noqa: E402
 
-    LAZ, GIOCO = 111, 222
+    LAZ, LAZ2, GIOCO = 111, 112, 222
     clic_fatti: list[tuple[int, int]] = []
     tasti: list[str] = []
     stato_finto = {"davanti": GIOCO, "sotto": GIOCO}
     veri = (win32gui.GetForegroundWindow, win32gui.GetWindowRect, L.finestra_sotto, L._scala,
-            pyautogui.click, pyautogui.typewrite, pyautogui.press, L._porta_davanti)
+            pyautogui.click, pyautogui.typewrite, pyautogui.press, L._porta_davanti, L._processo)
+    # Chi sta davanti: il gioco non e' laZ Ebook, la seconda finestra di laZ si'.
+    L._processo = lambda h: "laz_ebook.exe" if h in (LAZ, LAZ2) else "gioco.exe"  # type: ignore[assignment]
     win32gui.GetForegroundWindow = lambda: stato_finto["davanti"]  # type: ignore[assignment]
     win32gui.GetWindowRect = lambda h: (0, 0, 2560, 1440)  # type: ignore[assignment]
     L.finestra_sotto = lambda x, y: stato_finto["sotto"]  # type: ignore[assignment]
@@ -333,7 +335,13 @@ if sys.platform == "win32":
         stato_finto["sotto"] = LAZ
         L._clic(LAZ, *L.CAMPO_PAGINA)
         check("libera: il clic parte, nel punto giusto", clic_fatti == [L.CAMPO_PAGINA], f"({clic_fatti})")
-        stato_finto["davanti"] = GIOCO
+        stato_finto["davanti"] = LAZ2      # il libro aperto in un'altra finestra dell'app
+        check("un'altra finestra di laZ Ebook davanti: va bene, e' sempre lei", L.nostra(LAZ))
+        stato_finto["sotto"] = LAZ2
+        L._clic(LAZ, *L.CAMPO_PAGINA)
+        check("e il clic parte", len(clic_fatti) == 2)
+        stato_finto["davanti"] = stato_finto["sotto"] = GIOCO
+        check("il gioco davanti invece no", not L.nostra(LAZ))
         import win32con  # noqa: E402
         vero_posto = win32gui.GetWindowPlacement
         win32gui.GetWindowPlacement = lambda h: (0, win32con.SW_SHOWMAXIMIZED, 0, 0, 0)  # type: ignore[assignment]
@@ -341,13 +349,14 @@ if sys.platform == "win32":
             L.prepara_finestra(LAZ)
             check("se Windows non la porta davanti: si ferma", False)
         except L.LettoreError as e:
-            check("se Windows non la porta davanti: si ferma, e dice perché",
-                  "un'altra finestra davanti" in str(e) and clic_fatti == [L.CAMPO_PAGINA] and tasti == [])
+            check("se Windows non la porta davanti: si ferma, e dice perché, e dice chi c'è",
+                  "gioco.exe" in str(e) and "schermo intero" in str(e)
+                  and len(clic_fatti) == 2 and tasti == [])
         finally:
             win32gui.GetWindowPlacement = vero_posto  # type: ignore[assignment]
     finally:
         (win32gui.GetForegroundWindow, win32gui.GetWindowRect, L.finestra_sotto, L._scala,  # type: ignore[assignment]
-         pyautogui.click, pyautogui.typewrite, pyautogui.press, L._porta_davanti) = veri
+         pyautogui.click, pyautogui.typewrite, pyautogui.press, L._porta_davanti, L._processo) = veri
 
 
 print("--- 3d. prepara: dal registro alla consegna ---")

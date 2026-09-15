@@ -63,6 +63,8 @@ ATTESA_RIQUADRO_S = 8.0
 # finche' si muove, si aspetta.
 CALMA_S = 0.7
 PASSO_S = 0.15
+# Per quanto insistere quando davanti c'e' un'altra finestra per un attimo.
+ATTESA_PRIMO_PIANO_S = 6.0
 
 
 class LettoreError(RuntimeError):
@@ -73,29 +75,68 @@ class LettoreError(RuntimeError):
 #  La finestra
 # ══════════════════════════════════════════════════════════════════════
 
-def finestra() -> int | None:
-    """La finestra principale di laZ Ebook, se l'app e' aperta."""
-    if sys.platform != "win32":
-        return None
+def _processo(h: int) -> str:
+    """Il nome del programma a cui appartiene la finestra, in minuscolo."""
+    if not h or sys.platform != "win32":
+        return ""
     import psutil
-    import win32gui
     import win32process
+
+    try:
+        return psutil.Process(win32process.GetWindowThreadProcessId(h)[1]).name().lower()
+    except (psutil.Error, Exception):  # noqa: B014 — win32 solleva pywintypes.error
+        return ""
+
+
+def finestre() -> list[int]:
+    """Le finestre visibili di laZ Ebook, in ordine di z (davanti prima)."""
+    if sys.platform != "win32":
+        return []
+    import win32gui
 
     trovate: list[int] = []
 
     def guarda(h: int, _: Any) -> bool:
-        if not win32gui.IsWindowVisible(h) or not win32gui.GetWindowText(h):
-            return True
-        try:
-            nome = psutil.Process(win32process.GetWindowThreadProcessId(h)[1]).name().lower()
-        except psutil.Error:
-            return True
-        if nome == PROCESSO:
+        if win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h) and _processo(h) == PROCESSO:
             trovate.append(h)
         return True
 
     win32gui.EnumWindows(guarda, None)
+    return trovate
+
+
+def finestra() -> int | None:
+    """La finestra principale di laZ Ebook, se l'app e' aperta."""
+    trovate = finestre()
     return trovate[0] if trovate else None
+
+
+def nostra(h: int) -> bool:
+    """Vero se davanti c'e' la finestra `h`, o un'altra finestra di laZ Ebook.
+
+    Aprendo il libro l'app puo' cambiare finestra (visto il 2026-09-15: il
+    lettore prende il primo piano e V.O.I.D. si fermava dicendo "non e' piu'
+    in primo piano", con davanti laZ Ebook stessa). Fotografare o cliccare
+    la finestra dell'app va bene comunque: quello che non deve succedere e'
+    finire in un'ALTRA applicazione.
+    """
+    if sys.platform != "win32":
+        return False
+    import win32gui
+
+    davanti = win32gui.GetForegroundWindow()
+    return bool(davanti) and (davanti == h or _processo(davanti) == PROCESSO)
+
+
+def _chi_davanti() -> str:
+    """Chi c'e' davanti, per scriverlo nel messaggio d'errore."""
+    if sys.platform != "win32":
+        return "?"
+    import win32gui
+
+    davanti = win32gui.GetForegroundWindow()
+    titolo = win32gui.GetWindowText(davanti)[:40] if davanti else ""
+    return f"{_processo(davanti) or 'sconosciuto'}" + (f" «{titolo}»" if titolo else "")
 
 
 def avvia() -> int:
@@ -137,12 +178,12 @@ def prepara_finestra(h: int) -> None:
         while time.monotonic() < fine and win32gui.GetWindowPlacement(h)[1] != win32con.SW_SHOWMAXIMIZED:
             time.sleep(PASSO_S)
         time.sleep(0.5)          # il tempo di ridisegnarsi alla nuova misura
-    if win32gui.GetForegroundWindow() != h:
+    if not nostra(h):
         _porta_davanti(h)
-    if win32gui.GetForegroundWindow() != h:
+    if not nostra(h):
         raise LettoreError(
-            "non riesco a portare davanti laZ Ebook: c'è un'altra finestra davanti, forse un gioco a "
-            "schermo intero. Riducila e poi richiedimelo")
+            f"non riesco a portare davanti laZ Ebook: davanti c'è {_chi_davanti()}, forse un gioco a "
+            "schermo intero. Riducilo e poi richiedimelo")
 
 
 def _porta_davanti(h: int) -> None:
@@ -180,7 +221,7 @@ def _porta_davanti(h: int) -> None:
             except Exception:
                 pass
     fine = time.monotonic() + 0.8
-    while time.monotonic() < fine and win32gui.GetForegroundWindow() != h:
+    while time.monotonic() < fine and not nostra(h):
         time.sleep(0.05)
 
 
@@ -202,8 +243,9 @@ def fotografa(h: int) -> Any:
     # Si fotografa lo SCHERMO nel rettangolo della finestra: se davanti c'e'
     # un'altra finestra, nella foto c'e' lei. Visto: un gioco a schermo
     # intero giudicato da Gemini come "la libreria non si vede".
-    if win32gui.GetForegroundWindow() != h:
-        raise LettoreError("laZ Ebook non è più in primo piano: mi fermo invece di leggere un'altra finestra")
+    if not nostra(h):
+        raise LettoreError(f"laZ Ebook non è più in primo piano (davanti c'è {_chi_davanti()}): mi fermo "
+                           "invece di leggere un'altra finestra")
     l, t, r, b = win32gui.GetWindowRect(h)
     crea = getattr(mss, "MSS", None) or mss.mss
     with crea() as sct:
@@ -229,9 +271,11 @@ def _clic(h: int, x: float, y: float) -> None:
     l, t, _, _ = win32gui.GetWindowRect(h)
     s = _scala(h)
     px, py = int(l + x * s), int(t + y * s)
-    if finestra_sotto(px, py) != h or win32gui.GetForegroundWindow() != h:
+    sotto = finestra_sotto(px, py)
+    if (sotto != h and _processo(sotto) != PROCESSO) or not nostra(h):
         raise LettoreError(
-            "laZ Ebook è coperta da un'altra finestra: mi fermo invece di cliccare nel posto sbagliato")
+            f"laZ Ebook è coperta da un'altra finestra ({_chi_davanti()}): mi fermo invece di cliccare nel "
+            "posto sbagliato")
     pyautogui.click(px, py)
 
 
@@ -258,6 +302,31 @@ def _quanto_diverse(a: Any, b: Any) -> float:
     return float((np.abs(a - b) > 12).any(axis=2).mean())
 
 
+def _guarda_con_pazienza(h: int, massimo: float) -> Any:
+    """Le pagine, riprovando se per un attimo l'app non e' davanti.
+
+    Guardare lo schermo tante volte di fila significa incontrare anche il
+    momento in cui il primo piano cambia: l'app che finisce di aprire il
+    libro, una notifica, la finestra di V.O.I.D. che scrive nel registro.
+    Prima ognuno di quegli attimi fermava i compiti; ora si riporta davanti
+    laZ Ebook e si riprova, e ci si arrende solo se davanti resta un'altra
+    applicazione.
+    """
+    fine = time.monotonic() + massimo
+    ultimo: LettoreError | None = None
+    while True:
+        try:
+            return _pagine_ridotte(h)
+        except LettoreError as e:
+            ultimo = e
+            if time.monotonic() >= fine:
+                raise
+            _porta_davanti(h)
+            if not nostra(h):
+                time.sleep(PASSO_S)
+    raise ultimo  # pragma: no cover
+
+
 def _attendi_calma(h: int, prima: Any, massimo: float) -> bool:
     """Aspetta che le pagine cambino rispetto a `prima` e poi stiano ferme.
 
@@ -265,14 +334,14 @@ def _attendi_calma(h: int, prima: Any, massimo: float) -> bool:
     Mai piu' di `massimo` secondi.
     """
     inizio = time.monotonic()
-    ultimo = _pagine_ridotte(h)
+    ultimo = _guarda_con_pazienza(h, ATTESA_PRIMO_PIANO_S)
     cambiato = prima is None or _quanto_diverse(ultimo, prima) > 0.05
     fermo_da = time.monotonic()
     while time.monotonic() - inizio < massimo:
         if cambiato and time.monotonic() - fermo_da >= CALMA_S:
             return True
         time.sleep(PASSO_S)
-        ora = _pagine_ridotte(h)
+        ora = _guarda_con_pazienza(h, ATTESA_PRIMO_PIANO_S)
         if _quanto_diverse(ora, ultimo) > 0.001:
             fermo_da = time.monotonic()
         if not cambiato and _quanto_diverse(ora, prima) > 0.05:
@@ -388,6 +457,8 @@ class Lettore:
 
     def _apri_libro(self) -> None:
         h = self.h = avvia()
+        # La finestra puo' cambiare mentre il libro si apre: chi chiama
+        # fotografa e clicca su self.h, che va tenuto aggiornato.
         prepara_finestra(h)
         img, _ = fotografa(h)
         stato = guarda(img, self.materia, self.motore)
@@ -408,6 +479,8 @@ class Lettore:
         s = _scala(h)
         prima = _pagine_ridotte(h)
         _clic(h, centro[0] * img.width / s, centro[1] * img.height / s)
+        self._riaggancia()
+        h = self.h or h
         _attendi_calma(h, prima, ATTESA_LIBRO_S)
 
     def _scrivi_pagina(self, h: int, numero: int) -> bool:
@@ -421,7 +494,6 @@ class Lettore:
         """
         import numpy as np
         import pyautogui
-        import win32gui
 
         s = _scala(h)
         x, y = CAMPO_PAGINA
@@ -449,16 +521,28 @@ class Lettore:
             raise LettoreError("non riesco ad attivare il riquadro del numero di pagina di laZ Ebook")
         # I tasti vanno alla finestra in primo piano, qualunque sia: se nel
         # frattempo e' passata davanti un'altra, non si scrive niente.
-        if win32gui.GetForegroundWindow() != h:
-            raise LettoreError("laZ Ebook non è più in primo piano: non scrivo nell'altra finestra")
+        if not nostra(h):
+            raise LettoreError(f"laZ Ebook non è più in primo piano (davanti c'è {_chi_davanti()}): non "
+                               "scrivo nell'altra finestra")
         pyautogui.typewrite(str(numero), interval=0.02)
         pyautogui.press("enter")
         return _attendi_calma(h, prima_pagine, ATTESA_PAGINA_S)
 
+    def _riaggancia(self) -> None:
+        """Se l'app ha aperto il libro in un'altra finestra, si segue quella."""
+        import win32gui
+
+        aperte = finestre()
+        if self.h in aperte:
+            return
+        davanti = win32gui.GetForegroundWindow()
+        self.h = davanti if davanti in aperte else (aperte[0] if aperte else None)
+
     def pagina(self, numero: int) -> bytes | None:
         if numero in self._scatti:
             return self._scatti[numero]
-        if self.h is None or finestra() != self.h:
+        self._riaggancia()
+        if self.h is None:
             self._apri_libro()
         h = self.h
         assert h is not None
