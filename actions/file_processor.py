@@ -240,7 +240,7 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
                 if para.strip():
                     doc.add_paragraph(para.strip())
             out = _output_path(path, "converted", ".docx")
-            doc.save(out)
+            doc.save(str(out))
             return f"Converted to Word document. Saved: {out.name}"
         except ImportError:
             return "python-docx not installed. Run: pip install python-docx"
@@ -255,7 +255,7 @@ def _process_text_doc(path: Path, file_type: str, action: str,
         if file_type == "docx":
             try:
                 from docx import Document  # pyright: ignore[reportMissingImports]
-                doc  = Document(path)
+                doc  = Document(str(path))
                 return "\n".join(p.text for p in doc.paragraphs)
             except ImportError:
                 return "python-docx not installed."

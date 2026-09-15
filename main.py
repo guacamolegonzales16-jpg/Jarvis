@@ -1059,7 +1059,9 @@ TOOL_DECLARATIONS = [
         "name": "matematica",
         "description": (
             "Calcolo simbolico ESATTO: derivate, integrali, limiti, "
-            "equazioni, sistemi, matrici, serie, equazioni differenziali. "
+            "equazioni, disequazioni (intere, fratte, doppie, sistemi di "
+            "disequazioni, con studio del segno), sistemi, matrici, serie, "
+            "equazioni differenziali. "
             "Copre il liceo e l'universita'.\n"
             "USALO SEMPRE per qualunque conto che non sia banale, e in "
             "particolare per OGNI esercizio: tu la matematica la scrivi, "
@@ -1082,7 +1084,9 @@ TOOL_DECLARATIONS = [
                     "type": "STRING",
                     "description": (
                         "calcola | deriva | integra | limite | risolvi | "
-                        "sistema | semplifica | fattorizza | espandi | "
+                        "disequazione ('x^4-5x^2+4>0', '-1<2x+1<=5') | "
+                        "sistema (anche di disequazioni: 'x^2-4>0; x<5') | "
+                        "semplifica | fattorizza | espandi | "
                         "serie | matrice | determinante | inversa | "
                         "autovalori | rango | differenziale | verifica"
                     ),

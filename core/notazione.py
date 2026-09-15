@@ -145,8 +145,37 @@ def pulisci(testo: str) -> str:
     return t.strip()
 
 
+_SEGNI_DISUGUAGLIANZA = re.compile(r"<=|>=|<|>")
+
+
+def spezza_disequazione(testo: str) -> list[tuple[str, str, str]] | None:
+    """Le disuguaglianze scritte in `testo`, come (sinistra, segno, destra).
+
+    Una sola ("x^2 > 4") da' un elemento; una doppia ("-1 < x <= 3") ne
+    da' due, che vanno vere insieme. Nessun segno: None. Va guardata PRIMA
+    di spezza_equazione: in "x^3-8<=0" c'e' un "=", e spezzata li'
+    diventava l'equazione "x^3-8<" = "0", che non si legge.
+    """
+    t = (testo or "").replace("≤", "<=").replace("≥", ">=")
+    t = t.replace("=<", "<=").replace("=>", ">=")
+    segni = _SEGNI_DISUGUAGLIANZA.findall(t)
+    if not segni or len(segni) > 2:
+        return None
+    membri = [m.strip() for m in _SEGNI_DISUGUAGLIANZA.split(t)]
+    if any(not m for m in membri):
+        return None
+    if len(segni) == 2:
+        # "a < x > b" non e' una doppia disuguaglianza, e' un errore.
+        if (segni[0][0] == "<") != (segni[1][0] == "<"):
+            return None
+        return [(membri[0], segni[0], membri[1]), (membri[1], segni[1], membri[2])]
+    return [(membri[0], segni[0], membri[1])]
+
+
 def spezza_equazione(testo: str) -> tuple[str, str] | None:
     """Se c'e' un solo '=', restituisce i due membri."""
+    if _SEGNI_DISUGUAGLIANZA.search(testo or ""):
+        return None
     pezzi = testo.split("=")
     if len(pezzi) == 2 and pezzi[0].strip() and pezzi[1].strip():
         return pezzi[0].strip(), pezzi[1].strip()

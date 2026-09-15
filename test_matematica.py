@@ -162,6 +162,57 @@ check("un sistema impossibile viene detto tale",
       "non ha soluzioni" in r, r.splitlines()[-1])
 
 
+# ── 5b. disequazioni ─────────────────────────────────────────────────────
+# Mancavano: "x^3-8<=0" veniva spezzata sull'uguale di "<=", e il compito
+# vero dell'utente era "disequazioni di grado superiore al secondo".
+
+print("--- 5b. disequazioni ---")
+
+
+def soluzione(r: str) -> str:
+    righe = [x for x in r.splitlines() if x.startswith("Soluzione")]
+    return righe[-1] if righe else r[:80]
+
+
+r = m(action="risolvi", expression="x^4-5x^2+4>0")
+check("grado superiore al secondo, anche chiesta con 'risolvi'",
+      soluzione(r) == "Soluzione: x < -2  oppure  -1 < x < 1  oppure  x > 2", soluzione(r))
+check("scompone come a scuola", "(x - 2)·(x - 1)·(x + 1)·(x + 2)" in r)
+check("studia il segno per intervalli", "fra -2 e -1: −" in r and "fra 2 e +∞: +" in r)
+check("e si verifica con i punti di prova", "Verificata" in r and "⚠" not in r)
+
+r = m(action="disequazione", expression="x^3-8<=0")
+check("con il minore-uguale (prima non si leggeva)", soluzione(r) == "Soluzione: x ≤ 2", soluzione(r))
+r = m(action="disequazione", expression="x^3 − 8 ≤ 0")
+check("scritta col simbolo ≤ e il meno tipografico", soluzione(r) == "Soluzione: x ≤ 2", soluzione(r))
+
+r = m(action="disequazione", expression="(x^2-4)/(x-1) >= 0")
+check("fratta: lo zero del denominatore resta escluso",
+      soluzione(r) == "Soluzione: -2 ≤ x < 1  oppure  x ≥ 2" and "valori esclusi" in r, soluzione(r))
+check("anche a intervalli", "[-2, 1) ∪ [2, +∞)" in r)
+
+for espressione, attesa in (("x^2+1>0", "Soluzione: per ogni x reale"),
+                            ("x^2+1<0", "Soluzione: nessun valore: la disequazione è impossibile"),
+                            ("x^2-2x+1 <= 0", "Soluzione: x = 1"),
+                            ("|x-1|<3", "Soluzione: -2 < x < 4"),
+                            ("sqrt(x)<2", "Soluzione: 0 ≤ x < 4"),
+                            ("1/x > 1", "Soluzione: 0 < x < 1")):
+    r = m(action="disequazione", expression=espressione)
+    check(f"{espressione} → {attesa[11:]}", soluzione(r) == attesa and "⚠" not in r, soluzione(r))
+
+r = m(action="disequazione", expression="-1 < 2x+1 <= 5")
+check("doppia disuguaglianza", soluzione(r) == "Soluzione del sistema (intersezione): -1 < x ≤ 2", soluzione(r))
+r = m(action="sistema", expression="x^2-4>0; x<5")
+check("sistema di disequazioni: intersezione",
+      soluzione(r) == "Soluzione del sistema (intersezione): x < -2  oppure  2 < x < 5", soluzione(r))
+r = m(action="disequazione", expression="x^2 = 4")
+check("un'equazione non passa per disequazione", "Non trovo un segno" in r)
+r = m(action="disequazione", expression="x + a > 0")
+check("con due lettere chiede qual è l'incognita", "incognita" in r)
+r = m(action="risolvi", expression="x^2 - 5x + 6 = 0")
+check("e le equazioni restano equazioni", "x = 2" in r and "Disequazione" not in r)
+
+
 # ── 6. limiti ────────────────────────────────────────────────────────────
 
 print("--- 6. limiti ---")

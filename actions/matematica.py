@@ -48,7 +48,7 @@ except ImportError:                                    # pragma: no cover
     implicit_multiplication_application = None
     _SYMPY = False
 
-from core.notazione import pulisci, spezza_equazione
+from core.notazione import pulisci, spezza_disequazione, spezza_equazione
 
 # Quanti caratteri di espressione si accettano. Oltre, non e' un esercizio.
 MAX_LUNGHEZZA = 600
@@ -432,6 +432,10 @@ def limite(testo: str, variabile: str = "", verso: str = "0",
 
 
 def risolvi(testo: str, variabile: str = "") -> list[str]:
+    # Chi chiede di "risolvere" una disequazione non deve sapere che per
+    # il programma e' un'altra operazione.
+    if spezza_disequazione(testo):
+        return disequazione(testo, variabile)
     membri = spezza_equazione(testo)
     equazione: Any
     if membri:
@@ -494,6 +498,8 @@ def sistema(testo: str) -> list[str]:
     pezzi = [p.strip() for p in re.split(r"[;\n]+", testo) if p.strip()]
     if len(pezzi) < 2:
         return risolvi(testo)
+    if any(spezza_disequazione(p) for p in pezzi):
+        return sistema_disequazioni(pezzi)
 
     equazioni: list[Any] = []
     for pezzo in pezzi:
@@ -526,6 +532,217 @@ def sistema(testo: str) -> list[str]:
         capo = f"Soluzione {i}: " if len(soluzioni) > 1 else "Soluzione: "
         righe.append(capo + ",  ".join(
             f"{k} = {scrivi(v)}" for k, v in sol.items()))
+    return righe
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Disequazioni
+# ══════════════════════════════════════════════════════════════════════
+# Mancavano del tutto, e sono meta' del programma di terza: "x^3-8<=0"
+# veniva spezzata sull'uguale di "<=" e non si leggeva, "x^4-5x^2+4>0"
+# faceva cadere il conto. Si risolvono come a scuola — tutto a primo
+# membro, scomposizione, zeri, studio del segno — perche' e' quello il
+# materiale che serve per spiegare, e il risultato si controlla provando
+# un punto in ogni intervallo: se un punto dice il contrario
+# dell'insieme trovato, lo si dice.
+
+_RELAZIONI = {"<": "Lt", "<=": "Le", ">": "Gt", ">=": "Ge"}
+_SEGNO_LEGGIBILE = {"<": "<", "<=": "≤", ">": ">", ">=": "≥"}
+
+
+def _estremo(v: Any) -> str:
+    if v == sp.oo:
+        return "+∞"
+    if v == -sp.oo:
+        return "-∞"
+    return scrivi(v)
+
+
+def insieme_leggibile(insieme: Any, x: Any) -> tuple[str, str]:
+    """(come si scrive con le disuguaglianze, come si scrive a intervalli)."""
+    nome = x.name
+    if insieme == sp.S.Reals:
+        return f"per ogni {nome} reale", "ℝ"
+    if insieme == sp.S.EmptySet:
+        return "nessun valore: la disequazione è impossibile", "∅"
+    pezzi = list(insieme.args) if isinstance(insieme, sp.Union) else [insieme]
+    parole: list[str] = []
+    intervalli: list[str] = []
+    for p in pezzi:
+        if isinstance(p, sp.Interval):
+            a, b = p.start, p.end
+            aperto_a, aperto_b = p.left_open or a == -sp.oo, p.right_open or b == sp.oo
+            if a == -sp.oo and b == sp.oo:
+                parole.append(f"per ogni {nome} reale")
+            elif a == -sp.oo:
+                parole.append(f"{nome} {'<' if aperto_b else '≤'} {scrivi(b)}")
+            elif b == sp.oo:
+                parole.append(f"{nome} {'>' if aperto_a else '≥'} {scrivi(a)}")
+            elif a == b:
+                parole.append(f"{nome} = {scrivi(a)}")
+            else:
+                parole.append(f"{scrivi(a)} {'<' if aperto_a else '≤'} {nome} "
+                              f"{'<' if aperto_b else '≤'} {scrivi(b)}")
+            intervalli.append(f"{'(' if aperto_a else '['}{_estremo(a)}, {_estremo(b)}{')' if aperto_b else ']'}")
+        elif isinstance(p, sp.FiniteSet):
+            for v in sorted(p, key=lambda t: float(sp.N(t))):
+                parole.append(f"{nome} = {scrivi(v)}")
+                intervalli.append(f"{{{scrivi(v)}}}")
+        else:
+            parole.append(scrivi(p))
+            intervalli.append(scrivi(p))
+    return "  oppure  ".join(parole), " ∪ ".join(intervalli)
+
+
+def _reali(insieme: Any) -> list[Any] | None:
+    """I punti reali di un insieme finito, in ordine; None se non e' finito."""
+    if isinstance(insieme, sp.FiniteSet):
+        try:
+            return sorted((v for v in insieme if v.is_real), key=lambda t: float(sp.N(t)))
+        except TypeError:
+            return None
+    if insieme == sp.S.EmptySet:
+        return []
+    return None
+
+
+def _punti_di_prova(critici: list[Any]) -> list[Any]:
+    """Un punto dentro ogni intervallo fra i punti critici, e oltre gli estremi."""
+    if not critici:
+        return [sp.Integer(0)]
+    punti = [sp.floor(critici[0]) - 1]
+    for a, b in zip(critici, critici[1:], strict=False):
+        punti.append((a + b) / 2)
+    punti.append(sp.ceiling(critici[-1]) + 1)
+    return punti
+
+
+def _vera_in(segno: str, f: Any, x: Any, punto: Any) -> bool | None:
+    """La disequazione in quel punto: vera, falsa, o None se li' non esiste.
+
+    Il confronto si ricostruisce dal segno e non dalla relazione: SymPy
+    valuta subito "x^2+1 > 0" a Vero, e da un Vero non si risale piu' a
+    un confronto da applicare ai numeri (la verifica falliva su una
+    disequazione giusta).
+    """
+    try:
+        valore = sp.simplify(f.subs(x, punto))
+        if valore.has(sp.zoo, sp.nan, sp.oo, -sp.oo) or not valore.is_real:
+            return None
+        esito = getattr(sp, _RELAZIONI[segno])(valore, 0)
+        return bool(esito) if esito in (sp.true, sp.false) else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _risolvi_una(sinistra: str, segno: str, destra: str, variabile: str) -> tuple[Any, Any, list[str]]:
+    """(insieme delle soluzioni, variabile, righe della spiegazione)."""
+    a, b = leggi(sinistra), leggi(destra)
+    f = sp.together(sp.expand(a - b))
+    libere = _variabili(f)
+    if len(libere) > 1 and not variabile:
+        raise ErroreMatematica(
+            f"Nella disequazione ci sono più lettere ({', '.join(s.name for s in libere)}): "
+            "dimmi qual è l'incognita, le altre le tratto come parametri solo se me lo dici.")
+    x_libera = _variabile_scelta(f, variabile)
+    # Le disequazioni vivono nei reali: con una variabile generica SymPy
+    # la considera complessa e rifiuta di ordinare i valori.
+    x = sp.Symbol(x_libera.name, real=True)
+    f = f.subs(x_libera, x)
+    relazione = getattr(sp, _RELAZIONI[segno])(f, 0)
+    if relazione == sp.true:
+        insieme = sp.S.Reals
+    elif relazione == sp.false:
+        insieme = sp.S.EmptySet
+    else:
+        insieme = sp.solve_univariate_inequality(relazione, x, relational=False, domain=sp.S.Reals)
+
+    righe = [f"Disequazione: {scrivi(a)} {_SEGNO_LEGGIBILE[segno]} {scrivi(b)}"]
+    if not (b == 0 and sp.simplify(a - f.subs(x, x_libera)) == 0):
+        righe.append(f"   Porto tutto a primo membro: {scrivi(f)} {_SEGNO_LEGGIBILE[segno]} 0")
+    numeratore, denominatore = sp.fraction(sp.factor(f))
+    if sp.factor(f) != f:
+        righe.append(f"   Scompongo: {scrivi(sp.factor(f))} {_SEGNO_LEGGIBILE[segno]} 0")
+
+    zeri = _reali(sp.solveset(numeratore, x, sp.S.Reals))
+    esclusi = _reali(sp.solveset(denominatore, x, sp.S.Reals)) if denominatore != 1 else []
+    if zeri is not None and esclusi is not None:
+        if zeri:
+            righe.append(f"   Il numeratore si annulla in: {', '.join(scrivi(z) for z in zeri)}")
+        if esclusi:
+            righe.append(f"   Il denominatore si annulla in: {', '.join(scrivi(z) for z in esclusi)} "
+                         "(valori esclusi: lì la frazione non esiste)")
+        critici = sorted(set(zeri) | set(esclusi), key=lambda t: float(sp.N(t)))
+        prove = _punti_di_prova(critici)
+        righe.append("   Studio del segno di " + scrivi(f) + ":")
+        confini = [-sp.oo, *critici, sp.oo]
+        for i, punto in enumerate(prove):
+            valore = f.subs(x, punto)
+            segno_qui = "+" if sp.N(valore) > 0 else "−"
+            righe.append(f"      fra {_estremo(confini[i])} e {_estremo(confini[i + 1])}: {segno_qui}")
+    else:
+        critici, prove = [], []
+
+    parole, intervalli = insieme_leggibile(insieme, x)
+    righe.append("")
+    righe.append(f"Soluzione: {parole}")
+    righe.append(f"   A intervalli: {intervalli}")
+
+    # La verifica: in ogni intervallo, e su ogni punto critico, la
+    # disequazione deve essere vera esattamente dove l'insieme dice.
+    if prove or critici:
+        discordi = []
+        for punto in [*prove, *critici]:
+            vera = _vera_in(segno, f, x, punto)
+            dentro = bool(insieme.contains(punto) == sp.true)
+            if (vera is None and dentro) or (vera is not None and vera != dentro):
+                discordi.append(scrivi(punto))
+        if discordi:
+            righe.append(f"⚠ La verifica non torna nei punti {', '.join(discordi)}: "
+                         "non fidarti di questo risultato.")
+        else:
+            provati = len(prove) + len(critici)
+            righe.append(f"Verificata: ho provato {provati} valor{'e' if provati == 1 else 'i'}, uno dentro "
+                         "ogni intervallo e ogni punto critico, e la disequazione è vera "
+                         "esattamente dove dice la soluzione.")
+    return insieme, x, righe
+
+
+def disequazione(testo: str, variabile: str = "") -> list[str]:
+    """Una disequazione, o una doppia ("-1 < 2x+1 <= 5")."""
+    parti = spezza_disequazione(testo)
+    if not parti:
+        raise ErroreMatematica(
+            "Non trovo un segno di disuguaglianza (<, >, ≤, ≥) in "
+            f"«{testo}». Per le equazioni usa 'risolvi'.")
+    if len(parti) == 1:
+        _, _, righe = _risolvi_una(*parti[0], variabile)
+        return righe
+    return sistema_disequazioni([f"{s} {g} {d}" for s, g, d in parti], variabile)
+
+
+def sistema_disequazioni(pezzi: list[str], variabile: str = "") -> list[str]:
+    """Piu' disequazioni vere insieme: l'intersezione delle soluzioni."""
+    righe = [f"Sistema di {len(pezzi)} disequazioni: le soluzioni sono i valori "
+             "che le rendono vere tutte insieme."]
+    totale: Any = sp.S.Reals
+    x: Any = None
+    for i, pezzo in enumerate(pezzi, 1):
+        parti = spezza_disequazione(pezzo)
+        if not parti or len(parti) != 1:
+            raise ErroreMatematica(f"«{pezzo}» non è una disequazione semplice.")
+        insieme, x_qui, sotto = _risolvi_una(*parti[0], variabile)
+        if x is not None and x_qui.name != x.name:
+            raise ErroreMatematica("Le disequazioni del sistema hanno incognite diverse.")
+        x = x_qui
+        totale = totale.intersect(insieme)
+        righe.append("")
+        righe.append(f"[{i}] " + sotto[0])
+        righe.extend(sotto[1:])
+    parole, intervalli = insieme_leggibile(totale, x)
+    righe.append("")
+    righe.append(f"Soluzione del sistema (intersezione): {parole}")
+    righe.append(f"   A intervalli: {intervalli}")
     return righe
 
 
@@ -713,6 +930,7 @@ _AZIONI = {
     "integra": "integra", "integrale": "integra", "primitiva": "integra",
     "limite": "limite",
     "risolvi": "risolvi", "equazione": "risolvi", "soluzioni": "risolvi",
+    "disequazione": "disequazione", "disequazioni": "disequazione",
     "sistema": "sistema",
     "semplifica": "semplifica", "fattorizza": "semplifica",
     "espandi": "semplifica", "raccogli": "semplifica",
@@ -754,7 +972,7 @@ def matematica(parameters: dict | None = None, response=None,
                 "con: pip install sympy")
     if not azione:
         return (f"Non conosco l'operazione «{azione_detta}». So fare: "
-                "calcola, deriva, integra, limite, risolvi, sistema, "
+                "calcola, deriva, integra, limite, risolvi, disequazione, sistema, "
                 "semplifica, fattorizza, espandi, serie, matrice, "
                 "differenziale, verifica.")
 
@@ -769,6 +987,8 @@ def matematica(parameters: dict | None = None, response=None,
             righe = limite(espressione, variabile, da or "0", a)
         elif azione == "risolvi":
             righe = risolvi(espressione, variabile)
+        elif azione == "disequazione":
+            righe = disequazione(espressione, variabile)
         elif azione == "sistema":
             righe = sistema(espressione)
         elif azione == "semplifica":
