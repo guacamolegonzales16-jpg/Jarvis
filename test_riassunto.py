@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -236,6 +237,73 @@ try:
 except R.RiassuntoError as e:
     check("video privato: si ferma subito, cambiare modello non serve",
           finto.provati == [primo] and "privato" in str(e), f"({e})")
+
+
+class Errore429Giorno(Exception):
+    """Il testo vero del 2026-09-15, accorciato."""
+
+    def __str__(self) -> str:
+        return ("429 RESOURCE_EXHAUSTED. Quota exceeded for metric: generate_content_free_tier_requests, "
+                "limit: 20\nPlease retry in 50.9s. 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'")
+
+
+class Errore429Minuto(Exception):
+    def __str__(self) -> str:
+        return ("429 RESOURCE_EXHAUSTED. Please retry in 7.5s. "
+                "'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'")
+
+
+finto = con_modelli({m: Errore429Giorno() for m in R.MODELLI})
+try:
+    R.genera("x")
+    check("quota del giorno finita ovunque: QuotaFinita", False)
+except R.QuotaFinita as e:
+    check("quota del giorno finita ovunque: QuotaFinita, che e' anche ModelliOccupati",
+          isinstance(e, R.ModelliOccupati) and "oggi" in str(e), f"({e})")
+check("e quei modelli si saltano per ore, non per due minuti",
+      min(R._PAUSE.values()) - time.monotonic() > R.PAUSA_MODELLO_S)
+
+finto = con_modelli({m: Errore429Giorno() for m in R.MODELLI[:-1]} | {R.MODELLI[-1]: Errore503()})
+try:
+    R.genera("x")
+except R.QuotaFinita:
+    check("se uno e' solo pieno, la quota non e' finita del tutto", False)
+except R.ModelliOccupati:
+    check("se uno e' solo pieno, la quota non e' finita del tutto", True)
+
+finto = con_modelli({primo: Errore429Minuto()})
+R.genera("x")
+check("troppe al minuto: si salta per quanto dice Google",
+      6.0 < R._PAUSE[primo] - time.monotonic() <= 7.5, f"({R._PAUSE[primo] - time.monotonic():.1f}s)")
+
+
+class ErrorePensiero(Exception):
+    def __str__(self) -> str:
+        return "400 INVALID_ARGUMENT. Thinking level is not supported for this model."
+
+
+class ModelliSchizzinosi:
+    """Rifiuta la richiesta se chiede un livello di ragionamento."""
+
+    def __init__(self) -> None:
+        self.config: list[Any] = []
+
+    def generate_content(self, model: str, contents: Any, config: Any = None) -> Any:
+        self.config.append(config)
+        if config is not None and config.thinking_config is not None:
+            raise ErrorePensiero()
+        return SimpleNamespace(text="fatto", candidates=[])
+
+
+from google.genai import types as gt  # noqa: E402
+
+schizzinosi = ModelliSchizzinosi()
+R._client = lambda: SimpleNamespace(models=schizzinosi)  # type: ignore[assignment]
+R._PAUSE.clear()
+cfg = gt.GenerateContentConfig(temperature=0.0, thinking_config=gt.ThinkingConfig(thinking_level=gt.ThinkingLevel.LOW))
+check("un modello che non conosce il livello di ragionamento: si riprova senza",
+      R.genera("x", cfg) == "fatto" and len(schizzinosi.config) == 2
+      and schizzinosi.config[1].thinking_config is None and schizzinosi.config[1].temperature == 0.0)
 
 
 # ══════════════════════════════════════════════════════════════════════

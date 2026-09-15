@@ -70,6 +70,8 @@ MODELLI = (
 )
 # Quanto saltare un modello che ha appena detto "pieno" o "quota finita".
 PAUSA_MODELLO_S = 120.0
+# Chi ha finito la quota del giorno non la ritrova prima di qualche ora.
+PAUSA_QUOTA_GIORNO_S = 3600.0
 # Un video lungo si fa aspettare: sotto questo, anche la risposta buona
 # verrebbe troncata.
 TIMEOUT_GEMINI_MS = 150_000
@@ -122,6 +124,11 @@ class PaginaChiusa(RiassuntoError):
 class ModelliOccupati(RiassuntoError):
     """Nessun modello disponibile. Non dice niente sul contenuto: non va
     scambiato per "questa pagina non si legge"."""
+
+
+class QuotaFinita(ModelliOccupati):
+    """Tutti i modelli hanno finito la quota del giorno: riprovare fra un
+    minuto non serve, e chi aspetterebbe deve arrendersi subito."""
 
 
 @dataclass
@@ -476,15 +483,17 @@ def genera(contenuto: Any, config: Any = None,
     adesso = time.monotonic()
     disponibili = [m for m in MODELLI if _PAUSE.get(m, 0.0) <= adesso] or list(MODELLI)
     ultimo: Exception | None = None
+    finiti_per_oggi = 0
     for modello in disponibili:
         try:
-            r = client.models.generate_content(model=modello, contents=contenuto, config=config)
+            r = _chiedi(client, modello, contenuto, config)
         except Exception as e:  # noqa: BLE001 — l'SDK non ha una gerarchia utile
             motivo = _motivo(e)
             print(f"[Riassunto] {modello}: {motivo} — {str(e)[:120]}")
             if motivo == "altro":
                 raise RiassuntoError(_spiega_errore(e)) from None
-            _PAUSE[modello] = time.monotonic() + PAUSA_MODELLO_S
+            _PAUSE[modello] = time.monotonic() + _pausa(e)
+            finiti_per_oggi += _quota_del_giorno(e)
             ultimo = e
             continue
         if controllo is not None:
@@ -493,9 +502,54 @@ def genera(contenuto: Any, config: Any = None,
         if testo:
             return testo
         raise RiassuntoError("Gemini ha risposto senza dire niente.")
+    if disponibili and finiti_per_oggi == len(disponibili):
+        raise QuotaFinita("Ho finito la quota gratuita di Gemini per oggi: riprova domani, o fra qualche ora.")
     if ultimo is not None and _motivo(ultimo) == "quota":
         raise ModelliOccupati("Ho finito la quota gratuita di Gemini per adesso: riprova fra un po'.")
     raise ModelliOccupati("I modelli di Gemini sono tutti occupati in questo momento: riprova fra un minuto.")
+
+
+def _chiedi(client: Any, modello: str, contenuto: Any, config: Any) -> Any:
+    """Una richiesta; senza thinking_config se il modello non lo conosce.
+
+    Chi chiama chiede di pensare poco per andare veloce (una trascrizione
+    non ha bisogno di ragionamento lungo). Un modello della catena che non
+    accetta l'impostazione rifiuterebbe la richiesta come sbagliata, e la
+    catena si fermerebbe li': si riprova lo stesso modello senza.
+    """
+    try:
+        return client.models.generate_content(model=modello, contents=contenuto, config=config)
+    except Exception as e:  # noqa: BLE001
+        testo = str(e).lower()
+        if (getattr(config, "thinking_config", None) is not None and "thinking" in testo
+                and ("400" in testo or "invalid_argument" in testo)):
+            senza = config.model_copy(update={"thinking_config": None})
+            return client.models.generate_content(model=modello, contents=contenuto, config=senza)
+        raise
+
+
+def _quota_del_giorno(e: Exception) -> bool:
+    """Il 429 della quota giornaliera, non quello dei troppi al minuto.
+
+    Sul piano gratuito sono 20 richieste al giorno per modello (visto il
+    2026-09-15: "GenerateRequestsPerDayPerProjectPerModel-FreeTier, limit:
+    20"). Quando e' finita non torna fra un minuto, anche se il messaggio
+    dice "retry in 50s": aspettare e' solo tempo buttato.
+    """
+    testo = str(e)
+    return _motivo(e) == "quota" and "PerDay" in testo
+
+
+def _pausa(e: Exception) -> float:
+    """Per quanto saltare il modello che ha appena rifiutato."""
+    if _quota_del_giorno(e):
+        return PAUSA_QUOTA_GIORNO_S
+    if _motivo(e) == "quota":
+        # Troppe al minuto: Google dice quanto aspettare.
+        dopo = re.search(r"retry in (\d+(?:\.\d+)?)s", str(e))
+        if dopo:
+            return min(max(float(dopo.group(1)), 5.0), PAUSA_MODELLO_S)
+    return PAUSA_MODELLO_S
 
 
 def _spiega_errore(e: Exception) -> str:

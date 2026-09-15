@@ -52,8 +52,18 @@ MARGINE_SINISTRO = 180
 MARGINE_ALTO = 130
 
 ATTESA_AVVIO_S = 25.0
-ATTESA_LIBRO_S = 9.0
-ATTESA_PAGINA_S = 4.5
+# Le attese sono tetti, non pause: si guarda lo schermo e si va avanti
+# appena ha finito di cambiare (vedi _attendi_calma). Prima erano pause
+# fisse, 9 secondi per aprire il libro e 4,5 per ogni pagina, anche quando
+# la pagina era pronta dopo uno.
+ATTESA_LIBRO_S = 15.0
+ATTESA_PAGINA_S = 6.0
+ATTESA_RIQUADRO_S = 8.0
+# Quanto a lungo lo schermo deve restare fermo per dirlo pronto. Il lettore
+# disegna la pagina in un colpo, ma un'animazione di caricamento si muove:
+# finche' si muove, si aspetta.
+CALMA_S = 0.7
+PASSO_S = 0.15
 
 
 class LettoreError(RuntimeError):
@@ -124,7 +134,10 @@ def prepara_finestra(h: int) -> None:
 
     if win32gui.GetWindowPlacement(h)[1] != win32con.SW_SHOWMAXIMIZED:
         win32api.PostMessage(h, win32con.WM_SYSCOMMAND, win32con.SC_MAXIMIZE, 0)
-        time.sleep(2.5)
+        fine = time.monotonic() + 3.0
+        while time.monotonic() < fine and win32gui.GetWindowPlacement(h)[1] != win32con.SW_SHOWMAXIMIZED:
+            time.sleep(PASSO_S)
+        time.sleep(0.5)          # il tempo di ridisegnarsi alla nuova misura
     if win32gui.GetForegroundWindow() != h:
         _porta_davanti(h)
     if win32gui.GetForegroundWindow() != h:
@@ -167,7 +180,9 @@ def _porta_davanti(h: int) -> None:
                 win32process.AttachThreadInput(suo, mio, False)
             except Exception:
                 pass
-    time.sleep(0.8)
+    fine = time.monotonic() + 0.8
+    while time.monotonic() < fine and win32gui.GetForegroundWindow() != h:
+        time.sleep(0.05)
 
 
 def finestra_sotto(x: int, y: int) -> int:
@@ -219,6 +234,52 @@ def _clic(h: int, x: float, y: float) -> None:
         raise LettoreError(
             "laZ Ebook è coperta da un'altra finestra: mi fermo invece di cliccare nel posto sbagliato")
     pyautogui.click(px, py)
+
+
+def _pagine_ridotte(h: int) -> Any:
+    """Solo l'area delle pagine, rimpicciolita: basta per vedere se cambia.
+
+    La barra in alto resta fuori, perche' il cursore che lampeggia nel
+    riquadro del numero la farebbe sembrare sempre in movimento.
+    """
+    import numpy as np
+
+    img, _ = fotografa(h)
+    s = _scala(h)
+    area = img.crop((int(MARGINE_SINISTRO * s), int(MARGINE_ALTO * s), img.width, img.height))
+    return np.asarray(area.reduce(4), dtype=np.int16)
+
+
+def _quanto_diverse(a: Any, b: Any) -> float:
+    """La frazione di punti cambiati davvero (non il rumore della compressione)."""
+    import numpy as np
+
+    if a.shape != b.shape:
+        return 1.0
+    return float((np.abs(a - b) > 12).any(axis=2).mean())
+
+
+def _attendi_calma(h: int, prima: Any, massimo: float) -> bool:
+    """Aspetta che le pagine cambino rispetto a `prima` e poi stiano ferme.
+
+    Vero se sono cambiate. Con `prima` None aspetta solo che stiano ferme.
+    Mai piu' di `massimo` secondi.
+    """
+    inizio = time.monotonic()
+    ultimo = _pagine_ridotte(h)
+    cambiato = prima is None or _quanto_diverse(ultimo, prima) > 0.05
+    fermo_da = time.monotonic()
+    while time.monotonic() - inizio < massimo:
+        if cambiato and time.monotonic() - fermo_da >= CALMA_S:
+            return True
+        time.sleep(PASSO_S)
+        ora = _pagine_ridotte(h)
+        if _quanto_diverse(ora, ultimo) > 0.001:
+            fermo_da = time.monotonic()
+        if not cambiato and _quanto_diverse(ora, prima) > 0.05:
+            cambiato, fermo_da = True, time.monotonic()
+        ultimo = ora
+    return cambiato
 
 
 def _png(img: Any) -> bytes:
@@ -308,8 +369,9 @@ class Lettore:
         if stato.get("schermata") == "lettore":
             # Un libro e' gia' aperto, ma quale non si vede dalla barra:
             # si torna alla libreria e si apre quello giusto.
+            prima = _pagine_ridotte(h)
             _clic(h, *TORNA_ALLA_LIBRERIA)
-            time.sleep(3.0)
+            _attendi_calma(h, prima, 6.0)
             img, _ = fotografa(h)
             stato = guarda(img, self.materia)
         if stato.get("schermata") != "libreria":
@@ -320,8 +382,9 @@ class Lettore:
             raise LettoreError(f"nella libreria di laZ Ebook non vedo un libro di {self.materia} (ci sono: {titoli})")
         ymin, xmin, ymax, xmax = (float(v) for v in box)
         s = _scala(h)
+        prima = _pagine_ridotte(h)
         _clic(h, (xmin + xmax) / 2000 * img.width / s, (ymin + ymax) / 2000 * img.height / s)
-        time.sleep(ATTESA_LIBRO_S)
+        _attendi_calma(h, prima, ATTESA_LIBRO_S)
 
     def _scrivi_pagina(self, h: int, numero: int) -> bool:
         """Porta il lettore a `numero`. Vero se le pagine sono cambiate.
@@ -344,24 +407,29 @@ class Lettore:
             return np.asarray(img.crop((int((x - 60) * s), int((y - 20) * s),
                                         int((x + 60) * s), int((y + 20) * s))))
 
-        prima_pagine = np.asarray(fotografa(h)[0])
+        prima_pagine = _pagine_ridotte(h)
         riquadro = barra()
-        for _ in range(3):
+        # Appena aperto, il libro puo' metterci ancora un attimo a mostrare
+        # la barra: si riclicca per qualche secondo prima di arrendersi.
+        fine = time.monotonic() + ATTESA_RIQUADRO_S
+        attivo = False
+        while not attivo and time.monotonic() < fine:
             _clic(h, x, y)
-            time.sleep(0.7)
-            if (barra() != riquadro).any():
-                break
-        else:
+            limite = time.monotonic() + 1.2
+            while time.monotonic() < limite:
+                time.sleep(0.1)
+                if (barra() != riquadro).any():
+                    attivo = True
+                    break
+        if not attivo:
             raise LettoreError("non riesco ad attivare il riquadro del numero di pagina di laZ Ebook")
         # I tasti vanno alla finestra in primo piano, qualunque sia: se nel
         # frattempo e' passata davanti un'altra, non si scrive niente.
         if win32gui.GetForegroundWindow() != h:
             raise LettoreError("laZ Ebook non è più in primo piano: non scrivo nell'altra finestra")
-        pyautogui.typewrite(str(numero), interval=0.05)
+        pyautogui.typewrite(str(numero), interval=0.02)
         pyautogui.press("enter")
-        time.sleep(ATTESA_PAGINA_S)
-        dopo = np.asarray(fotografa(h)[0])
-        return dopo.shape != prima_pagine.shape or float((dopo != prima_pagine).any(axis=2).mean()) > 0.05
+        return _attendi_calma(h, prima_pagine, ATTESA_PAGINA_S)
 
     def pagina(self, numero: int) -> bytes | None:
         if numero in self._scatti:

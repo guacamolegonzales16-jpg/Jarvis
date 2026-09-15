@@ -32,12 +32,13 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from actions.riassunto import ModelliOccupati, RiassuntoError, genera
+from actions.riassunto import ModelliOccupati, QuotaFinita, RiassuntoError, genera
 
 # Oltre questi esercizi in una volta sola, e' un capitolo e non un compito:
 # si chiede prima di passarci dieci minuti.
@@ -52,23 +53,53 @@ class CompitiError(RuntimeError):
 
 # Quando tutti i modelli di Gemini sono pieni, un riassunto si arrende
 # subito e lo dice: l'utente e' li' che aspetta. I compiti invece girano in
-# sottofondo per minuti, e arrendersi a meta' per un minuto di traffico
-# vorrebbe dire buttare le pagine gia' lette: si aspetta e si riprova.
-# Visto il 2026-09-15: tutti e cinque pieni nello stesso momento.
-ATTESE_MODELLI_OCCUPATI_S = (20.0, 30.0, 45.0, 60.0)
+# sottofondo, e arrendersi a meta' per un minuto di traffico vorrebbe dire
+# buttare le pagine gia' lette: si aspetta e si riprova. Visto il
+# 2026-09-15: tutti e cinque pieni nello stesso momento. La quota del
+# giorno finita invece non torna fra un minuto: li' ci si ferma subito.
+ATTESE_MODELLI_OCCUPATI_S = (8.0, 15.0, 30.0, 60.0)
 # Prima di riprovare gli esercizi rimasti indietro per lo stesso motivo.
-PAUSA_PRIMA_DEI_RIMANDATI_S = 90.0
+PAUSA_PRIMA_DEI_RIMANDATI_S = 45.0
+
+# LA VELOCITA' E LA QUOTA SONO LA STESSA COSA
+# La prima versione faceva due richieste a Gemini per esercizio (il piano
+# dei conti, poi lo svolgimento), una dopo l'altra: sei esercizi erano
+# quindici richieste in fila, dieci minuti, e sul piano gratuito la quota
+# e' di 20 richieste al giorno per modello — un compito solo la finiva.
+# Ora il piano si chiede insieme alla lettura della pagina, le due pagine
+# affiancate si leggono in una richiesta, gli svolgimenti si scrivono a
+# gruppi e i gruppi partono insieme: sei esercizi sono tre o quattro
+# richieste, quasi tutte in parallelo.
+ESERCIZI_PER_RICHIESTA = 3
+LAVORI_IN_PARALLELO = 3
 
 
 def genera_paziente(contenuto: Any, config: Any = None) -> str:
     for attesa in (*ATTESE_MODELLI_OCCUPATI_S, None):
         try:
             return genera(contenuto, config)
+        except QuotaFinita:
+            raise
         except ModelliOccupati:
             if attesa is None:
                 raise
             time.sleep(attesa)
     raise ModelliOccupati("modelli occupati")  # pragma: no cover
+
+
+def _configurazione(gt: Any, schema: Any, temperatura: float, veloce: bool, **altro: Any) -> Any:
+    """JSON con schema; `veloce` = ragionamento corto.
+
+    Trascrivere una pagina o riscrivere passaggi attorno a un risultato gia'
+    calcolato non chiede di pensare a lungo, e il pensiero dei modelli
+    Gemini 3 e' la parte piu' lenta della risposta. Chi deve risolvere un
+    esercizio da solo, senza il calcolo, invece pensa quanto vuole.
+    """
+    config = gt.GenerateContentConfig(response_mime_type="application/json", response_schema=schema,
+                                      temperature=temperatura, **altro)
+    if veloce:
+        config.thinking_config = gt.ThinkingConfig(thinking_level=gt.ThinkingLevel.LOW)
+    return config
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -159,25 +190,47 @@ def riferimenti(consegna: str) -> list[Riferimento]:
 #  2. Leggere gli esercizi dalla pagina
 # ══════════════════════════════════════════════════════════════════════
 
-_ISTRUZIONI_LETTURA = """Questa e' la fotografia di una pagina di un libro di scuola, aperta nel
-lettore digitale. Cerca gli esercizi con questi numeri: {numeri}.
+_AZIONI_CALCOLO = ("disequazione", "risolvi", "sistema", "deriva", "integra", "limite",
+                   "calcola", "semplifica", "fattorizza", "espandi")
 
-Per ognuno trascrivi il testo ESATTAMENTE com'e' scritto, senza risolverlo:
+_REGOLE_CONTI = """per ogni conto (uno per ogni punto a), b)... o uno solo) scegli l'azione
+fra: {azioni}, e scrivi l'espressione in notazione lineare, pronta per un
+calcolatore simbolico: x^2, sqrt(x), (x+1)/(x-2), |x|, <=, >=; i sistemi
+con ';'. Esempi: disequazione "x^4-5x^2+4>0"; risolvi "x^2-5x+6=0";
+sistema "x^2-4>0; x<5"; deriva "x^2 sin(x)"; integra "x e^x". Se
+l'esercizio non si riduce a conti di questo tipo (problema a parole da
+impostare, geometria, teoria, dimostrazione, un'altra materia), lista vuota."""
+
+_ISTRUZIONI_LETTURA = """{immagini} di un libro di scuola, aperto nel lettore digitale. Cerca gli
+esercizi con questi numeri: {numeri}.
+
+Per ognuno trascrivi il testo ESATTAMENTE com'e' scritto:
 - la matematica in notazione lineare: x^2, sqrt(x), (x+1)/(x-2), |x|, <=, >=;
 - se l'esercizio ha punti a), b), c), trascrivili tutti;
 - 'consegna_gruppo' e' l'istruzione comune scritta sopra un gruppo di
   esercizi e che vale anche per questo (per esempio "Risolvi le seguenti
   disequazioni."): se c'e', copiala; se il testo dell'esercizio basta da
   solo, lasciala vuota;
-- completo=false se il testo e' tagliato dal bordo o continua nella
-  pagina dopo;
-- se un numero non c'e' in questa pagina, non inventarlo: mettilo in
-  'non_trovati'.
+- completo=false se il testo e' tagliato dal bordo o continua oltre le
+  pagine che vedi;
+- se un numero non c'e', non inventarlo: mettilo in 'non_trovati'.
 - 'risultato_libro' e' la soluzione stampata accanto all'esercizio, di solito
   fra parentesi quadre (per esempio [x ≤ -3 ∨ 0 ≤ x ≤ 3], [impossibile]):
   copiala senza parentesi, in notazione lineare ma lasciando ∨ ∧ ≠; vuota
   se non c'e'.
-'pagina_visibile' e' il numero di pagina stampato, se si legge."""
+- 'immagine' e' il numero dell'immagine in cui l'esercizio comincia.
+- 'conti' sono i conti per risolverlo, senza risolverli tu: {regole_conti}
+'pagina_visibile' e' il numero di pagina stampato sulla prima immagine, se si
+legge; 'pagina_visibile_2' quello della seconda, se c'e'."""
+
+
+def _schema_conti(gt: Any) -> Any:
+    return gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(
+        type=gt.Type.OBJECT,
+        properties={"punto": gt.Schema(type=gt.Type.STRING),
+                    "azione": gt.Schema(type=gt.Type.STRING, enum=list(_AZIONI_CALCOLO)),
+                    "espressione": gt.Schema(type=gt.Type.STRING)},
+        required=["azione", "espressione"]))
 
 
 def _schema_lettura(gt: Any) -> Any:
@@ -186,11 +239,13 @@ def _schema_lettura(gt: Any) -> Any:
         type=gt.Type.OBJECT,
         properties={
             "pagina_visibile": gt.Schema(type=gt.Type.STRING, nullable=True),
+            "pagina_visibile_2": gt.Schema(type=gt.Type.STRING, nullable=True),
             "esercizi": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(
                 type=gt.Type.OBJECT,
                 properties={"numero": testo, "testo": testo, "consegna_gruppo": testo,
-                            "risultato_libro": testo, "completo": gt.Schema(type=gt.Type.BOOLEAN)},
-                required=["numero", "testo", "completo"])),
+                            "risultato_libro": testo, "completo": gt.Schema(type=gt.Type.BOOLEAN),
+                            "immagine": gt.Schema(type=gt.Type.INTEGER), "conti": _schema_conti(gt)},
+                required=["numero", "testo", "completo", "conti"])),
             "non_trovati": gt.Schema(type=gt.Type.ARRAY, items=testo),
         },
         required=["esercizi", "non_trovati"],
@@ -214,36 +269,73 @@ class Esercizio:
     # con il calcolo (None: non c'e', o non si e' potuta confrontare).
     risultato_libro: str = ""
     libro: bool | None = None
+    # I conti decisi leggendo la pagina (None: non ancora decisi) e le
+    # righe "Soluzione" esatte che il calcolo ne ha ricavato.
+    conti: list[dict[str, str]] | None = None
+    esatte: list[str] = field(default_factory=list)
 
 
-def leggi_esercizi(png: bytes, pagina: int, numeri: list[str]) -> dict[str, Esercizio]:
-    """Gli esercizi trovati nella fotografia, per numero."""
+def _conti_validi(grezzi: Any) -> list[dict[str, str]]:
+    fuori = []
+    for c in grezzi if isinstance(grezzi, list) else []:
+        if not isinstance(c, dict):
+            continue
+        azione, espressione = str(c.get("azione", "")), str(c.get("espressione", "")).strip()
+        if azione in _AZIONI_CALCOLO and espressione:
+            fuori.append({"punto": str(c.get("punto") or "").strip(), "azione": azione,
+                          "espressione": espressione})
+    return fuori
+
+
+def _numero_stampato(dati: dict[str, Any], chiave: str, atteso: int) -> None:
+    # L'ultima difesa contro la pagina sbagliata: se il numero stampato si
+    # legge ed e' un altro, ci si ferma. Un esercizio 286 letto dalla pagina
+    # sbagliata e' un compito diverso, risolto benissimo e consegnato male.
+    visibile = re.sub(r"\D", "", str(dati.get(chiave) or ""))
+    if visibile and int(visibile) != atteso:
+        raise CompitiError(f"la fotografia mostra pagina {visibile}, non {atteso}: il lettore non è andato alla pagina giusta")
+
+
+def leggi_esercizi(png: bytes, pagina: int, numeri: list[str],
+                   accanto: tuple[int, bytes] | None = None) -> dict[str, Esercizio]:
+    """Gli esercizi trovati nella fotografia, per numero, con i loro conti.
+
+    `accanto` e' la pagina affiancata (quella di destra, gia' sullo
+    schermo): si legge nella stessa richiesta, perche' un esercizio che
+    comincia in fondo a sinistra finisce spesso in cima a destra, e i
+    numeri alti di una consegna stanno spesso gia' li'.
+    """
     from google.genai import types as gt
 
-    risposta = genera_paziente(
-        [gt.Part.from_bytes(data=png, mime_type="image/png"),
-         _ISTRUZIONI_LETTURA.format(numeri=", ".join(numeri))],
-        gt.GenerateContentConfig(
-            response_mime_type="application/json", response_schema=_schema_lettura(gt),
-            temperature=0.0, media_resolution=gt.MediaResolution.MEDIA_RESOLUTION_HIGH))
+    contenuto: list[Any] = [gt.Part.from_bytes(data=png, mime_type="image/png")]
+    if accanto is not None:
+        contenuto += [f"Immagine 1: pagina {pagina}.",
+                      gt.Part.from_bytes(data=accanto[1], mime_type="image/png"),
+                      f"Immagine 2: pagina {accanto[0]}."]
+    immagini = ("Queste sono le fotografie di due pagine affiancate" if accanto is not None
+                else "Questa e' la fotografia di una pagina")
+    contenuto.append(_ISTRUZIONI_LETTURA.format(
+        immagini=immagini, numeri=", ".join(numeri),
+        regole_conti=_REGOLE_CONTI.format(azioni=", ".join(_AZIONI_CALCOLO))))
+    risposta = genera_paziente(contenuto, _configurazione(
+        gt, _schema_lettura(gt), 0.0, veloce=True, media_resolution=gt.MediaResolution.MEDIA_RESOLUTION_HIGH))
     try:
         dati = json.loads(risposta)
     except ValueError:
         raise CompitiError("la lettura della pagina non ha dato una risposta leggibile") from None
-    # L'ultima difesa contro la pagina sbagliata: se il numero stampato si
-    # legge ed e' un altro, ci si ferma. Un esercizio 286 letto dalla pagina
-    # sbagliata e' un compito diverso, risolto benissimo e consegnato male.
-    visibile = re.sub(r"\D", "", str(dati.get("pagina_visibile") or ""))
-    if visibile and int(visibile) != pagina:
-        raise CompitiError(f"la fotografia mostra pagina {visibile}, non {pagina}: il lettore non è andato alla pagina giusta")
+    _numero_stampato(dati, "pagina_visibile", pagina)
+    if accanto is not None:
+        _numero_stampato(dati, "pagina_visibile_2", accanto[0])
     trovati: dict[str, Esercizio] = {}
     for e in dati.get("esercizi") or []:
         numero = str(e.get("numero", "")).strip().lower().rstrip(".")
         if numero in numeri and str(e.get("testo", "")).strip():
-            trovati[numero] = Esercizio(pagina, numero, str(e["testo"]).strip(),
+            dove = accanto[0] if accanto is not None and e.get("immagine") == 2 else pagina
+            trovati[numero] = Esercizio(dove, numero, str(e["testo"]).strip(),
                                         str(e.get("consegna_gruppo") or "").strip(),
                                         bool(e.get("completo", True)), True,
-                                        risultato_libro=str(e.get("risultato_libro") or "").strip())
+                                        risultato_libro=str(e.get("risultato_libro") or "").strip(),
+                                        conti=_conti_validi(e["conti"]) if "conti" in e else None)
     return trovati
 
 
@@ -251,53 +343,43 @@ def leggi_esercizi(png: bytes, pagina: int, numeri: list[str]) -> dict[str, Eser
 #  3. Risolvere: il conto lo fa matematica, i passaggi li scrive Gemini
 # ══════════════════════════════════════════════════════════════════════
 
-_AZIONI_CALCOLO = ("disequazione", "risolvi", "sistema", "deriva", "integra", "limite",
-                   "calcola", "semplifica", "fattorizza", "espandi")
-
 _ISTRUZIONI_PIANO = """Esercizio di {materia}.
 {consegna}Testo: {testo}
 
-Decidi quali conti servono per risolverlo. Per ogni conto (uno per ogni
-punto a), b)... o uno solo) scegli l'azione fra: {azioni}, e scrivi
-l'espressione in notazione lineare, pronta per un calcolatore simbolico:
-x^2, sqrt(x), (x+1)/(x-2), |x|, <=, >=; i sistemi con ';'.
-Esempi: disequazione "x^4-5x^2+4>0"; risolvi "x^2-5x+6=0"; sistema
-"x^2-4>0; x<5"; deriva "x^2 sin(x)"; integra "x e^x".
-Se l'esercizio non si riduce a conti di questo tipo (problema a parole da
-impostare, geometria, teoria, dimostrazione, un'altra materia), lascia la
-lista vuota."""
+Decidi quali conti servono per risolverlo: {regole_conti}"""
 
-_ISTRUZIONI_SOLUZIONE = """Scrivi lo svolgimento completo di questo esercizio di {materia}, come
+_ISTRUZIONI_SOLUZIONE = """Scrivi lo svolgimento completo di {quali} di {materia}, come
 lo scriverebbe sul quaderno un bravo studente di liceo italiano.
-{consegna}Testo: {testo}
-
-{calcoli}
+{indicazioni}
+{esercizi}
 
 Regole:
+- per ogni esercizio, in 'numero' il suo numero come e' scritto qui sopra;
 - lo svolgimento e' un elenco di passaggi, ognuno una riga o due, con il
   metodo che si usa a scuola (per le disequazioni: tutto a primo membro,
   scomposizione, zeri, studio del segno, soluzione);
 - matematica leggibile, non codice: x², √x, ≤, ≥, ∪, frazioni come (x+1)/(x−2);
 - niente markdown, niente asterischi;
-{regola_risultato}"""
+- dove ci sono risultati ESATTI del calcolatore, il risultato finale DEVE
+  essere esattamente quello, riscritto in notazione leggibile: non
+  cambiarlo e non ricalcolarlo;
+- dove non ci sono, risolvilo tu con cura; se non sei sicuro di un
+  passaggio o il testo e' incompleto, dillo nello svolgimento invece di
+  inventare."""
 
 
 def _schema_piano(gt: Any) -> Any:
-    return gt.Schema(type=gt.Type.OBJECT, properties={
-        "conti": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(
-            type=gt.Type.OBJECT,
-            properties={"punto": gt.Schema(type=gt.Type.STRING),
-                        "azione": gt.Schema(type=gt.Type.STRING, enum=list(_AZIONI_CALCOLO)),
-                        "espressione": gt.Schema(type=gt.Type.STRING)},
-            required=["azione", "espressione"]))},
-        required=["conti"])
+    return gt.Schema(type=gt.Type.OBJECT, properties={"conti": _schema_conti(gt)}, required=["conti"])
 
 
-def _schema_soluzione(gt: Any) -> Any:
+def _schema_soluzioni(gt: Any) -> Any:
     return gt.Schema(type=gt.Type.OBJECT, properties={
-        "svolgimento": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.STRING)),
-        "risultato": gt.Schema(type=gt.Type.STRING)},
-        required=["svolgimento", "risultato"])
+        "esercizi": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
+            "numero": gt.Schema(type=gt.Type.STRING),
+            "svolgimento": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.STRING)),
+            "risultato": gt.Schema(type=gt.Type.STRING)},
+            required=["numero", "svolgimento", "risultato"]))},
+        required=["esercizi"])
 
 
 def _json(testo: str) -> dict[str, Any]:
@@ -314,18 +396,34 @@ def _calcolo_riuscito(uscita: str) -> bool:
         and not uscita.startswith(("Non riesco", "Il conto non", "Non conosco", "Non trovo", "Per verificare"))
 
 
-def risolvi_esercizio(es: Esercizio, materia: str,
-                      calcola: Callable[[str, str], str] | None = None,
-                      indicazioni: str = "") -> Esercizio:
-    """Riempie svolgimento e risultato dell'esercizio.
+def _consegna(es: Esercizio) -> str:
+    return f"Consegna del gruppo: {es.consegna_gruppo}\n" if es.consegna_gruppo else ""
 
-    `indicazioni` e' la consegna del docente cosi' com'e': dentro ci sono
-    spesso i metodi da usare ("n 292, sostituzione t=x^2"), e uno
-    svolgimento con un metodo diverso da quello chiesto e' un compito
-    fatto a meta'.
-    """
+
+def _indicazioni(indicazioni: str) -> str:
+    """La consegna del docente cosi' com'e': dentro ci sono spesso i metodi
+    da usare ("n 292, sostituzione t=x^2"), e uno svolgimento con un metodo
+    diverso da quello chiesto e' un compito fatto a meta'."""
+    if not indicazioni:
+        return ""
+    return ("Indicazioni del docente per i compiti (valgono per gli esercizi che nominano, per esempio "
+            f"il metodo da usare): {indicazioni}\n")
+
+
+def pianifica(es: Esercizio, materia: str, indicazioni: str = "") -> list[dict[str, str]]:
+    """I conti, chiesti a parte: solo per chi non li ha avuti dalla lettura."""
     from google.genai import types as gt
 
+    piano = _json(genera_paziente(
+        _ISTRUZIONI_PIANO.format(materia=materia or "matematica", consegna=_consegna(es) + _indicazioni(indicazioni),
+                                 testo=es.testo,
+                                 regole_conti=_REGOLE_CONTI.format(azioni=", ".join(_AZIONI_CALCOLO))),
+        _configurazione(gt, _schema_piano(gt), 0.0, veloce=True)))
+    return _conti_validi(piano.get("conti"))
+
+
+def calcola_esercizio(es: Esercizio, calcola: Callable[[str, str], str] | None = None) -> Esercizio:
+    """Fa i conti decisi per l'esercizio: calcolo, verificato, esatte, libro."""
     if calcola is None:
         from actions.matematica import matematica
 
@@ -334,28 +432,14 @@ def risolvi_esercizio(es: Esercizio, materia: str,
 
         calcola = calcolo_vero
 
-    consegna = f"Consegna del gruppo: {es.consegna_gruppo}\n" if es.consegna_gruppo else ""
-    if indicazioni:
-        consegna += (f"Indicazioni del docente per i compiti (valgono per l'esercizio {es.numero} "
-                     f"se lo nominano, per esempio il metodo da usare): {indicazioni}\n")
-    piano = _json(genera_paziente(
-        _ISTRUZIONI_PIANO.format(materia=materia or "matematica", consegna=consegna,
-                                 testo=es.testo, azioni=", ".join(_AZIONI_CALCOLO)),
-        gt.GenerateContentConfig(response_mime_type="application/json",
-                                 response_schema=_schema_piano(gt), temperature=0.0)))
-
+    conti = (es.conti or [])[:6]
     uscite: list[str] = []
     soluzioni_esatte: list[str] = []
     riusciti = 0
-    conti = piano.get("conti") or []
-    for conto in conti[:6]:
-        azione = str(conto.get("azione", ""))
-        espressione = str(conto.get("espressione", ""))
-        if azione not in _AZIONI_CALCOLO or not espressione:
-            continue
-        uscita = calcola(azione, espressione)
+    for conto in conti:
+        uscita = calcola(conto["azione"], conto["espressione"])
         punto = f"Punto {conto['punto']}: " if conto.get("punto") else ""
-        uscite.append(f"{punto}{azione} «{espressione}»\n{uscita}")
+        uscite.append(f"{punto}{conto['azione']} «{conto['espressione']}»\n{uscita}")
         riusciti += _calcolo_riuscito(uscita) and "⚠" not in uscita
         finali = [r.split(": ", 1)[1] for r in uscita.splitlines()
                   if r.startswith("Soluzione") and ": " in r]
@@ -363,40 +447,78 @@ def risolvi_esercizio(es: Esercizio, materia: str,
             soluzioni_esatte.append(f"{punto}{finali[-1]}")
     es.calcolo = "\n\n".join(uscite)
     es.verificato = bool(conti) and riusciti == len(uscite) and riusciti > 0
+    es.esatte = soluzioni_esatte if es.verificato and len(soluzioni_esatte) == len(uscite) else []
 
     # Il secondo controllo, gratis: il libro stampa la soluzione accanto a
     # molti esercizi. Il calcolo e' esatto per il testo che ha ricevuto; se
     # il libro dice un'altra cosa, quasi sempre e' il testo a essere stato
     # letto male dalla fotografia (un esponente, un segno), e va detto.
-    validi = [c for c in conti[:6] if str(c.get("azione", "")) in ("disequazione", "risolvi")]
+    validi = [c for c in conti if c["azione"] in ("disequazione", "risolvi")]
     if es.risultato_libro and es.verificato and len(validi) == len(conti) == 1:
         from actions.matematica import confronta_soluzione
-        es.libro = confronta_soluzione(str(validi[0].get("espressione", "")), es.risultato_libro)
+        es.libro = confronta_soluzione(validi[0]["espressione"], es.risultato_libro)
+    return es
 
+
+def _blocco(es: Esercizio) -> str:
     if es.verificato:
         calcoli = ("Risultati ESATTI, calcolati e verificati da un calcolatore simbolico "
                    "(scomposizione, studio del segno e verifica compresi):\n" + es.calcolo)
-        regola = ("- il risultato finale DEVE essere esattamente quello del calcolatore, "
-                  "riscritto in notazione leggibile: non cambiarlo e non ricalcolarlo.")
     else:
-        calcoli = ("Nessun risultato verificato dal calcolatore per questo esercizio."
+        calcoli = ("Nessun risultato verificato dal calcolatore per questo esercizio: risolvilo tu."
                    + (f"\nTentativi del calcolatore, non riusciti:\n{es.calcolo}" if es.calcolo else ""))
-        regola = ("- risolvilo tu con cura; se non sei sicuro di un passaggio o il testo "
-                  "e' incompleto, dillo nello svolgimento invece di inventare.")
-    soluzione = _json(genera_paziente(
-        _ISTRUZIONI_SOLUZIONE.format(materia=materia or "matematica", consegna=consegna,
-                                     testo=es.testo, calcoli=calcoli, regola_risultato=regola),
-        gt.GenerateContentConfig(response_mime_type="application/json",
-                                 response_schema=_schema_soluzione(gt), temperature=0.2)))
-    es.svolgimento = [str(p).strip() for p in soluzione.get("svolgimento") or [] if str(p).strip()]
-    es.risultato = str(soluzione.get("risultato") or "").strip()
-    # Dove il calcolo ha scritto la sua riga "Soluzione", il risultato del
-    # file e' quella, non la ricopiatura del modello: le istruzioni gli
-    # dicono di non cambiarla, ma un'istruzione non e' una garanzia, e un
-    # segno sbagliato nel risultato di un compito verificato sarebbe il
-    # danno peggiore — porta la spunta verde.
-    if es.verificato and len(soluzioni_esatte) == len(uscite):
-        es.risultato = ";  ".join(soluzioni_esatte)
+    return f"=== Esercizio {es.numero} ===\n{_consegna(es)}Testo: {es.testo}\n{calcoli}\n"
+
+
+def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str = "") -> list[Esercizio]:
+    """Scrive svolgimento e risultato di un gruppo, in una richiesta sola.
+
+    Restituisce quelli che nella risposta mancano, da richiedere.
+    """
+    from google.genai import types as gt
+
+    if not esercizi:
+        return []
+    quali = "questo esercizio" if len(esercizi) == 1 else "questi esercizi"
+    risposta = _json(genera_paziente(
+        _ISTRUZIONI_SOLUZIONE.format(quali=quali, materia=materia or "matematica",
+                                     indicazioni=_indicazioni(indicazioni),
+                                     esercizi="\n".join(_blocco(es) for es in esercizi)),
+        # Chi ha gia' il risultato esatto deve solo spiegarlo: pensa poco.
+        _configurazione(gt, _schema_soluzioni(gt), 0.2, veloce=all(es.verificato for es in esercizi))))
+    scritti = {str(s.get("numero", "")).strip().lower().rstrip("."): s
+               for s in risposta.get("esercizi") or [] if isinstance(s, dict)}
+    if len(esercizi) == 1 and len(scritti) == 1:
+        # Uno chiesto, uno scritto: il numero ricopiato male non conta.
+        scritti = {esercizi[0].numero: next(iter(scritti.values()))}
+    mancanti = []
+    for es in esercizi:
+        s = scritti.get(es.numero)
+        passi = [str(p).strip() for p in (s or {}).get("svolgimento") or [] if str(p).strip()]
+        if s is None or not passi:
+            mancanti.append(es)
+            continue
+        es.svolgimento = passi
+        es.risultato = str(s.get("risultato") or "").strip()
+        # Dove il calcolo ha scritto la sua riga "Soluzione", il risultato
+        # del file e' quella, non la ricopiatura del modello: le istruzioni
+        # gli dicono di non cambiarla, ma un'istruzione non e' una garanzia,
+        # e un segno sbagliato nel risultato di un compito verificato
+        # sarebbe il danno peggiore — porta la spunta verde.
+        if es.esatte:
+            es.risultato = ";  ".join(es.esatte)
+    return mancanti
+
+
+def risolvi_esercizio(es: Esercizio, materia: str,
+                      calcola: Callable[[str, str], str] | None = None,
+                      indicazioni: str = "") -> Esercizio:
+    """Un esercizio da solo, dall'inizio: conti, calcolo, svolgimento."""
+    if es.conti is None:
+        es.conti = pianifica(es, materia, indicazioni)
+    calcola_esercizio(es, calcola)
+    if scrivi_soluzioni([es], materia, indicazioni):
+        raise CompitiError("Gemini non ha scritto lo svolgimento")
     return es
 
 
@@ -518,11 +640,73 @@ def scrivi_documento(esercizi: list[Esercizio], materia: str, consegna: str,
 # ══════════════════════════════════════════════════════════════════════
 
 Fotografo = Callable[[int], "bytes | None"]
+# Una lettura partita: (risposta in arrivo, ultima pagina mostrata, (pagina, numero) cercati).
+_Lettura = tuple[Future[dict[str, Esercizio]], int, list[tuple[int, str]]]
+
+
+def _gruppi(esercizi: list[Esercizio]) -> list[list[Esercizio]]:
+    """Gli esercizi a gruppi da scrivere in una richiesta.
+
+    Chi ha il risultato del calcolo sta con chi lo ha (si scrive pensando
+    poco), chi va risolto da zero con chi va risolto da zero. Due esercizi
+    con lo stesso numero (di pagine diverse) non stanno nello stesso
+    gruppo: nella risposta non si distinguerebbero.
+    """
+    fuori: list[list[Esercizio]] = []
+    for verificati in (True, False):
+        gruppo: list[Esercizio] = []
+        for es in (e for e in esercizi if e.verificato is verificati):
+            if len(gruppo) >= ESERCIZI_PER_RICHIESTA or any(g.numero == es.numero for g in gruppo):
+                fuori.append(gruppo)
+                gruppo = []
+            gruppo.append(es)
+        if gruppo:
+            fuori.append(gruppo)
+    return fuori
+
+
+_QUOTA_FINITA = ("Gemini ha finito la quota gratuita di oggi prima di arrivare qui: rilancia i compiti "
+                 "domani per completarlo")
+
+
+def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str) -> tuple[list[Esercizio], bool]:
+    """(quelli da riprovare, se il motivo e' Gemini pieno)."""
+    try:
+        return scrivi_soluzioni(gruppo, materia, indicazioni), False
+    except QuotaFinita:
+        for es in gruppo:
+            es.problema = _QUOTA_FINITA
+    except ModelliOccupati:
+        return gruppo, True
+    except (RiassuntoError, CompitiError) as e:
+        for es in gruppo:
+            es.problema = f"Non sono riuscito a risolverlo: {e}"
+    return [], False
+
+
+def _leggi_e_calcola(png: bytes, pagina: int, numeri: list[str], accanto: tuple[int, bytes] | None,
+                     materia: str, indicazioni: str) -> dict[str, Esercizio]:
+    """Nel lavoro in parallelo: lettura, e subito i conti di chi e' stato letto."""
+    trovati = leggi_esercizi(png, pagina, numeri, accanto)
+    for es in trovati.values():
+        if es.conti is None:
+            try:
+                es.conti = pianifica(es, materia, indicazioni)
+            except (RiassuntoError, CompitiError):
+                es.conti = []
+        calcola_esercizio(es)
+    return trovati
 
 
 def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: Fotografo,
            cartella: Path | None = None, avanzamento: Callable[[str], None] | None = None) -> tuple[Path, str]:
-    """Legge, risolve e scrive. (percorso del file, riassunto da dire)."""
+    """Legge, risolve e scrive. (percorso del file, riassunto da dire).
+
+    Lo schermo e' uno solo, quindi le pagine si fotografano una alla volta,
+    qui; tutto quello che aspetta Gemini invece parte in parallelo appena
+    puo': la lettura di una pagina mentre si sfoglia la successiva, gli
+    svolgimenti appena una lettura torna.
+    """
     rif = [r for r in riferimenti(consegna) if r.numeri]
     if not rif:
         raise CompitiError("nella consegna non ci sono esercizi con pagina e numero da svolgere")
@@ -530,54 +714,104 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
     if totale > ESERCIZI_MASSIMI:
         raise CompitiError(f"sono {totale} esercizi: troppi per farli in una volta, dimmi quali")
 
-    esercizi: list[Esercizio] = []
-    for r in rif:
-        png = fotografa_pagina(r.pagina)
-        if png is None:
-            raise CompitiError(f"non riesco a vedere pagina {r.pagina} nel libro")
-        trovati = leggi_esercizi(png, r.pagina, r.numeri)
-        mancanti = [n for n in r.numeri if n not in trovati]
-        if mancanti:
-            # Un esercizio che comincia in fondo alla pagina finisce
-            # spesso in quella dopo, e i numeri alti di una consegna
-            # stanno spesso gia' li'.
-            dopo = fotografa_pagina(r.pagina + 1)
-            if dopo is not None:
-                for numero, es in leggi_esercizi(dopo, r.pagina + 1, mancanti).items():
-                    trovati[numero] = es
-        for numero in r.numeri:
-            esercizi.append(trovati.get(numero) or Esercizio(
-                r.pagina, numero, problema=f"Non l'ho trovato né a pagina {r.pagina} né alla successiva."))
+    def di(testo: str) -> None:
+        if avanzamento is not None:
+            avanzamento(testo)
 
-    # Un esercizio che non si risolve perche' Gemini e' pieno si mette da
-    # parte, e si va avanti. Prima l'errore faceva saltare tutto: visto sul
-    # compito vero, cinque esercizi risolti su sei e dieci minuti buttati,
-    # nessun file. Quelli messi da parte si riprovano alla fine, dopo una
-    # pausa; se ancora non va, il file si scrive lo stesso e lo dice.
+    # Le pagine da fotografare. Una pagina dispari chiesta insieme alla pari
+    # che le sta accanto si legge con lei: sono gia' sullo stesso schermo.
+    cercati_per_pagina: dict[int, list[tuple[int, str]]] = {}
+    for r in rif:
+        sinistra = r.pagina - 1
+        if (r.pagina % 2 and sinistra in cercati_per_pagina
+                and not {n for _, n in cercati_per_pagina[sinistra]} & set(r.numeri)):
+            cercati_per_pagina[sinistra].extend((r.pagina, n) for n in r.numeri)
+        else:
+            cercati_per_pagina.setdefault(r.pagina, []).extend((r.pagina, n) for n in r.numeri)
+
+    letti: dict[tuple[int, str], Esercizio] = {}
     rimandati: list[Esercizio] = []
-    for i, es in enumerate(esercizi, 1):
-        if not es.trovato:
-            continue
-        if avanzamento is not None:
-            avanzamento(f"esercizio {es.numero} ({i} di {len(esercizi)})")
-        try:
-            risolvi_esercizio(es, materia, indicazioni=consegna)
-        except ModelliOccupati:
-            rimandati.append(es)
-        except (RiassuntoError, CompitiError) as e:
-            es.problema = f"Non sono riuscito a risolverlo: {e}"
-    if rimandati:
-        if avanzamento is not None:
-            avanzamento(f"Gemini è pieno: riprovo fra poco {len(rimandati)} esercizi")
-        time.sleep(PAUSA_PRIMA_DEI_RIMANDATI_S)
-        for es in rimandati:
-            try:
-                risolvi_esercizio(es, materia, indicazioni=consegna)
-            except ModelliOccupati:
-                es.problema = ("Gemini era troppo occupato per risolverlo: rilancia i compiti più tardi "
-                               "per completarlo")
-            except (RiassuntoError, CompitiError) as e:
-                es.problema = f"Non sono riuscito a risolverlo: {e}"
+    gemini_pieno = False
+
+    pool = ThreadPoolExecutor(max_workers=LAVORI_IN_PARALLELO)
+    try:
+        scritture: list[Future[tuple[list[Esercizio], bool]]] = []
+
+        def fotografa_e_leggi(pagina: int, cercati: list[tuple[int, str]], prima_volta: bool) -> _Lettura | None:
+            di(f"sfoglio il libro a pagina {pagina}")
+            png = fotografa_pagina(pagina)
+            if png is None:
+                if prima_volta:
+                    raise CompitiError(f"non riesco a vedere pagina {pagina} nel libro")
+                return None
+            accanto = None
+            con_accanto = prima_volta
+            if con_accanto and pagina % 2 == 0:
+                destra = fotografa_pagina(pagina + 1)
+                accanto = (pagina + 1, destra) if destra is not None else None
+            numeri = list(dict.fromkeys(n for _, n in cercati))
+            futuro = pool.submit(_leggi_e_calcola, png, pagina, numeri, accanto, materia, consegna)
+            return futuro, (accanto[0] if accanto else pagina), cercati
+
+        def raccogli(letture: list[_Lettura | None]) -> dict[int, list[tuple[int, str]]]:
+            """Chi e' stato trovato va a scrivere; chi manca, la pagina dopo."""
+            dopo: dict[int, list[tuple[int, str]]] = {}
+            vere = [lettura for lettura in letture if lettura is not None]
+            per_futuro = {id(f): (ultima, cercati) for f, ultima, cercati in vere}
+            for futuro in as_completed([f for f, _, _ in vere]):
+                trovati = futuro.result()
+                ultima, cercati = per_futuro[id(futuro)]
+                nuovi: list[Esercizio] = []
+                for rif_pagina, numero in cercati:
+                    es = trovati.get(numero)
+                    if es is None:
+                        dopo.setdefault(ultima + 1, []).append((rif_pagina, numero))
+                    elif (rif_pagina, numero) not in letti:
+                        letti[(rif_pagina, numero)] = es
+                        nuovi.append(es)
+                for gruppo in _gruppi(nuovi):
+                    di(f"scrivo lo svolgimento di {', '.join(e.numero for e in gruppo)}")
+                    scritture.append(pool.submit(_scrivi_gruppo, gruppo, materia, consegna))
+            return dopo
+
+        letture = [fotografa_e_leggi(p, c, prima_volta=True) for p, c in cercati_per_pagina.items()]
+        mancanti = raccogli(letture)
+        # Un esercizio che comincia in fondo alla pagina finisce spesso in
+        # quella dopo: chi non c'era si cerca li', una volta sola.
+        if mancanti:
+            raccogli([fotografa_e_leggi(p, c, prima_volta=False) for p, c in mancanti.items()])
+
+        for futuro in as_completed(scritture):
+            da_rifare, pieno = futuro.result()
+            rimandati += da_rifare
+            gemini_pieno |= pieno
+
+        # Un gruppo che non si scrive perche' Gemini e' pieno si mette da
+        # parte, e si va avanti. Prima l'errore faceva saltare tutto: visto
+        # sul compito vero, cinque esercizi risolti su sei e dieci minuti
+        # buttati, nessun file. Quelli messi da parte si riprovano alla
+        # fine, dopo una pausa; se ancora non va, il file si scrive lo
+        # stesso e lo dice.
+        if rimandati:
+            if gemini_pieno:
+                di(f"Gemini è pieno: riprovo fra poco {len(rimandati)} esercizi")
+                time.sleep(PAUSA_PRIMA_DEI_RIMANDATI_S)
+            ancora = [pool.submit(_scrivi_gruppo, g, materia, consegna) for g in _gruppi(rimandati)]
+            for futuro in as_completed(ancora):
+                da_rifare, pieno = futuro.result()
+                for es in da_rifare:
+                    es.problema = ("Gemini era troppo occupato per risolverlo: rilancia i compiti più tardi "
+                                   "per completarlo" if pieno else
+                                   "Gemini non ha scritto lo svolgimento: rilancia i compiti per completarlo")
+    finally:
+        # Se una lettura fallisce (la pagina sbagliata), gli svolgimenti
+        # ancora in coda non partono: sarebbero quota spesa per un file che
+        # non si scrive.
+        pool.shutdown(wait=True, cancel_futures=True)
+
+    esercizi = [letti.get((r.pagina, n)) or Esercizio(
+        r.pagina, n, problema=f"Non l'ho trovato né a pagina {r.pagina} né alla successiva.")
+        for r in rif for n in r.numeri]
 
     percorso = scrivi_documento(esercizi, materia, consegna, giorno, cartella)
     fatti = [e for e in esercizi if e.trovato and not e.problema]

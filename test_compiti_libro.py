@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -97,35 +99,50 @@ chiamate: list[str] = []
 RISULTATO_DEL_MODELLO = "x > 7"
 
 
+def conti_per(testo: str) -> list[dict[str, str]]:
+    if "x^4-5x^2+4>0" in testo:
+        return [{"azione": "disequazione", "espressione": "x^4-5x^2+4>0"}]
+    if "(x^2-9)/(x-1)>=0" in testo:
+        return [{"azione": "disequazione", "espressione": "(x^2-9)/(x-1)>=0"}]
+    return []
+
+
 def finto_genera(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
     if isinstance(contenuto, list):
         chiamate.append("lettura")
-        immagine, istruzioni = contenuto
+        immagini = [c.inline_data.data for c in contenuto if hasattr(c, "inline_data")]
+        istruzioni = contenuto[-1]
         chiesti = istruzioni.split("con questi numeri: ")[1].split(".")[0].split(", ")
-        pagina = PAGINE_TESTO.get(immagine.inline_data.data, {})
-        esercizi = [{"numero": n, "testo": pagina[n][0], "consegna_gruppo": pagina[n][1], "completo": True,
-                     "risultato_libro": pagina[n][2] if len(pagina[n]) > 2 else ""}
-                    for n in chiesti if n in pagina]
+        esercizi = []
+        for indice, immagine in enumerate(immagini, 1):
+            pagina = PAGINE_TESTO.get(immagine, {})
+            esercizi += [{"numero": n, "testo": pagina[n][0], "consegna_gruppo": pagina[n][1], "completo": True,
+                          "risultato_libro": pagina[n][2] if len(pagina[n]) > 2 else "",
+                          "immagine": indice, "conti": conti_per(pagina[n][0])}
+                         for n in chiesti if n in pagina]
+        visti = {e["numero"] for e in esercizi}
         return json.dumps({"pagina_visibile": None, "esercizi": esercizi,
-                           "non_trovati": [n for n in chiesti if n not in pagina]})
+                           "non_trovati": [n for n in chiesti if n not in visti]})
     if "Decidi quali conti" in contenuto:
         chiamate.append("piano")
         # Solo la riga del testo: gli esempi delle istruzioni contengono
         # anche loro "x^4-5x^2+4>0".
         testo = [r for r in contenuto.splitlines() if r.startswith("Testo: ")][0]
-        if "x^4-5x^2+4>0" in testo:
-            return json.dumps({"conti": [{"azione": "disequazione", "espressione": "x^4-5x^2+4>0"}]})
-        if "(x^2-9)/(x-1)>=0" in testo:
-            return json.dumps({"conti": [{"azione": "disequazione", "espressione": "(x^2-9)/(x-1)>=0"}]})
-        return json.dumps({"conti": []})
+        return json.dumps({"conti": conti_per(testo)})
     chiamate.append("soluzione")
     ultimo_prompt.append(contenuto)
-    if "Risultati ESATTI" in contenuto:
-        # Il modello qui DISUBBIDISCE e scrive un risultato suo, sbagliato:
-        # nel file deve finire comunque quello del calcolo.
-        return json.dumps({"svolgimento": ["Porto tutto a primo membro", "Studio il segno"],
-                           "risultato": "x > 1000"})
-    return json.dumps({"svolgimento": ["Imposto il problema"], "risultato": RISULTATO_DEL_MODELLO})
+    scritti = []
+    for blocco in contenuto.split("=== Esercizio ")[1:]:
+        numero = blocco.split(" ===")[0]
+        if "Risultati ESATTI" in blocco:
+            # Il modello qui DISUBBIDISCE e scrive un risultato suo,
+            # sbagliato: nel file deve finire comunque quello del calcolo.
+            scritti.append({"numero": numero, "svolgimento": ["Porto tutto a primo membro", "Studio il segno"],
+                            "risultato": "x > 1000"})
+        else:
+            scritti.append({"numero": numero, "svolgimento": ["Imposto il problema"],
+                            "risultato": RISULTATO_DEL_MODELLO})
+    return json.dumps({"esercizi": scritti})
 
 
 ultimo_prompt: list[str] = []
@@ -145,7 +162,14 @@ consegna = "pag 1118 n 286, n 302 (metodo grafico), 323, 999"
 percorso, riassunto = C.svolgi(consegna, "matematica", None, fotografa, cartella=cartella)
 
 check("il file c'e', nella cartella scelta", percorso.exists() and percorso.parent == cartella, f"({percorso.name})")
-check("la pagina dopo si guarda solo per chi manca", fotografate == [1118, 1119], f"({fotografate})")
+check("la pagina accanto insieme, quella dopo la coppia solo per chi manca", fotografate == [1118, 1119, 1120],
+      f"({fotografate})")
+# La velocita' e' contare le richieste: due pagine affiancate si leggono in
+# una, i conti arrivano con la lettura, gli svolgimenti vanno a gruppi (i
+# verificati 286 e 323 insieme, il problema a parole da solo).
+check("una lettura sola per le due pagine affiancate", chiamate.count("lettura") == 1, f"({chiamate})")
+check("i conti arrivano con la lettura: nessun piano a parte", chiamate.count("piano") == 0, f"({chiamate})")
+check("svolgimenti a gruppi: 2 richieste per 3 esercizi", chiamate.count("soluzione") == 2, f"({chiamate})")
 check("riassunto: 3 su 4, 2 verificati e 1 da ricontrollare",
       "3 esercizi su 4" in riassunto and "2 con il risultato verificato" in riassunto
       and "1 da ricontrollare" in riassunto, f"({riassunto})")
@@ -201,6 +225,18 @@ def pagina_senza_numero(contenuto: Any, config: Any = None, controllo: Any = Non
 
 C.genera = pagina_senza_numero  # type: ignore[assignment]
 check("numero di pagina non leggibile: si va avanti", "286" in C.leggi_esercizi(b"png", 1118, ["286"]))
+
+
+def accanto_sbagliata(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
+    return json.dumps({"pagina_visibile": "1118", "pagina_visibile_2": "1121", "esercizi": [], "non_trovati": []})
+
+
+C.genera = accanto_sbagliata  # type: ignore[assignment]
+try:
+    C.leggi_esercizi(b"png", 1118, ["286"], accanto=(1119, b"png2"))
+    check("anche la pagina accanto si controlla", False)
+except C.CompitiError as e:
+    check("anche la pagina accanto si controlla", "pagina 1121, non 1119" in str(e), f"({e})")
 C.genera = finto_genera  # type: ignore[assignment]
 
 
@@ -219,6 +255,40 @@ check("senza il menu laterale e la barra in alto, con un filo oltre la metà",
 check("a scala 150% i margini si allargano",
       Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, 1118, 1.5)[1119])).size[1]
       == 1440 - int(L.MARGINE_ALTO * 1.5))
+
+
+print("--- 3c-ter. il lettore aspetta la pagina, non l'orologio ---")
+import numpy as np  # noqa: E402
+
+VECCHIA = np.zeros((40, 60, 3), dtype=np.int16)
+NUOVA = np.full((40, 60, 3), 200, dtype=np.int16)
+vero_ridotte = L._pagine_ridotte
+
+
+def schermo_che(sequenza: list[Any]) -> None:
+    """Lo schermo mostra in fila le immagini date, poi resta sull'ultima."""
+    coda = list(sequenza)
+    L._pagine_ridotte = lambda h: coda.pop(0) if len(coda) > 1 else coda[0]  # type: ignore[assignment]
+
+
+schermo_che([VECCHIA, VECCHIA, NUOVA])
+inizio = time.monotonic()
+cambiata = L._attendi_calma(1, VECCHIA, L.ATTESA_PAGINA_S)
+durata = time.monotonic() - inizio
+check("pagina pronta subito: si va avanti dopo la calma, non dopo il tetto",
+      cambiata and durata < L.CALMA_S + 1.0, f"({durata:.2f}s, tetto {L.ATTESA_PAGINA_S}s)")
+schermo_che([VECCHIA])
+inizio = time.monotonic()
+cambiata = L._attendi_calma(1, VECCHIA, 1.0)
+check("pagina che non cambia: si dice, dopo il tetto", not cambiata and 0.9 < time.monotonic() - inizio < 1.6)
+# Un'animazione di caricamento: cambia a ogni sguardo per un po'.
+animazione = [np.full((40, 60, 3), 40 + 20 * i, dtype=np.int16) for i in range(8)]
+schermo_che([VECCHIA, *animazione, NUOVA])
+inizio = time.monotonic()
+L._attendi_calma(1, VECCHIA, L.ATTESA_PAGINA_S)
+check("finché lo schermo si muove si aspetta", time.monotonic() - inizio > 8 * L.PASSO_S + L.CALMA_S - 0.1,
+      f"({time.monotonic() - inizio:.2f}s)")
+L._pagine_ridotte = vero_ridotte  # type: ignore[assignment]
 
 
 print("--- 3c-bis. mai clic o tasti in un'altra finestra ---")
@@ -307,6 +377,7 @@ print("--- 3e. Gemini pieno a metà lavoro ---")
 # l'errore buttava via anche i cinque gia' risolti. Nessun file.
 C.PAUSA_PRIMA_DEI_RIMANDATI_S = 0.0
 C.ATTESE_MODELLI_OCCUPATI_S = ()
+C.ESERCIZI_PER_RICHIESTA = 1     # ognuno nella sua richiesta: il pieno ne colpisce uno solo
 pieni = {"323": 99}          # quante volte ancora il 323 trova Gemini pieno
 
 
@@ -330,6 +401,60 @@ percorso_ripreso, riassunto_ripreso = C.svolgi("pag 1118 n 286, 323", "matematic
                                                cartella=cartella)
 check("se al secondo giro Gemini risponde, l'esercizio si fa", "2 esercizi su 2" in riassunto_ripreso,
       f"({riassunto_ripreso})")
+
+
+print("--- 3f. la quota del giorno finita: nessuna attesa ---")
+# Il guasto vero: con la quota di oggi finita su tutti i modelli, i compiti
+# aspettavano 20, 30, 45, 60 secondi a richiesta per sentirsi dire di nuovo
+# di no. Dieci minuti, e nessun esercizio in piu'.
+C.ATTESE_MODELLI_OCCUPATI_S = (30.0, 30.0)
+C.PAUSA_PRIMA_DEI_RIMANDATI_S = 30.0
+
+
+def quota_finita(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
+    if not isinstance(contenuto, list) and "(x^2-9)/(x-1)>=0" in contenuto:
+        raise C.QuotaFinita("Ho finito la quota gratuita di Gemini per oggi")
+    return finto_genera(contenuto, config, controllo)
+
+
+C.genera = quota_finita  # type: ignore[assignment]
+inizio = time.monotonic()
+_, riassunto_quota = C.svolgi("pag 1118 n 286, 323", "matematica", None, fotografa, cartella=cartella)
+check("si ferma subito invece di aspettare", time.monotonic() - inizio < 5.0, f"({time.monotonic() - inizio:.1f}s)")
+check("il file dice cosa manca e perché", "323: Gemini ha finito la quota gratuita di oggi" in riassunto_quota
+      and "1 esercizi su 2" in riassunto_quota, f"({riassunto_quota})")
+C.ATTESE_MODELLI_OCCUPATI_S = ()
+C.PAUSA_PRIMA_DEI_RIMANDATI_S = 0.0
+
+
+print("--- 3g. gli svolgimenti partono insieme ---")
+C.ESERCIZI_PER_RICHIESTA = 1
+C.LAVORI_IN_PARALLELO = 3
+in_volo = {"ora": 0, "massimo": 0, "primo": 0.0, "ultimo": 0.0}
+blocco_volo = threading.Lock()
+
+
+def genera_lento(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
+    if isinstance(contenuto, list) or "Decidi quali conti" in contenuto:
+        return finto_genera(contenuto, config, controllo)
+    with blocco_volo:
+        in_volo["ora"] += 1
+        in_volo["massimo"] = max(in_volo["massimo"], in_volo["ora"])
+        in_volo["primo"] = in_volo["primo"] or time.monotonic()
+    time.sleep(0.4)
+    with blocco_volo:
+        in_volo["ora"] -= 1
+        in_volo["ultimo"] = time.monotonic()
+    return finto_genera(contenuto, config, controllo)
+
+
+C.genera = genera_lento  # type: ignore[assignment]
+_, riassunto_insieme = C.svolgi("pag 1118 n 286, 302, 323", "matematica", None, fotografa, cartella=cartella)
+durata = in_volo["ultimo"] - in_volo["primo"]      # solo gli svolgimenti: i conti veri hanno i loro tempi
+check("tre richieste da 0,4 s in parallelo, non in fila", in_volo["massimo"] == 3 and durata < 1.0,
+      f"(insieme {in_volo['massimo']}, {durata:.2f}s)")
+check("e il lavoro e' tutto", "3 esercizi su 3" in riassunto_insieme, f"({riassunto_insieme})")
+C.ESERCIZI_PER_RICHIESTA = 3
 C.genera = finto_genera  # type: ignore[assignment]
 
 
@@ -341,7 +466,7 @@ def piano_rotto(contenuto: Any, config: Any = None, controllo: Any = None) -> st
     if "Decidi quali conti" in contenuto:
         return json.dumps({"conti": [{"azione": "disequazione", "espressione": "x^^2 << 0"}]})
     ultimo_prompt.append(contenuto)
-    return json.dumps({"svolgimento": ["..."], "risultato": "?"})
+    return json.dumps({"esercizi": [{"numero": "1", "svolgimento": ["..."], "risultato": "?"}]})
 
 
 C.genera = piano_rotto  # type: ignore[assignment]
