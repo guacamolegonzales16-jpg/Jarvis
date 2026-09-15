@@ -358,6 +358,7 @@ _db_conn: sqlite3.Connection | None = None
 _MISURE = {
     "visualizzazioni": "visualizzazioni",
     "follower":        "follower",
+    "follower_netti":  "follower netti nel periodo",
     "mi_piace":        "mi piace",
     "commenti":        "commenti",
     "condivisioni":    "condivisioni",
@@ -390,6 +391,13 @@ def _connessione() -> sqlite3.Connection:
             _db_conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_periodo "
                 "ON rilevazioni(periodo, quando)")
+            # Le rilevazioni fatte prima che si leggessero i follower netti
+            # stanno in una tabella senza quella colonna: la si aggiunge,
+            # vuota per le righe vecchie, invece di ricominciare lo storico.
+            colonne = {r[1] for r in _db_conn.execute("PRAGMA table_info(rilevazioni)")}
+            for colonna in _MISURE:
+                if colonna not in colonne:
+                    _db_conn.execute(f"ALTER TABLE rilevazioni ADD COLUMN {colonna} INTEGER")
     return _db_conn
 
 
@@ -463,10 +471,12 @@ def _salva(periodo: str, misure: dict[str, int | None]) -> sqlite3.Row | None:
             "SELECT * FROM rilevazioni WHERE periodo = ? "
             "ORDER BY quando DESC LIMIT 1", (periodo,)).fetchone()
         with conn:
+            # Le colonne vengono da _MISURE, scritte qui dal codice e mai
+            # dall'utente: comporle nel testo della query e' sicuro.
+            colonne = ", ".join(_MISURE)
+            segnaposto = ", ".join("?" for _ in range(len(_MISURE) + 2))
             conn.execute(
-                "INSERT INTO rilevazioni (quando, periodo, visualizzazioni, "
-                "follower, mi_piace, commenti, condivisioni) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO rilevazioni (quando, periodo, {colonne}) VALUES ({segnaposto})",
                 (datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  periodo, *[misure.get(c) for c in _MISURE]))
     return precedente
@@ -578,10 +588,20 @@ def _storico(periodo: str | None, quante: int = 10) -> str:
 # un'informazione; uno inventato e' un danno.
 
 # Il piu' leggero per primo: sullo stesso scatto ha letto gli stessi
-# numeri del modello grande in 2,6 secondi invece di 3,5. Il secondo
-# entra in gioco solo se il primo dice di vedere la pagina carica e
-# non ne cava nemmeno un numero.
-_MODELLI_LETTURA = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
+# numeri del modello grande in 2,6 secondi invece di 3,5. Gli altri
+# entrano in gioco se il primo dice di vedere la pagina carica e non ne
+# cava nemmeno un numero, oppure se e' pieno o senza quota: sul piano
+# gratuito "troppa richiesta" (503) capita spesso, e prima bastava quello
+# a far rinunciare a tutta la lettura (visto il 2026-09-15). Il terzo e'
+# quello che nelle prove di quel giorno ha risposto sempre.
+_MODELLI_LETTURA = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview")
+
+
+def _passeggero(e: Exception) -> bool:
+    """Un errore che dipende dal modello di adesso, non dalla richiesta."""
+    testo = str(e)
+    return any(x in testo for x in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED",
+                                    "overloaded", "high demand"))
 
 # Prima di ogni tentativo. TikTok Studio disegna la pagina subito e i
 # numeri qualche secondo dopo, ma quanto dopo cambia ogni volta:
@@ -590,9 +610,19 @@ _MODELLI_LETTURA = ("gemini-3.1-flash-lite", "gemini-3.5-flash")
 # riprova, perche' e' il modello stesso a dire se la pagina e' carica.
 _ATTESE_LETTURA_S = (2.0, 2.5, 2.5, 3.0, 3.0)
 
+# I follower NON stanno nella panoramica. Si e' visto dallo storico: su
+# 14 rilevazioni, 14 con i follower vuoti e tutto il resto pieno. La
+# panoramica di TikTok Studio mostra visualizzazioni dei video e del
+# profilo, mi piace, commenti, condivisioni e ricompense; i follower sono
+# nella scheda "Follower" (/tiktokstudio/analytics/followers), con i
+# totali e i netti del periodo. Gemini, giustamente, rispondeva null
+# invece di inventarli. Adesso si leggono tutte e due le pagine.
+_URL_PANORAMICA = f"{_BASE}/tiktokstudio/analytics"
+_URL_FOLLOWER = f"{_BASE}/tiktokstudio/analytics/followers"
+
 _ISTRUZIONI_LETTURA = (
-    "Questa e' la fotografia di una finestra di TikTok. Se mostra le "
-    "analitiche di TikTok Studio, trascrivi i valori ESATTAMENTE come sono "
+    "Questa e' la fotografia di una finestra di TikTok. Se mostra la "
+    "panoramica delle analitiche di TikTok Studio, trascrivi i valori ESATTAMENTE come sono "
     "scritti, abbreviazioni comprese (per esempio '12,3K' o '1.240').\n"
     "Regole senza eccezioni:\n"
     "- se un valore non si vede, non si legge con certezza o sta ancora "
@@ -607,27 +637,72 @@ _ISTRUZIONI_LETTURA = (
     "caricata=false se la pagina c'e' ma i numeri non sono ancora comparsi."
 )
 
+_ISTRUZIONI_FOLLOWER = (
+    "Questa e' la fotografia di una finestra di TikTok. Se mostra la "
+    "scheda Follower delle analitiche di TikTok Studio, trascrivi i valori "
+    "ESATTAMENTE come sono scritti, abbreviazioni comprese.\n"
+    "Regole senza eccezioni:\n"
+    "- 'follower_totali' e' il numero grande sotto 'Follower totali';\n"
+    "- 'follower_netti' e' il numero grande sotto 'Follower netti', con il "
+    "segno meno se c'e'. NON la variazione piccola scritta sotto, con la "
+    "freccia e la percentuale: quella e' il confronto col periodo prima;\n"
+    "- se un valore non si vede, non si legge con certezza o sta ancora "
+    "caricando, metti null; non stimare e non calcolare;\n"
+    "- 'periodo' e' l'intervallo selezionato, come e' scritto;\n"
+    "- pagina_follower=false se la finestra non mostra quella scheda; "
+    "caricata=false se la scheda c'e' ma i numeri non sono ancora comparsi."
+)
+
+
+def _valore(gt, descrizione: str):
+    return gt.Schema(type=gt.Type.STRING, nullable=True, description=descrizione)
+
 
 def _schema_analitiche(gt):
-    """Lo schema della risposta: ogni numero puo' essere null, e deve."""
-    def valore(descrizione: str):
-        return gt.Schema(type=gt.Type.STRING, nullable=True,
-                         description=descrizione)
+    """Lo schema della panoramica: ogni numero puo' essere null, e deve.
+
+    Niente follower: in questa pagina non ci sono, e un campo che la
+    pagina non ha e' un invito a riempirlo con qualcos'altro.
+    """
     return gt.Schema(
         type=gt.Type.OBJECT,
         properties={
             "pagina_analitiche": gt.Schema(type=gt.Type.BOOLEAN),
             "caricata": gt.Schema(type=gt.Type.BOOLEAN),
-            "periodo": valore("intervallo selezionato, come e' scritto"),
-            "visualizzazioni": valore("visualizzazioni dei video"),
-            "visualizzazioni_profilo": valore("visualizzazioni del profilo"),
-            "follower": valore("follower"),
-            "mi_piace": valore("mi piace"),
-            "commenti": valore("commenti"),
-            "condivisioni": valore("condivisioni"),
+            "periodo": _valore(gt, "intervallo selezionato, come e' scritto"),
+            "visualizzazioni": _valore(gt, "visualizzazioni dei video"),
+            "visualizzazioni_profilo": _valore(gt, "visualizzazioni del profilo"),
+            "mi_piace": _valore(gt, "mi piace"),
+            "commenti": _valore(gt, "commenti"),
+            "condivisioni": _valore(gt, "condivisioni"),
         },
         required=["pagina_analitiche", "caricata"],
     )
+
+
+def _schema_follower(gt):
+    """Lo schema della scheda Follower."""
+    return gt.Schema(
+        type=gt.Type.OBJECT,
+        properties={
+            "pagina_follower": gt.Schema(type=gt.Type.BOOLEAN),
+            "caricata": gt.Schema(type=gt.Type.BOOLEAN),
+            "periodo": _valore(gt, "intervallo selezionato, come e' scritto"),
+            "follower_totali": _valore(gt, "il numero sotto 'Follower totali'"),
+            "follower_netti": _valore(gt, "il numero grande sotto 'Follower netti', col segno"),
+        },
+        required=["pagina_follower", "caricata"],
+    )
+
+
+# Cosa leggere in ogni pagina: istruzioni, schema, il campo che dice "sono
+# la pagina giusta", e i numeri che contano per dire "letta".
+_PAGINE = {
+    "panoramica": (_ISTRUZIONI_LETTURA, _schema_analitiche, "pagina_analitiche",
+                   ("visualizzazioni", "mi_piace", "commenti", "condivisioni")),
+    "follower": (_ISTRUZIONI_FOLLOWER, _schema_follower, "pagina_follower",
+                 ("follower_totali", "follower_netti")),
+}
 
 
 def _fotografa_finestra() -> bytes | None:
@@ -677,7 +752,7 @@ def _fotografa_finestra() -> bytes | None:
         return mss.tools.to_png(scatto.rgb, scatto.size)
 
 
-def _trascrivi(png: bytes, modello: str) -> dict | str:
+def _trascrivi(png: bytes, modello: str, pagina: str = "panoramica") -> dict | str:
     """I valori letti dalla fotografia, o il motivo per cui non ci sono."""
     from google import genai
     from google.genai import types as gt
@@ -690,14 +765,15 @@ def _trascrivi(png: bytes, modello: str) -> dict | str:
     # Il client va tenuto in una variabile per tutta la chiamata. Creato e
     # usato in una riga sola, Python lo raccoglie prima che la richiesta
     # parta, e la richiesta trova il client già chiuso: provato.
+    istruzioni, schema, _, _ = _PAGINE[pagina]
     client = genai.Client(api_key=chiave)
     risposta = client.models.generate_content(
         model=modello,
         contents=[gt.Part.from_bytes(data=png, mime_type="image/png"),
-                  _ISTRUZIONI_LETTURA],
+                  istruzioni],
         config=gt.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=_schema_analitiche(gt),
+            response_schema=schema(gt),
             temperature=0.0,
             # Nessuno strumento da chiamare: spenta, e con lei l'avviso
             # che la libreria stampa a ogni lettura.
@@ -713,8 +789,13 @@ def _trascrivi(png: bytes, modello: str) -> dict | str:
     return dati if isinstance(dati, dict) else "la risposta di Gemini non era leggibile"
 
 
-def _leggi_analitiche() -> tuple[dict | None, str]:
-    """Legge le analitiche dalla finestra. (valori, "") oppure (None, motivo)."""
+def _leggi_analitiche(pagina: str = "panoramica") -> tuple[dict | None, str]:
+    """Legge una pagina delle analitiche dalla finestra.
+
+    (valori, "") oppure (None, motivo).
+    """
+    _, _, campo_pagina, campi = _PAGINE[pagina]
+    nome = "la panoramica delle analitiche" if pagina == "panoramica" else "la scheda Follower"
     motivo = "non ho trovato la finestra di TikTok"
     for tentativo, attesa in enumerate(_ATTESE_LETTURA_S, 1):
         time.sleep(attesa)
@@ -725,28 +806,32 @@ def _leggi_analitiche() -> tuple[dict | None, str]:
         dati = None
         for modello in _MODELLI_LETTURA:
             try:
-                esito = _trascrivi(png, modello)
+                esito = _trascrivi(png, modello, pagina)
             except Exception as e:
-                return None, f"la lettura e' fallita ({type(e).__name__}: {e})"
+                if not _passeggero(e):
+                    return None, f"la lettura e' fallita ({type(e).__name__}: {e})"
+                print(f"[tiktok] {modello} occupato, provo il prossimo")
+                motivo = "i modelli di Gemini sono tutti occupati in questo momento"
+                continue
             if isinstance(esito, str):
                 motivo = esito
                 break
-            print(f"[tiktok] lettura {tentativo} con {modello}: {esito}")
+            print(f"[tiktok] lettura {pagina} {tentativo} con {modello}: {esito}")
             dati = esito
-            vede_ma_non_legge = (esito.get("pagina_analitiche")
+            vede_ma_non_legge = (esito.get(campo_pagina)
                                  and esito.get("caricata")
                                  and all(_numero(esito.get(c)) is None
-                                         for c in _MISURE))
+                                         for c in campi))
             if not vede_ma_non_legge:
                 break
         if dati is None:
             continue
 
-        if not dati.get("pagina_analitiche"):
-            motivo = "nella finestra non c'e' la pagina delle analitiche"
+        if not dati.get(campo_pagina):
+            motivo = f"nella finestra non c'e' {nome}"
         elif not dati.get("caricata"):
-            motivo = "la pagina non ha finito di caricare i numeri"
-        elif all(_numero(dati.get(c)) is None for c in _MISURE):
+            motivo = f"{nome} non ha finito di caricare i numeri"
+        elif all(_numero(dati.get(c)) is None for c in campi):
             motivo = "non riesco a leggere nessun numero con certezza"
         else:
             return dati, ""
@@ -834,7 +919,7 @@ def tiktok_control(
     # secondi in cui la pagina caricava e Gemini trascriveva: finche' uno
     # strumento non risponde, il modello non parla.
     if azione == "analytics":
-        if not _apri(f"{_BASE}/tiktokstudio/analytics"):
+        if not _apri(_URL_PANORAMICA):
             return "Non sono riuscito ad aprire le analitiche."
         return "Ho aperto le analitiche del tuo profilo su TikTok Studio."
 
@@ -847,16 +932,36 @@ def tiktok_control(
         grezzo = str(dati.get("periodo") or "").strip()
         periodo = _normalizza_periodo(grezzo) if grezzo else "periodo non letto"
         misure = {c: _numero(dati.get(c)) for c in _MISURE}
+
+        # Poi la scheda Follower, nella stessa finestra. Se non si legge si
+        # salva lo stesso la panoramica: i follower restano vuoti, come
+        # prima, ma il motivo si dice invece di tacerlo.
+        nota_follower = ""
+        if _apri(_URL_FOLLOWER):
+            follower, motivo_follower = _leggi_analitiche("follower")
+        else:
+            follower, motivo_follower = None, "non sono riuscito ad aprire la scheda Follower"
+        if follower is not None:
+            misure["follower"] = _numero(follower.get("follower_totali"))
+            misure["follower_netti"] = _numero(follower.get("follower_netti"))
+        else:
+            nota_follower = f" I follower non li ho letti: {motivo_follower}."
         try:
             precedente = _salva(periodo, misure)
         except sqlite3.DatabaseError as e:
             return f"Ho letto i numeri ma non sono riuscito a salvarli: {e}"
-        mancanti = [etichetta for c, etichetta in _MISURE.items() if misure[c] is None]
+        # Se la scheda Follower non si e' letta proprio, il motivo lo dice
+        # gia' nota_follower: ripeterlo qui farebbe sentire due volte la
+        # stessa cosa.
+        mancanti = [etichetta for c, etichetta in _MISURE.items()
+                    if misure[c] is None
+                    and not (follower is None and c in ("follower", "follower_netti"))]
         nota = (f" Non erano leggibili: {', '.join(mancanti)}; li lascio "
                 f"vuoti invece di indovinarli." if mancanti else "")
-        return (_confronta(periodo, misure, precedente) + nota +
-                " Riferisci all'utente solo questi numeri, esattamente "
-                "come sono scritti qui.")
+        return (_confronta(periodo, misure, precedente) + nota + nota_follower +
+                " I 'follower netti nel periodo' sono quelli guadagnati meno "
+                "quelli persi nel periodo selezionato. Riferisci all'utente "
+                "solo questi numeri, esattamente come sono scritti qui.")
 
     if azione == "analytics_history":
         periodo_grezzo = str(params.get("periodo", "")
