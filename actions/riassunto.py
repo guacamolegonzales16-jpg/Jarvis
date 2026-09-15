@@ -111,6 +111,8 @@ BROWSER = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe",
 FINESTRE_DA_GUARDARE = 3
 
 _PAUSE: dict[str, float] = {}
+# I modelli che hanno finito la quota del giorno, e fino a quando (monotonic).
+_FINITI_OGGI: dict[str, float] = {}
 
 
 class RiassuntoError(RuntimeError):
@@ -483,7 +485,6 @@ def genera(contenuto: Any, config: Any = None,
     adesso = time.monotonic()
     disponibili = [m for m in MODELLI if _PAUSE.get(m, 0.0) <= adesso] or list(MODELLI)
     ultimo: Exception | None = None
-    finiti_per_oggi = 0
     for modello in disponibili:
         try:
             r = _chiedi(client, modello, contenuto, config)
@@ -493,17 +494,28 @@ def genera(contenuto: Any, config: Any = None,
             if motivo == "altro":
                 raise RiassuntoError(_spiega_errore(e)) from None
             _PAUSE[modello] = time.monotonic() + _pausa(e)
-            finiti_per_oggi += _quota_del_giorno(e)
+            if _quota_del_giorno(e):
+                _FINITI_OGGI[modello] = _PAUSE[modello]
             ultimo = e
             continue
         if controllo is not None:
             controllo(r)
         testo = (r.text or "").strip()
         if testo:
+            _FINITI_OGGI.pop(modello, None)
             return testo
         raise RiassuntoError("Gemini ha risposto senza dire niente.")
-    if disponibili and finiti_per_oggi == len(disponibili):
-        raise QuotaFinita("Ho finito la quota gratuita di Gemini per oggi: riprova domani, o fra qualche ora.")
+    finita = quota_finita_per_oggi()
+    if finita:
+        raise QuotaFinita(finita)
+    # Visto il 2026-09-15 alle 19:28: quattro modelli senza quota del giorno
+    # e il quinto pieno. Dire "tutti occupati, riprova fra un minuto" era
+    # falso a meta': fra un minuto ne sarebbe tornato al massimo uno.
+    esauriti = sum(t > time.monotonic() for t in _FINITI_OGGI.values())
+    if esauriti:
+        raise ModelliOccupati(
+            f"Ho finito la quota gratuita di oggi su {esauriti} modelli di Gemini su {len(MODELLI)}, e quelli "
+            f"rimasti sono pieni: riprova fra qualche minuto, altrimenti la quota torna {_quando_torna()}.")
     if ultimo is not None and _motivo(ultimo) == "quota":
         raise ModelliOccupati("Ho finito la quota gratuita di Gemini per adesso: riprova fra un po'.")
     raise ModelliOccupati("I modelli di Gemini sono tutti occupati in questo momento: riprova fra un minuto.")
@@ -540,9 +552,51 @@ def _quota_del_giorno(e: Exception) -> bool:
     return _motivo(e) == "quota" and "PerDay" in testo
 
 
+def _rinnovo_quota() -> Any:
+    """Quando torna la quota del giorno: a mezzanotte del Pacifico, ora locale.
+
+    Google la azzera a mezzanotte di Los Angeles, cioe' alle 9 del mattino
+    in Italia (alle 8 quando l'ora legale cambia in date diverse).
+    """
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        la = datetime.now(ZoneInfo("America/Los_Angeles"))
+    except Exception:  # noqa: BLE001 — senza fusi orari si resta sul generico
+        return None
+    mezzanotte = (la + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return mezzanotte.astimezone()
+
+
+def _quando_torna() -> str:
+    rinnovo = _rinnovo_quota()
+    if rinnovo is None:
+        return "domani"
+    from datetime import datetime
+    giorno = "oggi" if rinnovo.date() == datetime.now().date() else "domani"
+    return f"{giorno} alle {rinnovo.strftime('%H:%M')}"
+
+
+def quota_finita_per_oggi() -> str | None:
+    """Il messaggio da dire se tutti i modelli hanno finito la quota del
+    giorno (da quello che si e' visto finora in questo processo), o None.
+
+    Serve a chi sta per cominciare un lavoro lungo: saperlo prima evita di
+    sfogliare il libro per niente.
+    """
+    adesso = time.monotonic()
+    if all(_FINITI_OGGI.get(m, 0.0) > adesso for m in MODELLI):
+        return f"ho finito la quota gratuita di Gemini per oggi: torna {_quando_torna()}"
+    return None
+
+
 def _pausa(e: Exception) -> float:
     """Per quanto saltare il modello che ha appena rifiutato."""
     if _quota_del_giorno(e):
+        rinnovo = _rinnovo_quota()
+        if rinnovo is not None:
+            from datetime import datetime
+            return max(60.0, min((rinnovo - datetime.now().astimezone()).total_seconds(), 86400.0))
         return PAUSA_QUOTA_GIORNO_S
     if _motivo(e) == "quota":
         # Troppe al minuto: Google dice quanto aspettare.

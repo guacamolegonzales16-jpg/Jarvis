@@ -369,6 +369,13 @@ check("senza materia: la chiede", C.prepara({}) == "Di quale materia sono i comp
 C._in_corso.acquire()
 check("un compito alla volta", "Sto già facendo" in str(C.prepara({"materia": "matematica"})))
 C._in_corso.release()
+import actions.riassunto as R  # noqa: E402
+
+R._FINITI_OGGI.update({m: time.monotonic() + 600 for m in R.MODELLI})
+p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3"})
+check("quota del giorno gia' finita: lo dice subito, senza sfogliare il libro",
+      isinstance(p, str) and "quota gratuita di Gemini per oggi" in p and "torna" in p, f"({p})")
+R._FINITI_OGGI.clear()
 C.consegne_dal_registro = vero_registro  # type: ignore[assignment]
 
 

@@ -204,6 +204,7 @@ def con_modelli(esiti: dict[str, Any]) -> FintoModelli:
     finto = FintoModelli(esiti)
     R._client = lambda: SimpleNamespace(models=finto)  # type: ignore[assignment]
     R._PAUSE.clear()
+    R._FINITI_OGGI.clear()
     return finto
 
 
@@ -260,16 +261,22 @@ try:
 except R.QuotaFinita as e:
     check("quota del giorno finita ovunque: QuotaFinita, che e' anche ModelliOccupati",
           isinstance(e, R.ModelliOccupati) and "oggi" in str(e), f"({e})")
-check("e quei modelli si saltano per ore, non per due minuti",
-      min(R._PAUSE.values()) - time.monotonic() > R.PAUSA_MODELLO_S)
+check("e quei modelli si saltano fino al rinnovo, almeno un minuto",
+      min(R._PAUSE.values()) - time.monotonic() > 59)
+check("e chi sta per cominciare un lavoro lungo lo sa prima", "quota gratuita di Gemini per oggi"
+      in (R.quota_finita_per_oggi() or ""), f"({R.quota_finita_per_oggi()})")
 
 finto = con_modelli({m: Errore429Giorno() for m in R.MODELLI[:-1]} | {R.MODELLI[-1]: Errore503()})
 try:
     R.genera("x")
 except R.QuotaFinita:
     check("se uno e' solo pieno, la quota non e' finita del tutto", False)
-except R.ModelliOccupati:
-    check("se uno e' solo pieno, la quota non e' finita del tutto", True)
+except R.ModelliOccupati as e:
+    # Il caso vero delle 19:28: il messaggio diceva "tutti occupati, riprova
+    # fra un minuto", e fra un minuto non tornava quasi niente.
+    check("se uno e' solo pieno, la quota non e' finita del tutto, e il messaggio dice com'e'",
+          "quota gratuita di oggi su 4 modelli" in str(e) and "la quota torna" in str(e), f"({e})")
+check("con un modello ancora vivo non si rifiuta in anticipo", R.quota_finita_per_oggi() is None)
 
 finto = con_modelli({primo: Errore429Minuto()})
 R.genera("x")

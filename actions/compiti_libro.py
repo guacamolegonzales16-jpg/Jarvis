@@ -893,6 +893,11 @@ def prepara(parameters: dict | None) -> Preparato | str:
     consegna = str(args.get("consegna", "") or "").strip()
     if _in_corso.locked():
         return "Sto già facendo dei compiti: aspetta che finisca quelli."
+    # Se si sa gia' che Gemini non rispondera' fino a domani, lo si dice
+    # adesso: prima si sfogliava il libro e si aspettava per scoprirlo.
+    from actions.riassunto import quota_finita_per_oggi
+    if (finita := quota_finita_per_oggi()) is not None:
+        return f"Non posso fare i compiti adesso: {finita}."
     if not consegna:
         try:
             testi = consegne_dal_registro(materia, giorno)
