@@ -70,6 +70,12 @@ PAUSA_PRIMA_DEI_RIMANDATI_S = 45.0
 # affiancate si leggono in una richiesta, gli svolgimenti si scrivono a
 # gruppi e i gruppi partono insieme: sei esercizi sono tre o quattro
 # richieste, quasi tutte in parallelo.
+# MISURATO sul compito vero (pag 1118-1119, sei disequazioni) il
+# 2026-09-15 con Claude Sonnet: 62 secondi dall'inizio al file aperto —
+# 33 per aprire laZ Ebook, sfogliare e leggere le due pagine, 27 per i due
+# gruppi di svolgimenti in parallelo. Sei esercizi su sei, tutti col
+# risultato verificato e coincidente con quello stampato sul libro. Prima:
+# dieci minuti e nessun file.
 ESERCIZI_PER_RICHIESTA = 3
 LAVORI_IN_PARALLELO = 3
 
