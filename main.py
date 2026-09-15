@@ -101,6 +101,7 @@ from actions.riassunto         import esegui as riassunto_esegui
 from actions.riassunto         import prepara as riassunto_prepara
 from actions.compiti_libro     import esegui as compiti_esegui
 from actions.compiti_libro     import prepara as compiti_prepara
+from actions.compiti_libro     import MOTORI as C_MOTORI
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
@@ -952,6 +953,10 @@ TOOL_DECLARATIONS = [
             "LE DATE LE TRADUCI TU: 'giorno' è il giorno di consegna in "
             "AAAA-MM-GG ('per venerdì' = il prossimo venerdì). Se l'utente "
             "detta pagina e numeri, passali in 'consegna'.\n"
+            "PRIMA DI COMINCIARE chiedi all'utente con quale modello: Gemini "
+            "(gratis, limite giornaliero), Claude Sonnet o Claude Opus (usano "
+            "il suo abbonamento Claude Pro). Se non l'ha detto, chiama senza "
+            "'modello': il tool non comincia e ti dice cosa chiedere.\n"
             "Ci mette qualche minuto: il tool risponde subito, e il risultato "
             "arriva dopo in un messaggio che comincia con [COMPITI]. Nel "
             "frattempo di' UNA frase breve, e chiedi all'utente di non usare "
@@ -971,6 +976,11 @@ TOOL_DECLARATIONS = [
                 "consegna": {
                     "type": "STRING",
                     "description": "Solo se l'utente detta gli esercizi: 'pag 1118 n 286, 292'. Vuoto = dal registro.",
+                },
+                "modello": {
+                    "type": "STRING",
+                    "enum": ["gemini", "claude_sonnet", "claude_opus"],
+                    "description": "Il modello scelto dall'utente. Mai sceglierlo tu: se non l'ha detto, lascialo vuoto.",
                 },
             },
             "required": ["materia"]
@@ -2174,7 +2184,8 @@ class VoidLive:
 
                     in_sottofondo(_compiti(), "compiti-libro")
                     result = (
-                        f"Comincio: {preparato.esercizi} esercizi di {preparato.materia} "
+                        f"Comincio con {C_MOTORI.get(preparato.motore, preparato.motore)}: "
+                        f"{preparato.esercizi} esercizi di {preparato.materia} "
                         f"({preparato.consegna[:120]}). Di' subito UNA frase breve nella lingua "
                         "dell'utente: che li stai facendo, e che per circa un minuto non usi "
                         "mouse e tastiera mentre sfogli il libro. Il risultato arriva nel "

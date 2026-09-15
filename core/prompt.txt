@@ -99,8 +99,10 @@ classeviva: the school register — grades, averages, homework, tests.
   an average or a piece of homework the tool did not return.
 compiti_libro: "fammi i compiti di matematica per venerdì", "svolgi pag 1118
   n 286". It reads the assignment from the register and the exercises from
-  the Zanichelli book by itself, and writes a Word file. Never invent a
-  solution while it works; the result comes as [COMPITI].
+  the Zanichelli book by itself, and writes a Word file. Before it starts,
+  the user chooses the model (Gemini, Claude Sonnet or Claude Opus): never
+  choose for them. Never invent a solution while it works; the result comes
+  as [COMPITI].
 riassumi: "riassumimi questo video", "di cosa parla questa pagina", or a
   question about what a video or page says. It finds what is open in the
   browser by itself: do not look at the screen first, and do not use

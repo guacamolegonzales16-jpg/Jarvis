@@ -74,10 +74,10 @@ ESERCIZI_PER_RICHIESTA = 3
 LAVORI_IN_PARALLELO = 3
 
 
-def genera_paziente(contenuto: Any, config: Any = None) -> str:
+def _paziente(chiedi: Callable[[], str]) -> str:
     for attesa in (*ATTESE_MODELLI_OCCUPATI_S, None):
         try:
-            return genera(contenuto, config)
+            return chiedi()
         except QuotaFinita:
             raise
         except ModelliOccupati:
@@ -85,6 +85,10 @@ def genera_paziente(contenuto: Any, config: Any = None) -> str:
                 raise
             time.sleep(attesa)
     raise ModelliOccupati("modelli occupati")  # pragma: no cover
+
+
+def genera_paziente(contenuto: Any, config: Any = None) -> str:
+    return _paziente(lambda: genera(contenuto, config))
 
 
 def _configurazione(gt: Any, schema: Any, temperatura: float, veloce: bool, **altro: Any) -> Any:
@@ -100,6 +104,52 @@ def _configurazione(gt: Any, schema: Any, temperatura: float, veloce: bool, **al
     if veloce:
         config.thinking_config = gt.ThinkingConfig(thinking_level=gt.ThinkingLevel.LOW)
     return config
+
+
+# ── Il modello lo sceglie l'utente, prima di cominciare ──────────────
+# Gemini e' gratis ma ha la quota del giorno; Claude passa da Claude Code e
+# consuma i limiti dell'abbonamento Pro (actions/claude_code.py). Il
+# calcolo e la verifica restano a matematica con tutti e due: cambia chi
+# legge la pagina e chi scrive i passaggi, non chi garantisce il risultato.
+MOTORI = {"gemini": "Gemini", "claude_sonnet": "Claude Sonnet", "claude_opus": "Claude Opus"}
+_CLAUDE = {"claude_sonnet": "sonnet", "claude_opus": "opus"}
+
+
+def motore_detto(detto: Any) -> str | None:
+    """"claude", "Sonnet", "opus", "gemini" → la chiave di MOTORI; None se non si capisce."""
+    t = re.sub(r"[^a-z]", "", str(detto or "").lower())
+    if not t:
+        return None
+    if "opus" in t:
+        return "claude_opus"
+    if "sonnet" in t or "claude" in t:
+        return "claude_sonnet"
+    if "gemini" in t or "google" in t:
+        return "gemini"
+    return None
+
+
+_FORMA_JSON = "\n\nRispondi SOLO con un oggetto JSON di questa forma, senza altro testo:\n{forma}"
+
+
+def chiedi_json(motore: str, parti: list[str | bytes], schema: Callable[[Any], Any], forma: str,
+                temperatura: float, veloce: bool, alta_risoluzione: bool = False) -> dict[str, Any]:
+    """Testo e immagini al modello scelto; la risposta come dizionario.
+
+    Gemini riceve lo schema JSON e lo rispetta per costruzione; Claude Code
+    non ha lo schema, e riceve la forma della risposta scritta in fondo.
+    """
+    if motore in _CLAUDE:
+        from actions import claude_code
+
+        ultima = f"{parti[-1]}{_FORMA_JSON.format(forma=forma)}"
+        return claude_code.json_da(_paziente(lambda: claude_code.chiedi([*parti[:-1], ultima], _CLAUDE[motore])))
+    from google.genai import types as gt
+
+    contenuto = [gt.Part.from_bytes(data=p, mime_type="image/png") if isinstance(p, bytes) else p for p in parti]
+    altro = {"media_resolution": gt.MediaResolution.MEDIA_RESOLUTION_HIGH} if alta_risoluzione else {}
+    return _json(genera_paziente(contenuto if len(contenuto) > 1 else contenuto[0],
+                                 _configurazione(gt, schema(gt), temperatura, veloce, **altro)))
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -296,8 +346,14 @@ def _numero_stampato(dati: dict[str, Any], chiave: str, atteso: int) -> None:
         raise CompitiError(f"la fotografia mostra pagina {visibile}, non {atteso}: il lettore non è andato alla pagina giusta")
 
 
+_FORMA_LETTURA = ('{"pagina_visibile": "1118 oppure null", "pagina_visibile_2": "1119 oppure null", '
+                  '"esercizi": [{"numero": "286", "testo": "...", "consegna_gruppo": "", "risultato_libro": "", '
+                  '"completo": true, "immagine": 1, "conti": [{"punto": "", "azione": "disequazione", '
+                  '"espressione": "..."}]}], "non_trovati": []}')
+
+
 def leggi_esercizi(png: bytes, pagina: int, numeri: list[str],
-                   accanto: tuple[int, bytes] | None = None) -> dict[str, Esercizio]:
+                   accanto: tuple[int, bytes] | None = None, motore: str = "gemini") -> dict[str, Esercizio]:
     """Gli esercizi trovati nella fotografia, per numero, con i loro conti.
 
     `accanto` e' la pagina affiancata (quella di destra, gia' sullo
@@ -305,29 +361,22 @@ def leggi_esercizi(png: bytes, pagina: int, numeri: list[str],
     comincia in fondo a sinistra finisce spesso in cima a destra, e i
     numeri alti di una consegna stanno spesso gia' li'.
     """
-    from google.genai import types as gt
-
-    contenuto: list[Any] = [gt.Part.from_bytes(data=png, mime_type="image/png")]
+    parti: list[str | bytes] = [png]
     if accanto is not None:
-        contenuto += [f"Immagine 1: pagina {pagina}.",
-                      gt.Part.from_bytes(data=accanto[1], mime_type="image/png"),
-                      f"Immagine 2: pagina {accanto[0]}."]
+        parti += [f"Immagine 1: pagina {pagina}.", accanto[1], f"Immagine 2: pagina {accanto[0]}."]
     immagini = ("Queste sono le fotografie di due pagine affiancate" if accanto is not None
                 else "Questa e' la fotografia di una pagina")
-    contenuto.append(_ISTRUZIONI_LETTURA.format(
+    parti.append(_ISTRUZIONI_LETTURA.format(
         immagini=immagini, numeri=", ".join(numeri),
         regole_conti=_REGOLE_CONTI.format(azioni=", ".join(_AZIONI_CALCOLO))))
-    risposta = genera_paziente(contenuto, _configurazione(
-        gt, _schema_lettura(gt), 0.0, veloce=True, media_resolution=gt.MediaResolution.MEDIA_RESOLUTION_HIGH))
-    try:
-        dati = json.loads(risposta)
-    except ValueError:
-        raise CompitiError("la lettura della pagina non ha dato una risposta leggibile") from None
+    dati = chiedi_json(motore, parti, _schema_lettura, _FORMA_LETTURA, 0.0, veloce=True, alta_risoluzione=True)
     _numero_stampato(dati, "pagina_visibile", pagina)
     if accanto is not None:
         _numero_stampato(dati, "pagina_visibile_2", accanto[0])
     trovati: dict[str, Esercizio] = {}
     for e in dati.get("esercizi") or []:
+        if not isinstance(e, dict):
+            continue
         numero = str(e.get("numero", "")).strip().lower().rstrip(".")
         if numero in numeri and str(e.get("testo", "")).strip():
             dove = accanto[0] if accanto is not None and e.get("immagine") == 2 else pagina
@@ -340,7 +389,7 @@ def leggi_esercizi(png: bytes, pagina: int, numeri: list[str],
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  3. Risolvere: il conto lo fa matematica, i passaggi li scrive Gemini
+#  3. Risolvere: il conto lo fa matematica, i passaggi li scrive il modello
 # ══════════════════════════════════════════════════════════════════════
 
 _ISTRUZIONI_PIANO = """Esercizio di {materia}.
@@ -368,6 +417,11 @@ Regole:
   inventare."""
 
 
+_FORMA_PIANO = '{"conti": [{"punto": "", "azione": "disequazione", "espressione": "..."}]}'
+_FORMA_SOLUZIONI = ('{"esercizi": [{"numero": "286", "svolgimento": ["primo passaggio", "secondo passaggio"], '
+                    '"risultato": "..."}]}')
+
+
 def _schema_piano(gt: Any) -> Any:
     return gt.Schema(type=gt.Type.OBJECT, properties={"conti": _schema_conti(gt)}, required=["conti"])
 
@@ -386,7 +440,7 @@ def _json(testo: str) -> dict[str, Any]:
     try:
         dati = json.loads(testo)
     except ValueError:
-        raise CompitiError("Gemini ha risposto con qualcosa che non si legge") from None
+        raise CompitiError("il modello ha risposto con qualcosa che non si legge") from None
     return dati if isinstance(dati, dict) else {}
 
 
@@ -410,15 +464,12 @@ def _indicazioni(indicazioni: str) -> str:
             f"il metodo da usare): {indicazioni}\n")
 
 
-def pianifica(es: Esercizio, materia: str, indicazioni: str = "") -> list[dict[str, str]]:
+def pianifica(es: Esercizio, materia: str, indicazioni: str = "", motore: str = "gemini") -> list[dict[str, str]]:
     """I conti, chiesti a parte: solo per chi non li ha avuti dalla lettura."""
-    from google.genai import types as gt
-
-    piano = _json(genera_paziente(
-        _ISTRUZIONI_PIANO.format(materia=materia or "matematica", consegna=_consegna(es) + _indicazioni(indicazioni),
-                                 testo=es.testo,
-                                 regole_conti=_REGOLE_CONTI.format(azioni=", ".join(_AZIONI_CALCOLO))),
-        _configurazione(gt, _schema_piano(gt), 0.0, veloce=True)))
+    piano = chiedi_json(motore, [_ISTRUZIONI_PIANO.format(
+        materia=materia or "matematica", consegna=_consegna(es) + _indicazioni(indicazioni), testo=es.testo,
+        regole_conti=_REGOLE_CONTI.format(azioni=", ".join(_AZIONI_CALCOLO)))],
+        _schema_piano, _FORMA_PIANO, 0.0, veloce=True)
     return _conti_validi(piano.get("conti"))
 
 
@@ -470,22 +521,20 @@ def _blocco(es: Esercizio) -> str:
     return f"=== Esercizio {es.numero} ===\n{_consegna(es)}Testo: {es.testo}\n{calcoli}\n"
 
 
-def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str = "") -> list[Esercizio]:
+def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str = "",
+                     motore: str = "gemini") -> list[Esercizio]:
     """Scrive svolgimento e risultato di un gruppo, in una richiesta sola.
 
     Restituisce quelli che nella risposta mancano, da richiedere.
     """
-    from google.genai import types as gt
-
     if not esercizi:
         return []
     quali = "questo esercizio" if len(esercizi) == 1 else "questi esercizi"
-    risposta = _json(genera_paziente(
-        _ISTRUZIONI_SOLUZIONE.format(quali=quali, materia=materia or "matematica",
-                                     indicazioni=_indicazioni(indicazioni),
-                                     esercizi="\n".join(_blocco(es) for es in esercizi)),
+    risposta = chiedi_json(motore, [_ISTRUZIONI_SOLUZIONE.format(
+        quali=quali, materia=materia or "matematica", indicazioni=_indicazioni(indicazioni),
+        esercizi="\n".join(_blocco(es) for es in esercizi))],
         # Chi ha gia' il risultato esatto deve solo spiegarlo: pensa poco.
-        _configurazione(gt, _schema_soluzioni(gt), 0.2, veloce=all(es.verificato for es in esercizi))))
+        _schema_soluzioni, _FORMA_SOLUZIONI, 0.2, veloce=all(es.verificato for es in esercizi))
     scritti = {str(s.get("numero", "")).strip().lower().rstrip("."): s
                for s in risposta.get("esercizi") or [] if isinstance(s, dict)}
     if len(esercizi) == 1 and len(scritti) == 1:
@@ -512,13 +561,13 @@ def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str =
 
 def risolvi_esercizio(es: Esercizio, materia: str,
                       calcola: Callable[[str, str], str] | None = None,
-                      indicazioni: str = "") -> Esercizio:
+                      indicazioni: str = "", motore: str = "gemini") -> Esercizio:
     """Un esercizio da solo, dall'inizio: conti, calcolo, svolgimento."""
     if es.conti is None:
-        es.conti = pianifica(es, materia, indicazioni)
+        es.conti = pianifica(es, materia, indicazioni, motore)
     calcola_esercizio(es, calcola)
-    if scrivi_soluzioni([es], materia, indicazioni):
-        raise CompitiError("Gemini non ha scritto lo svolgimento")
+    if scrivi_soluzioni([es], materia, indicazioni, motore):
+        raise CompitiError("il modello non ha scritto lo svolgimento")
     return es
 
 
@@ -669,13 +718,19 @@ _QUOTA_FINITA = ("Gemini ha finito la quota gratuita di oggi prima di arrivare q
                  "domani per completarlo")
 
 
-def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str) -> tuple[list[Esercizio], bool]:
-    """(quelli da riprovare, se il motivo e' Gemini pieno)."""
+def _maiuscola(testo: str) -> str:
+    return testo[:1].upper() + testo[1:]
+
+
+def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str,
+                   motore: str = "gemini") -> tuple[list[Esercizio], bool]:
+    """(quelli da riprovare, se il motivo e' il modello pieno)."""
     try:
-        return scrivi_soluzioni(gruppo, materia, indicazioni), False
-    except QuotaFinita:
+        return scrivi_soluzioni(gruppo, materia, indicazioni, motore), False
+    except QuotaFinita as e:
         for es in gruppo:
-            es.problema = _QUOTA_FINITA
+            es.problema = (_QUOTA_FINITA if motore == "gemini"
+                           else f"{_maiuscola(str(e).rstrip('.'))}: rilancia i compiti più tardi o con Gemini")
     except ModelliOccupati:
         return gruppo, True
     except (RiassuntoError, CompitiError) as e:
@@ -685,13 +740,13 @@ def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str) -> t
 
 
 def _leggi_e_calcola(png: bytes, pagina: int, numeri: list[str], accanto: tuple[int, bytes] | None,
-                     materia: str, indicazioni: str) -> dict[str, Esercizio]:
+                     materia: str, indicazioni: str, motore: str = "gemini") -> dict[str, Esercizio]:
     """Nel lavoro in parallelo: lettura, e subito i conti di chi e' stato letto."""
-    trovati = leggi_esercizi(png, pagina, numeri, accanto)
+    trovati = leggi_esercizi(png, pagina, numeri, accanto, motore)
     for es in trovati.values():
         if es.conti is None:
             try:
-                es.conti = pianifica(es, materia, indicazioni)
+                es.conti = pianifica(es, materia, indicazioni, motore)
             except (RiassuntoError, CompitiError):
                 es.conti = []
         calcola_esercizio(es)
@@ -699,7 +754,8 @@ def _leggi_e_calcola(png: bytes, pagina: int, numeri: list[str], accanto: tuple[
 
 
 def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: Fotografo,
-           cartella: Path | None = None, avanzamento: Callable[[str], None] | None = None) -> tuple[Path, str]:
+           cartella: Path | None = None, avanzamento: Callable[[str], None] | None = None,
+           motore: str = "gemini") -> tuple[Path, str]:
     """Legge, risolve e scrive. (percorso del file, riassunto da dire).
 
     Lo schermo e' uno solo, quindi le pagine si fotografano una alla volta,
@@ -750,7 +806,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                 destra = fotografa_pagina(pagina + 1)
                 accanto = (pagina + 1, destra) if destra is not None else None
             numeri = list(dict.fromkeys(n for _, n in cercati))
-            futuro = pool.submit(_leggi_e_calcola, png, pagina, numeri, accanto, materia, consegna)
+            futuro = pool.submit(_leggi_e_calcola, png, pagina, numeri, accanto, materia, consegna, motore)
             return futuro, (accanto[0] if accanto else pagina), cercati
 
         def raccogli(letture: list[_Lettura | None]) -> dict[int, list[tuple[int, str]]]:
@@ -771,7 +827,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                         nuovi.append(es)
                 for gruppo in _gruppi(nuovi):
                     di(f"scrivo lo svolgimento di {', '.join(e.numero for e in gruppo)}")
-                    scritture.append(pool.submit(_scrivi_gruppo, gruppo, materia, consegna))
+                    scritture.append(pool.submit(_scrivi_gruppo, gruppo, materia, consegna, motore))
             return dopo
 
         letture = [fotografa_e_leggi(p, c, prima_volta=True) for p, c in cercati_per_pagina.items()]
@@ -793,16 +849,17 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
         # fine, dopo una pausa; se ancora non va, il file si scrive lo
         # stesso e lo dice.
         if rimandati:
+            nome = MOTORI.get(motore, "Gemini").split()[0]
             if gemini_pieno:
-                di(f"Gemini è pieno: riprovo fra poco {len(rimandati)} esercizi")
+                di(f"{nome} è pieno: riprovo fra poco {len(rimandati)} esercizi")
                 time.sleep(PAUSA_PRIMA_DEI_RIMANDATI_S)
-            ancora = [pool.submit(_scrivi_gruppo, g, materia, consegna) for g in _gruppi(rimandati)]
+            ancora = [pool.submit(_scrivi_gruppo, g, materia, consegna, motore) for g in _gruppi(rimandati)]
             for futuro in as_completed(ancora):
                 da_rifare, pieno = futuro.result()
                 for es in da_rifare:
-                    es.problema = ("Gemini era troppo occupato per risolverlo: rilancia i compiti più tardi "
+                    es.problema = (f"{nome} era troppo occupato per risolverlo: rilancia i compiti più tardi "
                                    "per completarlo" if pieno else
-                                   "Gemini non ha scritto lo svolgimento: rilancia i compiti per completarlo")
+                                   f"{nome} non ha scritto lo svolgimento: rilancia i compiti per completarlo")
     finally:
         # Se una lettura fallisce (la pagina sbagliata), gli svolgimenti
         # ancora in coda non partono: sarebbero quota spesa per un file che
@@ -850,6 +907,7 @@ class Preparato:
     consegna: str
     giorno: date | None
     esercizi: int
+    motore: str = "gemini"
 
 
 _in_corso = threading.Lock()
@@ -893,11 +951,22 @@ def prepara(parameters: dict | None) -> Preparato | str:
     consegna = str(args.get("consegna", "") or "").strip()
     if _in_corso.locked():
         return "Sto già facendo dei compiti: aspetta che finisca quelli."
-    # Se si sa gia' che Gemini non rispondera' fino a domani, lo si dice
-    # adesso: prima si sfogliava il libro e si aspettava per scoprirlo.
-    from actions.riassunto import quota_finita_per_oggi
-    if (finita := quota_finita_per_oggi()) is not None:
-        return f"Non posso fare i compiti adesso: {finita}."
+    motore = motore_detto(args.get("modello"))
+    if motore is None:
+        return domanda_modello()
+    if motore in _CLAUDE:
+        from actions import claude_code
+        if not claude_code.installato():
+            return ("Non posso usare Claude: Claude Code non è installato su questo computer. Si installa da "
+                    "PowerShell con «irm https://claude.ai/install.ps1 | iex», poi in un terminale nuovo si "
+                    "scrive claude e si fa l'accesso con l'account Pro. Intanto posso farli con Gemini.")
+    else:
+        # Se si sa gia' che Gemini non rispondera' fino a domani, lo si
+        # dice adesso: prima si sfogliava il libro e si aspettava per
+        # scoprirlo.
+        from actions.riassunto import quota_finita_per_oggi
+        if (finita := quota_finita_per_oggi()) is not None:
+            return f"Non posso fare i compiti con Gemini adesso: {finita}. Posso farli con Claude."
     if not consegna:
         try:
             testi = consegne_dal_registro(materia, giorno)
@@ -917,7 +986,24 @@ def prepara(parameters: dict | None) -> Preparato | str:
         return f"In «{consegna}» non trovo pagina e numero degli esercizi."
     if totale > ESERCIZI_MASSIMI:
         return f"Sono {totale} esercizi: troppi per farli in una volta sola. Dimmi quali."
-    return Preparato(materia, consegna, giorno, totale)
+    return Preparato(materia, consegna, giorno, totale, motore)
+
+
+def domanda_modello() -> str:
+    """Cosa deve chiedere V.O.I.D. prima di cominciare, con lo stato di ogni modello."""
+    from actions import claude_code
+    from actions.riassunto import quota_finita_per_oggi
+
+    gemini = "gratis, ma con un limite di richieste al giorno"
+    if (finita := quota_finita_per_oggi()) is not None:
+        gemini += f"; adesso non disponibile: {finita}"
+    claude = "usano l'abbonamento Claude Pro dell'utente"
+    if not claude_code.installato():
+        claude += ", ma Claude Code non è ancora installato su questo computer"
+    return ("NON HO ANCORA COMINCIATO. Prima chiedi all'utente, in una frase, con quale modello vuole fare i "
+            f"compiti: Gemini ({gemini}), Claude Sonnet (veloce e preciso) oppure Claude Opus (il più "
+            f"potente, consuma di più i limiti); Claude Sonnet e Opus {claude}. Quando ha scelto, richiama "
+            "compiti_libro con gli stessi dati e 'modello' = gemini, claude_sonnet o claude_opus.")
 
 
 def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) -> str:
@@ -928,7 +1014,8 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) ->
         return "Sto già facendo dei compiti: aspetta che finisca quelli."
     try:
         percorso, riassunto = svolgi(prep.consegna, prep.materia, prep.giorno,
-                                     Lettore(prep.materia).pagina, avanzamento=avanzamento)
+                                     Lettore(prep.materia, prep.motore).pagina, avanzamento=avanzamento,
+                                     motore=prep.motore)
         apri_file(percorso)
         return riassunto + " L'ho aperto."
     except (CompitiError, LettoreError, RiassuntoError) as e:

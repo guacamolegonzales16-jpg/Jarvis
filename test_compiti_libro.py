@@ -358,13 +358,30 @@ registro: dict[str, list[str]] = {"matematica": [
 vero_registro = C.consegne_dal_registro
 C.consegne_dal_registro = lambda materia, giorno: registro.get(materia, [])  # type: ignore[assignment]
 p = C.prepara({"materia": "matematica", "giorno": "2026-09-18"})
+check("senza modello non comincia: chiede quale", isinstance(p, str) and "NON HO ANCORA COMINCIATO" in p
+      and "Gemini" in p and "Claude Sonnet" in p and "Claude Opus" in p, f"({p})")
+p = C.prepara({"materia": "matematica", "giorno": "2026-09-18", "modello": "gemini"})
 check("la consegna vera diventa 6 esercizi", isinstance(p, C.Preparato) and p.esercizi == 6, f"({p})")
-p = C.prepara({"materia": "fisica"})
+p = C.prepara({"materia": "fisica", "modello": "gemini"})
 check("compiti senza esercizi: lo dice, con il testo", isinstance(p, str) and "Ripetere moto" in p)
-p = C.prepara({"materia": "storia"})
+p = C.prepara({"materia": "storia", "modello": "gemini"})
 check("nessun compito: lo dice", isinstance(p, str) and "non ci sono compiti di storia" in p)
-p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3"})
+p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3", "modello": "gemini"})
 check("consegna dettata: il registro non serve", isinstance(p, C.Preparato) and p.esercizi == 3)
+for detto, atteso in (("claude", "claude_sonnet"), ("Claude Opus", "claude_opus"), ("sonnet", "claude_sonnet"),
+                      ("Gemini", "gemini"), ("", None), ("boh", None)):
+    check(f"modello detto «{detto}» → {atteso}", C.motore_detto(detto) == atteso)
+import actions.claude_code as CC  # noqa: E402
+
+vero_installato = CC.installato
+CC.installato = lambda: False  # type: ignore[assignment]
+p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3", "modello": "claude_sonnet"})
+check("Claude scelto ma non installato: lo dice, e come si installa", isinstance(p, str)
+      and "non è installato" in p and "install.ps1" in p, f"({p})")
+CC.installato = lambda: True  # type: ignore[assignment]
+p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3", "modello": "claude_opus"})
+check("Claude installato: si parte con quello scelto", isinstance(p, C.Preparato) and p.motore == "claude_opus")
+CC.installato = vero_installato  # type: ignore[assignment]
 check("senza materia: la chiede", C.prepara({}) == "Di quale materia sono i compiti?")
 C._in_corso.acquire()
 check("un compito alla volta", "Sto già facendo" in str(C.prepara({"materia": "matematica"})))
@@ -372,7 +389,7 @@ C._in_corso.release()
 import actions.riassunto as R  # noqa: E402
 
 R._FINITI_OGGI.update({m: time.monotonic() + 600 for m in R.MODELLI})
-p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3"})
+p = C.prepara({"materia": "matematica", "consegna": "pag 40 n 1-3", "modello": "gemini"})
 check("quota del giorno gia' finita: lo dice subito, senza sfogliare il libro",
       isinstance(p, str) and "quota gratuita di Gemini per oggi" in p and "torna" in p, f"({p})")
 R._FINITI_OGGI.clear()
@@ -463,6 +480,88 @@ check("tre richieste da 0,4 s in parallelo, non in fila", in_volo["massimo"] == 
 check("e il lavoro e' tutto", "3 esercizi su 3" in riassunto_insieme, f"({riassunto_insieme})")
 C.ESERCIZI_PER_RICHIESTA = 3
 C.genera = finto_genera  # type: ignore[assignment]
+
+
+print("--- 3h. con Claude al posto di Gemini ---")
+# Claude Code non ha lo schema JSON: riceve la forma della risposta in fondo
+# al messaggio, e le immagini come byte nel messaggio stesso.
+richieste_claude: list[tuple[list[Any], str]] = []
+
+
+def finto_claude(parti: list[Any], modello: str = "sonnet", timeout: float = 0) -> str:
+    richieste_claude.append((parti, modello))
+    immagini = [p for p in parti if isinstance(p, bytes)]
+    testo = parti[-1]
+    if immagini:
+        # Si traduce nella forma che il Gemini finto sa gia' leggere.
+        from google.genai import types as gt
+        risposta = finto_genera([*(gt.Part.from_bytes(data=i, mime_type="image/png") for i in immagini),
+                                 testo.split("\n\nRispondi SOLO")[0]])
+    else:
+        risposta = finto_genera(testo)
+    return "```json\n" + risposta + "\n```"          # con il blocco di codice, come a volte fa
+
+
+vero_chiedi = CC.chiedi
+CC.chiedi = finto_claude  # type: ignore[assignment]
+C.genera = lambda *a, **k: (_ for _ in ()).throw(AssertionError("Gemini non va usato"))  # type: ignore[assignment]
+fotografate.clear()
+chiamate.clear()
+percorso_c, riassunto_c = C.svolgi("pag 1118 n 286, 302 (metodo grafico), 323", "matematica", None, fotografa,
+                                   cartella=cartella, motore="claude_opus")
+testo_c = "\n".join(p.text for p in Document(str(percorso_c)).paragraphs)
+check("con Claude: tutto il lavoro, e nessuna richiesta a Gemini", "3 esercizi su 3" in riassunto_c,
+      f"({riassunto_c})")
+check("il modello scelto arriva a Claude Code", bool(richieste_claude) and all(m == "opus" for _, m in richieste_claude))
+check("le due pagine come immagini nel messaggio", sum(isinstance(p, bytes) for p in richieste_claude[0][0]) == 2)
+check("e la forma della risposta scritta in fondo", "Rispondi SOLO con un oggetto JSON" in richieste_claude[0][0][-1])
+check("anche con Claude il risultato e' quello del calcolo",
+      "Risultato: x < -2  oppure  -1 < x < 1  oppure  x > 2" in testo_c and "x > 1000" not in testo_c)
+
+
+def claude_al_limite(parti: list[Any], modello: str = "sonnet", timeout: float = 0) -> str:
+    if not any(isinstance(p, bytes) for p in parti):
+        raise CC.LimiteClaude("hai raggiunto il limite di utilizzo di Claude Pro")
+    return finto_claude(parti, modello)
+
+
+CC.chiedi = claude_al_limite  # type: ignore[assignment]
+C.ATTESE_MODELLI_OCCUPATI_S = (30.0,)
+inizio = time.monotonic()
+_, riassunto_limite = C.svolgi("pag 1118 n 286", "matematica", None, fotografa, cartella=cartella,
+                               motore="claude_sonnet")
+check("limite del Pro: nessuna attesa, e detto con l'alternativa", time.monotonic() - inizio < 5.0
+      and "limite di utilizzo di Claude Pro" in riassunto_limite and "con Gemini" in riassunto_limite,
+      f"({riassunto_limite})")
+C.ATTESE_MODELLI_OCCUPATI_S = ()
+CC.chiedi = vero_chiedi  # type: ignore[assignment]
+C.genera = finto_genera  # type: ignore[assignment]
+
+check("json dentro un blocco di codice", CC.json_da('Ecco:\n```json\n{"a": [1]}\n```') == {"a": [1]})
+riga = json.loads(CC.messaggio([b"\x89PNG", "leggi"]))
+check("il messaggio stream-json: immagine in base64, poi il testo",
+      riga["type"] == "user" and riga["message"]["content"][0]["type"] == "image"
+      and riga["message"]["content"][0]["source"]["media_type"] == "image/png"
+      and riga["message"]["content"][1] == {"type": "text", "text": "leggi"})
+check("limite del Pro riconosciuto", isinstance(CC._spiega("Claude AI usage limit reached|1726500000"),
+                                                CC.LimiteClaude))
+check("accesso mancante riconosciuto", isinstance(CC._spiega("Invalid API key · Please run /login"),
+                                                  CC.ClaudeNonDisponibile))
+env_prima = dict(__import__("os").environ)
+__import__("os").environ["ANTHROPIC_API_KEY"] = "sk-finta"
+check("la chiave API a consumo non passa a Claude Code", "ANTHROPIC_API_KEY" not in CC._ambiente())
+__import__("os").environ.clear()
+__import__("os").environ.update(env_prima)
+
+# Il pulsante del libro: Claude da' un punto in pixel, e diventa una frazione.
+vero_chiedi_json = C.chiedi_json
+C.chiedi_json = lambda motore, parti, *a, **k: {"schermata": "libreria", "punto": [392, 245]}  # type: ignore[assignment]
+stato = L.guarda(Image.new("RGB", (3136, 1960)), "matematica", "claude_sonnet")
+check("il punto di Claude sull'immagine rimpicciolita diventa il centro giusto",
+      stato.get("centro") == (0.25, 0.25), f"({stato.get('centro')})")
+C.chiedi_json = lambda motore, parti, *a, **k: {"schermata": "libreria", "pulsante": [200, 100, 300, 300]}  # type: ignore[assignment]
+check("e il riquadro di Gemini pure", L.guarda(Image.new("RGB", (800, 600)), "matematica").get("centro") == (0.2, 0.25))
+C.chiedi_json = vero_chiedi_json  # type: ignore[assignment]
 
 
 print("--- 4. quando il risultato del calcolo non passa ---")

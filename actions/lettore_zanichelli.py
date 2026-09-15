@@ -34,7 +34,6 @@ download del libro, niente estrazione dei contenuti protetti.
 from __future__ import annotations
 
 import io
-import json
 import subprocess
 import sys
 import time
@@ -311,22 +310,47 @@ def _schema_schermata(gt: Any) -> Any:
     }, required=["schermata"])
 
 
-def guarda(img: Any, materia: str) -> dict[str, Any]:
-    from google.genai import types as gt
+_ISTRUZIONI_SCHERMATA_PUNTO = """Questa e' la finestra dell'app laZ Ebook di Zanichelli,
+un'immagine larga {larga} e alta {alta} pixel. Dimmi:
+- 'schermata': "libreria" se mostra l'elenco dei libri con i pulsanti
+  LEGGI EBOOK, "lettore" se mostra le pagine di un libro aperto, "altro"
+  (accesso, caricamento, errori) altrimenti;
+- se e' la libreria: 'titoli' dei libri, e 'punto' = [x, y], il centro del
+  pulsante LEGGI EBOOK del libro di {materia} (il libro il cui titolo
+  corrisponde a quella materia), in pixel di questa immagine. Se nessun
+  libro e' di {materia}, punto null."""
 
-    from actions.compiti_libro import genera_paziente as genera
+_FORMA_SCHERMATA = '{"schermata": "libreria", "titoli": ["..."], "punto": [640, 480]}'
+
+
+def guarda(img: Any, materia: str, motore: str = "gemini") -> dict[str, Any]:
+    """Cosa mostra laZ Ebook. 'centro' = dove cliccare, in frazioni dell'immagine.
+
+    Gemini da' i riquadri in millesimi; Claude, abituato a usare il
+    computer, da' un punto in pixel dell'immagine che riceve — e le
+    immagini oltre 1568 pixel le rimpicciolisce da se', quindi gliela si
+    manda gia' di quella misura, per non sbagliare la scala.
+    """
+    from actions.compiti_libro import chiedi_json
 
     ridotta = img.copy()
-    ridotta.thumbnail((1600, 1600))
-    testo = genera([gt.Part.from_bytes(data=_png(ridotta), mime_type="image/png"),
-                    _ISTRUZIONI_SCHERMATA.format(materia=materia)],
-                   gt.GenerateContentConfig(response_mime_type="application/json",
-                                            response_schema=_schema_schermata(gt), temperature=0.0))
-    try:
-        dati = json.loads(testo)
-    except ValueError:
-        raise LettoreError("non riesco a capire cosa mostra laZ Ebook") from None
-    return dati if isinstance(dati, dict) else {}
+    if motore == "gemini":
+        ridotta.thumbnail((1600, 1600))
+        dati = chiedi_json(motore, [_png(ridotta), _ISTRUZIONI_SCHERMATA.format(materia=materia)],
+                           _schema_schermata, "", 0.0, veloce=True)
+        box = dati.get("pulsante")
+        if isinstance(box, list) and len(box) == 4:
+            ymin, xmin, ymax, xmax = (float(v) for v in box)
+            dati["centro"] = ((xmin + xmax) / 2000, (ymin + ymax) / 2000)
+        return dati
+    ridotta.thumbnail((1568, 1568))
+    dati = chiedi_json(motore, [_png(ridotta), _ISTRUZIONI_SCHERMATA_PUNTO.format(
+        materia=materia, larga=ridotta.width, alta=ridotta.height)], _schema_schermata, _FORMA_SCHERMATA,
+        0.0, veloce=True)
+    punto = dati.get("punto")
+    if isinstance(punto, list) and len(punto) == 2:
+        dati["centro"] = (float(punto[0]) / ridotta.width, float(punto[1]) / ridotta.height)
+    return dati
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -356,8 +380,9 @@ class Lettore:
     non va cercata di nuovo.
     """
 
-    def __init__(self, materia: str) -> None:
+    def __init__(self, materia: str, motore: str = "gemini") -> None:
         self.materia = materia
+        self.motore = motore
         self.h: int | None = None
         self._scatti: dict[int, bytes] = {}
 
@@ -365,7 +390,7 @@ class Lettore:
         h = self.h = avvia()
         prepara_finestra(h)
         img, _ = fotografa(h)
-        stato = guarda(img, self.materia)
+        stato = guarda(img, self.materia, self.motore)
         if stato.get("schermata") == "lettore":
             # Un libro e' gia' aperto, ma quale non si vede dalla barra:
             # si torna alla libreria e si apre quello giusto.
@@ -373,17 +398,16 @@ class Lettore:
             _clic(h, *TORNA_ALLA_LIBRERIA)
             _attendi_calma(h, prima, 6.0)
             img, _ = fotografa(h)
-            stato = guarda(img, self.materia)
+            stato = guarda(img, self.materia, self.motore)
         if stato.get("schermata") != "libreria":
             raise LettoreError("laZ Ebook non mostra la libreria: forse devi ancora fare l'accesso")
-        box = stato.get("pulsante")
-        if not box or len(box) != 4:
+        centro = stato.get("centro")
+        if not centro or not all(0.0 <= v <= 1.0 for v in centro):
             titoli = ", ".join(stato.get("titoli") or []) or "nessuno"
             raise LettoreError(f"nella libreria di laZ Ebook non vedo un libro di {self.materia} (ci sono: {titoli})")
-        ymin, xmin, ymax, xmax = (float(v) for v in box)
         s = _scala(h)
         prima = _pagine_ridotte(h)
-        _clic(h, (xmin + xmax) / 2000 * img.width / s, (ymin + ymax) / 2000 * img.height / s)
+        _clic(h, centro[0] * img.width / s, centro[1] * img.height / s)
         _attendi_calma(h, prima, ATTESA_LIBRO_S)
 
     def _scrivi_pagina(self, h: int, numero: int) -> bool:
