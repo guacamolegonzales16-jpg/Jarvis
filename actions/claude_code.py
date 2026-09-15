@@ -37,6 +37,15 @@ from actions.riassunto import ModelliOccupati, QuotaFinita, RiassuntoError
 
 TIMEOUT_S = 300
 
+# MISURATO il 2026-09-15 con Claude Code 2.1.272, accesso claude.ai:
+# l'avvio costa 3-4 secondi a richiesta (una domanda banale torna in 5,6 s);
+# le due pagine affiancate del libro lette con Sonnet, 11 s, tutti e sei
+# gli esercizi trascritti giusti e coincidenti con le soluzioni stampate;
+# tre svolgimenti in una richiesta, 22 s; il pulsante LEGGI EBOOK trovato
+# al primo colpo. Le opzioni qui sotto sono quelle accettate da quella
+# versione: --tools "" per non avere strumenti, --bare NO (salta le
+# credenziali salvate, quindi l'abbonamento).
+
 _SISTEMA = ("Sei un assistente che legge pagine di libri di scuola e scrive svolgimenti di esercizi. "
             "Rispondi sempre e solo con l'oggetto JSON richiesto, senza testo prima o dopo e senza "
             "blocchi di codice.")
@@ -108,7 +117,9 @@ def chiedi(parti: list[str | bytes], modello: str = "sonnet", timeout: float = T
     comando = [claude, "-p", "--model", modello,
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--system-prompt", _SISTEMA, "--tools", "", "--strict-mcp-config",
-               "--no-session-persistence"]
+               "--disable-slash-commands", "--no-session-persistence"]
+    # Non --bare, che pure avvierebbe prima: salta la lettura delle
+    # credenziali salvate, e quindi l'accesso con l'abbonamento Pro.
     with tempfile.TemporaryDirectory(prefix="void_claude_") as vuota:
         try:
             uscita = subprocess.run(comando, input=messaggio(parti) + "\n", capture_output=True, text=True,
