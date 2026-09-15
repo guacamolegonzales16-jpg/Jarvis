@@ -82,6 +82,9 @@ GIORNI_MASSIMI = 62
 # Quanto testo di un compito leggere. Certi docenti incollano la
 # consegna intera.
 CARATTERI_NOTA = 300
+# Una consegna scritta in Didattica e' il compito intero, non un
+# promemoria: le si lascia piu' spazio.
+CARATTERI_CONSEGNA = 800
 
 # Nel registro i compiti sono eventi d'agenda con questo codice; tutto
 # il resto sono annotazioni (e' li' che i docenti segnano le verifiche).
@@ -590,6 +593,13 @@ def _intervallo(dal: Any, al: Any, giorni: Any) -> tuple[date, date]:
         inizio, fine = fine, inizio
     if (fine - inizio).days > GIORNI_MASSIMI:
         fine = inizio + timedelta(days=GIORNI_MASSIMI)
+    # Il registro rifiuta con un 404 qualunque intervallo che esca
+    # dall'anno scolastico ("dates must be between 20260901 and
+    # 20270831"), e quel rifiuto sembrava un'API cambiata. Si resta
+    # dentro l'anno dell'ultimo giorno chiesto: chi il 3 settembre chiede
+    # "la settimana scorsa" vuole quello che c'e', non un errore.
+    primo_giorno = date(fine.year if fine.month >= 9 else fine.year - 1, 9, 1)
+    inizio = max(inizio, primo_giorno)
     return inizio, fine
 
 
@@ -599,8 +609,48 @@ def _agenda(inizio: date, fine: date) -> list[dict[str, Any]]:
     return list(_get(percorso).get("agenda") or [])
 
 
+def _con_consegne(eventi: list[dict[str, Any]], inizio: date, fine: date) -> list[dict[str, Any]]:
+    """Gli eventi dell'agenda, con il testo vero dei compiti.
+
+    Molti docenti non scrivono la consegna nell'agenda ma nella sezione
+    Didattica del registro: nell'agenda resta solo "ROSSI MARIO - Compiti
+    inseriti in Didattica", e V.O.I.D. sapeva dire che c'era un compito
+    ma non quale. Il testo sta in /homeworks, collegato all'evento da
+    homeworkId (= evtId del compito; verificato sul registro vero: stessa
+    materia, scadenza uguale al giorno in agenda).
+
+    Una richiesta in piu', e solo se nei giorni chiesti c'e' almeno un
+    compito collegato (il registro a volte manda anche eventi fuori
+    dall'intervallo, e quelli non devono costare una richiesta). Se
+    fallisce si torna al testo dell'agenda: un compito detto a meta' e'
+    meglio di nessun compito.
+    """
+    def nei_giorni(e: dict[str, Any]) -> bool:
+        g = _data(e.get("evtDatetimeBegin"))
+        return g is not None and inizio <= g <= fine
+
+    if not any(e.get("homeworkId") and nei_giorni(e) for e in eventi):
+        return eventi
+    try:
+        compiti = _get("/students/{id}/homeworks").get("items") or []
+    except ClasseVivaError:
+        return eventi
+    per_id = {c.get("evtId"): c for c in compiti if isinstance(c, dict)}
+    fuori = []
+    for e in eventi:
+        c = per_id.get(e.get("homeworkId")) if e.get("homeworkId") else None
+        if c is not None:
+            e = {**e,
+                 "consegna": c.get("homeworkDesc") or "",
+                 "fatto": bool(c.get("homeworkDone")),
+                 "file": len(c.get("teacherFiles") or []),
+                 "link": len(c.get("teacherLinks") or [])}
+        fuori.append(e)
+    return fuori
+
+
 def e_verifica(evento: dict[str, Any]) -> bool:
-    testo = _senza_accenti(str(evento.get("notes", "") or ""))
+    testo = _senza_accenti(_testo_evento(evento))
     return PAROLE_VERIFICA.search(testo) is not None
 
 
@@ -619,7 +669,7 @@ def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
         # Nell'agenda la materia a volte manca (le annotazioni generali):
         # se si chiede una materia, si guarda anche nel testo.
         if materia and not (materia_corrisponde(materia, e.get("subjectDesc"))
-                            or materia_corrisponde(materia, e.get("notes"))):
+                            or materia_corrisponde(materia, _testo_evento(e))):
             continue
         scelti.append((g, e))
 
@@ -635,17 +685,30 @@ def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
     righe = []
     giorno_corrente: date | None = None
     for g, e in scelti:
-        if g != giorno_corrente:
+        # Per un giorno solo il titolo lo dice gia': "Compiti per domani"
+        # seguito da "Domani:" si sentirebbe due volte.
+        if g != giorno_corrente and inizio != fine:
             righe.append(f"{giorno_detto(g).capitalize()}:")
             giorno_corrente = g
         materia_e = (nome_materia(e.get("subjectDesc")) if e.get("subjectDesc")
                      else str(e.get("authorName", "") or "").title() or "Annotazione")
-        testo = _pulisci(e.get("notes")) or "(senza descrizione)"
+        testo = _pulisci(_testo_evento(e), CARATTERI_CONSEGNA) or "(senza descrizione)"
         etichetta = ""
         if tipo == "agenda":
             etichetta = "compito: " if e.get("evtCode") == CODICE_COMPITI else "annotazione: "
-        righe.append(f"- {materia_e} — {etichetta}{testo}")
+        riga = f"- {materia_e} — {etichetta}{testo}"
+        allegati = [f"{n} {nome}" for n, nome in ((e.get("file", 0), "file"), (e.get("link", 0), "link")) if n]
+        if allegati:
+            riga += f" (il docente ha allegato {' e '.join(allegati)}: si aprono dal registro)"
+        if e.get("fatto"):
+            riga += " (già segnato come fatto)"
+        righe.append(riga)
     return f"{nome_tipo.capitalize()} {quando}:\n" + "\n".join(righe)
+
+
+def _testo_evento(e: dict[str, Any]) -> str:
+    """Il testo da dire: la consegna vera se c'e', altrimenti la nota."""
+    return str(e.get("consegna") or e.get("notes") or "")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -691,7 +754,8 @@ def classeviva_control(parameters: dict | None = None, response=None,
                 # sola ne farebbe perdere la meta'.
                 giorni = 21
             inizio, fine = _intervallo(args.get("dal"), args.get("al"), giorni)
-            return elenco_agenda(_agenda(inizio, fine), inizio, fine, tipo, materia)
+            eventi = _con_consegne(_agenda(inizio, fine), inizio, fine)
+            return elenco_agenda(eventi, inizio, fine, tipo, materia)
 
         if azione in ("stato", "status", "chi"):
             s = _sessione_valida()

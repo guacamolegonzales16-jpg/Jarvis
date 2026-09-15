@@ -96,6 +96,27 @@ AGENDA = [
     # come a volte fa quello vero con gli eventi a cavallo.
     {"evtId": 14, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(40)}T08:00:00+02:00",
      "subjectDesc": "FISICA", "notes": "Relazione laboratorio", "authorName": "NERI"},
+    # Come li scrivono i docenti che usano Didattica: nell'agenda solo il
+    # rimando, il testo vero sta in /homeworks (visto sul registro vero).
+    {"evtId": 15, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(2)}T08:00:00+02:00",
+     "subjectDesc": "LINGUA E LETTERATURA ITALIANA", "homeworkId": 555,
+     "notes": "MANGANO GABRIELLA - Compiti inseriti in Didattica", "authorName": "MANGANO GABRIELLA"},
+    {"evtId": 16, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(4)}T08:00:00+02:00",
+     "subjectDesc": "FISICA", "homeworkId": 556,
+     "notes": "COPPOLA SILVANA - Compiti inseriti in Didattica", "authorName": "COPPOLA SILVANA"},
+]
+
+COMPITI = [
+    {"evtId": 555, "evtCode": "NEWDC", "homeworkDesc": "Leggere il canto V dell'Inferno e fare la parafrasi",
+     "homeworkDone": False, "assignmentDate": g(0), "expiryDate": g(2), "subjectDesc": "ITALIANO",
+     "teacherFiles": [], "teacherLinks": []},
+    {"evtId": 556, "evtCode": "NEWDC", "homeworkDesc": "Prepararsi alla verifica sui vettori: pag. 40 n. 1-9",
+     "homeworkDone": True, "assignmentDate": g(0), "expiryDate": g(4), "subjectDesc": "FISICA",
+     "teacherFiles": [{"id": 1}, {"id": 2}], "teacherLinks": [{"url": "x"}]},
+    # Un compito che non e' nell'agenda chiesta: non deve comparire.
+    {"evtId": 999, "evtCode": "NEWDC", "homeworkDesc": "Compito di un altro periodo",
+     "homeworkDone": False, "assignmentDate": g(-30), "expiryDate": g(-25), "subjectDesc": "STORIA",
+     "teacherFiles": [], "teacherLinks": []},
 ]
 
 
@@ -111,6 +132,7 @@ class Registro:
         self.errore_server = False
         self.caduto = False
         self.choices = False
+        self.compiti_rotti = False
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         self.richieste.append(req)
@@ -149,6 +171,10 @@ class Registro:
             return httpx.Response(200, json={"grades": VOTI})
         if "/agenda/all/" in percorso:
             return httpx.Response(200, json={"agenda": AGENDA})
+        if percorso.endswith("/homeworks"):
+            if self.compiti_rotti:
+                return httpx.Response(500, text="errore")
+            return httpx.Response(200, json={"items": COMPITI})
         return httpx.Response(404)
 
 
@@ -327,6 +353,47 @@ for testo, atteso in (("Verifica scritta unità 3", True), ("Interrogazioni di s
 
 
 # ══════════════════════════════════════════════════════════════════════
+titolo("7b. Compiti scritti in Didattica")
+# Il guasto vero: "mi dice che ci sono compiti e di che materia, ma non
+# cosa c'e' scritto". Nell'agenda c'era solo il rimando.
+reg = nuovo_registro()
+out = detto(action="compiti")
+check("la consegna vera al posto del rimando",
+      "Leggere il canto V dell'Inferno e fare la parafrasi" in out
+      and "Compiti inseriti in Didattica" not in out, f"({out!r})")
+check("un compito fuori dall'agenda chiesta non compare", "altro periodo" not in out)
+check("gia' fatto: detto", "vettori: pag. 40 n. 1-9 (il docente ha allegato 2 file e 1 link" in out
+      and "(già segnato come fatto)" in out)
+check("i compiti scritti in agenda restano come prima", "Esercizi 4-12 pag. 88" in out)
+richieste_compiti = [r for r in reg.richieste if r.url.path.endswith("/homeworks")]
+check("una richiesta sola a /homeworks", len(richieste_compiti) == 1, f"({len(richieste_compiti)})")
+
+reg = nuovo_registro()
+out = detto(action="compiti", dal="domani", al="domani")
+check("nessun compito collegato: /homeworks non si chiede nemmeno",
+      not any(r.url.path.endswith("/homeworks") for r in reg.richieste))
+check("un giorno solo: niente 'Domani:' ripetuto", "Domani:" not in out and "per domani" in out, f"({out!r})")
+
+reg = nuovo_registro()
+reg.compiti_rotti = True
+out = detto(action="compiti")
+check("/homeworks guasto: resta il rimando, senza errori",
+      "Compiti inseriti in Didattica" in out and "Esercizi 4-12" in out and "errore" not in out.lower())
+
+reg = nuovo_registro()
+out = detto(action="verifiche")
+check("una verifica scritta nella consegna si trova", "verifica sui vettori" in out, f"({out!r})")
+out = detto(action="compiti", materia="italiano")
+check("filtro per materia anche sui compiti in Didattica", "canto V" in out and "vettori" not in out)
+
+check("intervallo a cavallo dell'estate: parte dal 1° settembre",
+      CV._intervallo("2026-08-25", "2026-09-20", "") == (date(2026, 9, 1), date(2026, 9, 20)))
+check("anche l'anno dopo", CV._intervallo("2027-08-30", "2027-09-03", "")[0] == date(2027, 9, 1))
+check("un intervallo dentro l'anno resta com'è",
+      CV._intervallo("2026-10-01", "2026-10-05", "") == (date(2026, 10, 1), date(2026, 10, 5)))
+
+
+# ══════════════════════════════════════════════════════════════════════
 titolo("8. Quando va storto")
 reg = nuovo_registro()
 cfg["classeviva_password"] = "sbagliata"
@@ -359,7 +426,7 @@ check("la password non compare mai in quello che V.O.I.D. legge",
 
 reg = nuovo_registro()
 st = CV.stato()
-check("stato: entra e conta", st["accesso"] and st["voti"] == len(VOTI) and st["compiti"] == 2,
+check("stato: entra e conta", st["accesso"] and st["voti"] == len(VOTI) and st["compiti"] == 4,
       f"({st})")
 
 
