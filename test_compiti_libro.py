@@ -288,6 +288,24 @@ inizio = time.monotonic()
 L._attendi_calma(1, VECCHIA, L.ATTESA_PAGINA_S)
 check("finché lo schermo si muove si aspetta", time.monotonic() - inizio > 8 * L.PASSO_S + L.CALMA_S - 0.1,
       f"({time.monotonic() - inizio:.2f}s)")
+# Il guasto vero: aprendo il libro, uno schermo bianco fermo per un secondo
+# sembrava la pagina pronta. Con pagine=True si aspettano le pagine vere.
+rng = np.random.default_rng(1)
+TESTO_A = rng.integers(0, 255, (40, 60, 3)).astype(np.int16)
+TESTO_B = rng.integers(0, 255, (40, 60, 3)).astype(np.int16)
+BIANCO = np.full((40, 60, 3), 255, dtype=np.int16)
+check("uno schermo tutto bianco è vuoto, delle pagine no", L.vuota(BIANCO) and not L.vuota(TESTO_A))
+schermo_che([TESTO_A, *([BIANCO] * 12), TESTO_B])
+inizio = time.monotonic()
+L._attendi_calma(1, TESTO_A, L.ATTESA_PAGINA_S)
+check("senza pagine=True il bianco fermo sembra pronto", time.monotonic() - inizio < 1.5)
+schermo_che([TESTO_A, *([BIANCO] * 12), TESTO_B])
+inizio = time.monotonic()
+pronta = L._attendi_calma(1, TESTO_A, L.ATTESA_PAGINA_S, pagine=True)
+check("con pagine=True si aspetta che il libro compaia", pronta and time.monotonic() - inizio > 12 * L.PASSO_S,
+      f"({time.monotonic() - inizio:.2f}s)")
+schermo_che([TESTO_A, BIANCO])
+check("e se resta bianco, non è cambiata", not L._attendi_calma(1, TESTO_A, 1.0, pagine=True))
 L._pagine_ridotte = vero_ridotte  # type: ignore[assignment]
 
 
@@ -335,6 +353,18 @@ if sys.platform == "win32":
         stato_finto["sotto"] = LAZ
         L._clic(LAZ, *L.CAMPO_PAGINA)
         check("libera: il clic parte, nel punto giusto", clic_fatti == [L.CAMPO_PAGINA], f"({clic_fatti})")
+        vero_clic = pyautogui.click
+
+        def mouse_in_angolo(x: int, y: int) -> None:
+            raise pyautogui.FailSafeException("angolo")
+
+        pyautogui.click = mouse_in_angolo  # type: ignore[assignment]
+        try:
+            L._clic(LAZ, *L.CAMPO_PAGINA)
+            check("mouse nell'angolo: si ferma con una frase", False)
+        except L.LettoreError as e:
+            check("mouse nell'angolo: si ferma con una frase", "angolo dello schermo" in str(e), f"({e})")
+        pyautogui.click = vero_clic  # type: ignore[assignment]
         stato_finto["davanti"] = LAZ2      # il libro aperto in un'altra finestra dell'app
         check("un'altra finestra di laZ Ebook davanti: va bene, e' sempre lei", L.nostra(LAZ))
         stato_finto["sotto"] = LAZ2

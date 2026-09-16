@@ -211,5 +211,110 @@ if sys.platform == "win32":
     finally:
         win32gui.ClientToScreen, win32gui.GetClientRect, win32gui.GetWindowRect, L._scala = veri  # type: ignore[assignment]
 
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 6. dall'app aperta alla libreria ---")
+# Il guasto vero del 2026-09-16: "ogni volta che void apre l'app non trova
+# il libro e dice che devo ancora fare l'accesso". Prima si guardava una
+# volta sola, e tutto cio' che non era libreria o lettore era "accesso".
+check("stati detti a parole diverse", [L.normalizza_schermata(x) for x in
+      ("Libreria", "la libreria dei libri", "LETTORE", "schermata di login", "Caricamento...", "boh")]
+      == ["libreria", "libreria", "lettore", "accesso", "caricamento", "altro"])
+check("chiudere un avviso: si", all(L.uscita_sicura(x) for x in ("Chiudi", "X", "OK", "Ho capito", "Indietro")))
+check("ma mai uscire, eliminare o comprare", not any(L.uscita_sicura(x) for x in
+      ("Esci", "Logout", "Elimina libro", "Acquista", "Aggiorna ora", "", None)))
+
+if sys.platform == "win32":
+    import win32gui  # noqa: E402
+    from PIL import Image  # noqa: E402
+
+    clic: list[tuple[int, int]] = []
+    schermate: list[dict[str, Any]] = []
+    FINTA = 777
+    veri_l = {n: getattr(L, n) for n in ("avvia", "prepara_finestra", "_attendi_calma", "fotografa", "guarda",
+                                         "_clic_schermo", "_pagine_ridotte", "finestre", "PAUSA_CARICAMENTO_S",
+                                         "CARTELLA_DIAGNOSI", "punto_sullo_schermo")}
+    vero_rect, vero_davanti = win32gui.GetWindowRect, win32gui.GetForegroundWindow
+    L.avvia = lambda app=None: FINTA  # type: ignore[assignment]
+    L.prepara_finestra = lambda h, app=None: None  # type: ignore[assignment]
+    L._attendi_calma = lambda h, prima, massimo, app=None, pagine=False: True  # type: ignore[assignment]
+    L.fotografa = lambda h, app=None: (Image.new("RGB", (1000, 500)), (0, 0))  # type: ignore[assignment]
+    L._clic_schermo = lambda h, x, y, app=None: clic.append((x, y))  # type: ignore[assignment]
+    L._pagine_ridotte = lambda h, app=None: None  # type: ignore[assignment]
+    L.finestre = lambda app=None: [FINTA]  # type: ignore[assignment]
+    L.punto_sullo_schermo = lambda h, punto: (30, 54)  # type: ignore[assignment]
+    L.PAUSA_CARICAMENTO_S = 0.0
+    L.CARTELLA_DIAGNOSI = Path(tempfile.mkdtemp(prefix="void_test_diagnosi_"))
+    win32gui.GetWindowRect = lambda h: (0, 0, 1000, 500)  # type: ignore[assignment]
+    win32gui.GetForegroundWindow = lambda: FINTA  # type: ignore[assignment]
+
+    def in_fila(*stati: dict[str, Any]) -> None:
+        schermate[:] = list(stati)
+        clic.clear()
+        L.guarda = lambda img, materia, motore="gemini", app=None: schermate.pop(0) if len(schermate) > 1 \
+            else schermate[0]  # type: ignore[assignment]
+
+    LIBRERIA = {"schermata": "libreria", "descrizione": "i libri", "centro": (0.5, 0.2), "titoli": ["Noi e la letteratura"]}
+    try:
+        in_fila({"schermata": "caricamento", "descrizione": "logo"}, LIBRERIA)
+        L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+        check("app ancora in caricamento: aspetta, poi apre il libro", clic == [(500, 100)], f"({clic})")
+
+        in_fila({"schermata": "lettore", "descrizione": "un libro aperto"}, LIBRERIA)
+        L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+        check("un libro già aperto: torna alla libreria e apre quello giusto", clic == [(30, 54), (500, 100)],
+              f"({clic})")
+
+        in_fila({"schermata": "altro", "descrizione": "avviso novità", "centro_uscita": (0.9, 0.1),
+                 "etichetta": "Chiudi"}, LIBRERIA)
+        L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+        check("un avviso davanti: lo chiude e va avanti", clic == [(900, 50), (500, 100)], f"({clic})")
+
+        in_fila({"schermata": "altro", "descrizione": "profilo utente", "centro_uscita": (0.9, 0.1),
+                 "etichetta": "Esci"}, LIBRERIA)
+        L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+        check("un pulsante Esci proposto: non lo clicca, riguarda", clic == [(500, 100)], f"({clic})")
+
+        # L'app gia' aperta, su un altro libro: prima si passa dalla
+        # libreria, poi si scrive la pagina.
+        in_fila({"schermata": "lettore", "descrizione": "un altro libro"}, LIBRERIA)
+        gia_aperta = L.Lettore("letteratura", "claude_sonnet")
+        gia_aperta._scrivi_pagina = lambda h, n: True  # type: ignore[method-assign]
+        png = gia_aperta.pagina(9)
+        check("app già aperta: passa dalla libreria prima di cercare la pagina", clic == [(30, 54), (500, 100)]
+              and png is not None, f"({clic})")
+        clic.clear()
+        gia_aperta.pagina(11)
+        check("e per la pagina dopo non ci ritorna", clic == [], f"({clic})")
+
+        in_fila({"schermata": "accesso", "descrizione": "email e password"})
+        try:
+            L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+            check("il modulo di accesso vero: lo dice", False)
+        except L.LettoreError as e:
+            check("il modulo di accesso vero: lo dice", "chiede di fare l'accesso" in str(e) and clic == [], f"({e})")
+
+        in_fila({"schermata": "altro", "descrizione": "una pagina di impostazioni"})
+        try:
+            L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+            check("schermata mai vista: si arrende dicendo cosa vede", False)
+        except L.LettoreError as e:
+            check("schermata mai vista: si arrende dicendo cosa vede, e non parla di accesso",
+                  "vedo: una pagina di impostazioni" in str(e) and "accesso" not in str(e), f"({e})")
+            check("e lascia la fotografia per capire", len(list(L.CARTELLA_DIAGNOSI.glob("*.png"))) == 1
+                  and len(list(L.CARTELLA_DIAGNOSI.glob("*.json"))) == 1)
+
+        in_fila({"schermata": "libreria", "descrizione": "i libri", "centro": None, "titoli": ["Chimica più"]})
+        try:
+            L.Lettore("letteratura", "claude_sonnet")._apri_libro()
+            check("libreria senza il libro della materia: lo dice", False)
+        except L.LettoreError as e:
+            check("libreria senza il libro della materia: lo dice", "non vedo un libro di letteratura" in str(e)
+                  and "Chimica più" in str(e))
+    finally:
+        for nome, valore in veri_l.items():
+            setattr(L, nome, valore)
+        win32gui.GetWindowRect, win32gui.GetForegroundWindow = vero_rect, vero_davanti  # type: ignore[assignment]
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
