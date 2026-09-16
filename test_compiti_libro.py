@@ -241,7 +241,7 @@ C.genera = finto_genera  # type: ignore[assignment]
 
 
 print("--- 3c. le pagine affiancate del lettore ---")
-import actions.lettore_zanichelli as L  # noqa: E402
+import actions.lettore_libri as L  # noqa: E402
 from PIL import Image  # noqa: E402
 
 schermo = Image.new("RGB", (2560, 1440), "white")
@@ -268,7 +268,7 @@ vero_ridotte = L._pagine_ridotte
 def schermo_che(sequenza: list[Any]) -> None:
     """Lo schermo mostra in fila le immagini date, poi resta sull'ultima."""
     coda = list(sequenza)
-    L._pagine_ridotte = lambda h: coda.pop(0) if len(coda) > 1 else coda[0]  # type: ignore[assignment]
+    L._pagine_ridotte = lambda h, app=None: coda.pop(0) if len(coda) > 1 else coda[0]  # type: ignore[assignment]
 
 
 schermo_che([VECCHIA, VECCHIA, NUOVA])
@@ -314,7 +314,7 @@ if sys.platform == "win32":
     pyautogui.click = lambda x, y: clic_fatti.append((x, y))  # type: ignore[assignment]
     pyautogui.typewrite = lambda t, interval=0.0: tasti.append(t)  # type: ignore[assignment]
     pyautogui.press = lambda t: tasti.append(t)  # type: ignore[assignment]
-    L._porta_davanti = lambda h: None  # type: ignore[assignment]   # Windows che rifiuta
+    L._porta_davanti = lambda h, app=None: None  # type: ignore[assignment]   # Windows che rifiuta
     try:
         try:
             L._clic(LAZ, *L.CAMPO_PAGINA)

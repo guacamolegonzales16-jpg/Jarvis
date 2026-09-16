@@ -369,6 +369,7 @@ _SINONIMI = {
     "tecnologia": ("tecnolog",),
     "scienze": ("scienz",),
     "lettere": ("italian", "letter"),
+    "letteratura": ("italian", "letter"),
 }
 
 _VUOTE = {"di", "e", "la", "il", "lo", "le", "del", "della", "in", "ed"}

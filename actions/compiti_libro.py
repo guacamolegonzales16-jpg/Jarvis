@@ -1014,7 +1014,7 @@ def domanda_modello() -> str:
 
 def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) -> str:
     """La parte lenta: sfoglia, risolve, scrive e apre il file. Il riassunto da dire."""
-    from actions.lettore_zanichelli import Lettore, LettoreError
+    from actions.lettore_libri import Lettore, LettoreError
 
     if not _in_corso.acquire(blocking=False):
         return "Sto già facendo dei compiti: aspetta che finisca quelli."

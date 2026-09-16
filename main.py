@@ -102,6 +102,8 @@ from actions.riassunto         import prepara as riassunto_prepara
 from actions.compiti_libro     import esegui as compiti_esegui
 from actions.compiti_libro     import prepara as compiti_prepara
 from actions.compiti_libro     import MOTORI as C_MOTORI
+from actions.studio_libro      import esegui as studio_esegui
+from actions.studio_libro      import prepara as studio_prepara
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
@@ -938,6 +940,52 @@ TOOL_DECLARATIONS = [
                 },
             },
             "required": []
+        }
+    },
+    {
+        "name": "studio_libro",
+        "description": (
+            "Fa il riassunto e la spiegazione delle PAGINE DA STUDIARE sul libro "
+            "digitale (letteratura italiana: app myBSmart) e scrive gli appunti "
+            "in un file Word, che poi apre. Usa questo tool per 'fammi il "
+            "riassunto delle pagine di italiano per domani', 'spiegami le pagine "
+            "180-185 di letteratura', 'riassumi quello che devo studiare'. Prende "
+            "da solo le pagine dal registro ClasseViva (non chiamare prima "
+            "classeviva). Per gli ESERCIZI da svolgere usa compiti_libro.\n"
+            "PRIMA DI COMINCIARE chiedi all'utente con quale modello: Gemini "
+            "(gratis, limite giornaliero), Claude Sonnet o Claude Opus (usano il "
+            "suo abbonamento Claude Pro). Se non l'ha detto, chiama senza "
+            "'modello': il tool non comincia e ti dice cosa chiedere.\n"
+            "Il tool risponde subito; gli appunti arrivano dopo in un messaggio "
+            "che comincia con [STUDIO]. Nel frattempo di' UNA frase breve, e "
+            "chiedi di non usare mouse e tastiera per mezzo minuto."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "materia": {
+                    "type": "STRING",
+                    "description": "La materia, come la dice l'utente ('italiano', 'letteratura').",
+                },
+                "giorno": {
+                    "type": "STRING",
+                    "description": "Giorno di consegna, AAAA-MM-GG. Vuoto = i prossimi 7 giorni.",
+                },
+                "pagine": {
+                    "type": "STRING",
+                    "description": "Solo se l'utente dice le pagine: '180-185', 'pag 9 e 10'. Vuoto = dal registro.",
+                },
+                "domanda": {
+                    "type": "STRING",
+                    "description": "Se l'utente chiede di spiegare qualcosa di preciso su quelle pagine.",
+                },
+                "modello": {
+                    "type": "STRING",
+                    "enum": ["gemini", "claude_sonnet", "claude_opus"],
+                    "description": "Il modello scelto dall'utente. Mai sceglierlo tu: se non l'ha detto, lascialo vuoto.",
+                },
+            },
+            "required": ["materia"]
         }
     },
     {
@@ -2190,6 +2238,34 @@ class VoidLive:
                         "dell'utente: che li stai facendo, e che per circa un minuto non usi "
                         "mouse e tastiera mentre sfogli il libro. Il risultato arriva nel "
                         "messaggio [COMPITI]: non anticipare niente."
+                    )
+            elif name == "studio_libro":
+                # Due tempi, come i compiti: quali pagine si sa subito, gli
+                # appunti costano mezzo minuto e arrivano in sottofondo.
+                preparato_s = await loop.run_in_executor(None, lambda: studio_prepara(args))
+                if isinstance(preparato_s, str):
+                    result = preparato_s
+                else:
+                    pagine_dette = f"{preparato_s.pagine[0]}-{preparato_s.pagine[-1]}"
+                    self.ui.write_log(f"[Studio] {preparato_s.materia}: pag {pagine_dette}")
+
+                    async def _studio(preparato=preparato_s):
+                        testo = await loop.run_in_executor(
+                            None, lambda: studio_esegui(
+                                preparato, avanzamento=lambda s: self.ui.write_log(f"[Studio] {s}")))
+                        self.ui.show_content(f"STUDIO — {preparato.materia}", testo)
+                        if self.session:
+                            try:
+                                await self.session.send_realtime_input(text=f"[STUDIO] {testo}")
+                            except Exception as e:
+                                print(f"[Studio] invio fallito: {e}")
+
+                    in_sottofondo(_studio(), "studio-libro")
+                    result = (
+                        f"Comincio con {C_MOTORI.get(preparato_s.motore, preparato_s.motore)}: pagine "
+                        f"{pagine_dette} di {preparato_s.materia}. Di' subito UNA frase breve nella lingua "
+                        "dell'utente: che stai leggendo le pagine, e che per mezzo minuto non usi mouse e "
+                        "tastiera. Gli appunti arrivano nel messaggio [STUDIO]: non anticipare niente."
                     )
             elif name == "riassumi":
                 # Due tempi, come le analitiche di TikTok. Capire cosa c'e'

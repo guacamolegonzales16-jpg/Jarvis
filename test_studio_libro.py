@@ -1,0 +1,198 @@
+"""
+test_studio_libro.py
+---------------------
+Lo studio dal libro senza libro e senza modello: le pagine sono byte finti,
+le risposte del modello sono scritte qui, il file Word si scrive davvero in
+una cartella temporanea.
+
+Le consegne sono quelle vere del registro, compresa la trappola: sotto la
+materia di italiano il professore scrive anche i compiti di latino.
+
+Uso:
+    python test_studio_libro.py
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import actions.lettore_libri as L
+import actions.studio_libro as S
+from core.console import assicura_utf8
+
+assicura_utf8()
+
+ok = fail = 0
+
+
+def check(label: str, cond: bool, extra: str = "") -> None:
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 1. quali pagine ---")
+casi = [
+    ("Italiano: studiare da pag3 a pag5  ( vedi whatsapp)", [3, 4, 5]),
+    ("Italiano: studiare da pag 9 a pag 12. La nascita della borghesia mercantile", [9, 10, 11, 12]),
+    ("pagg. 180-185", [180, 181, 182, 183, 184, 185]),
+    ("pag 180, 182 e 184", [180, 182, 184]),
+    ("dalla pagina 40 alla 43", [40, 41, 42, 43]),
+    ("leggere p. 7 e ripassare pp. 20/21", [7, 20, 21]),
+    ("Ripetere il moto uniforme", []),
+]
+for testo, attese in casi:
+    check(f"«{testo[:45]}»", S.pagine_da_studiare(testo) == attese, f"({S.pagine_da_studiare(testo)})")
+check("un intervallo assurdo non diventa cento pagine", S.pagine_da_studiare("pag 1-900") == [])
+check("latino sotto italiano: scartato", not S.della_materia("Latino: ripetere tutti i tempi", "italiano"))
+check("italiano: tenuto", S.della_materia("Italiano: studiare da pag 9 a pag 12", "letteratura"))
+check("senza etichetta: tenuto", S.della_materia("studiare da pag 9 a pag 12", "italiano"))
+check("letteratura su myBSmart", L.app_per_materia("Letteratura italiana") is L.BSMART
+      and L.app_per_materia("italiano") is L.BSMART)
+check("matematica su laZ Ebook", L.app_per_materia("matematica") is L.LAZ)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 2. prepara ---")
+registro = ["Italiano: studiare da pag3 a pag5  ( vedi whatsapp)", "Latino: ripetere tutti i tempi ed i modi verbali",
+            "Italiano: studiare da pag 9 a pag 12. La nascita della borghesia mercantile"]
+S.consegne_dal_registro = lambda materia, giorno: list(registro)  # type: ignore[assignment]
+p = S.prepara({"materia": "italiano"})
+check("senza modello non comincia: chiede quale", isinstance(p, str) and "studiare le pagine" in p
+      and "studio_libro" in p and "compiti_libro" not in p, f"({p})")
+p = S.prepara({"materia": "italiano", "modello": "gemini"})
+check("dal registro: le pagine di italiano, non il latino", isinstance(p, S.Preparato)
+      and p.pagine == [3, 4, 5, 9, 10, 11, 12] and "Latino" not in p.consegna, f"({p})")
+p = S.prepara({"materia": "italiano", "modello": "gemini", "pagine": "180-183", "domanda": "chi era Beatrice?"})
+check("pagine dette a voce, anche solo numeri", isinstance(p, S.Preparato) and p.pagine == [180, 181, 182, 183]
+      and p.domanda == "chi era Beatrice?" and p.consegna == "")
+p = S.prepara({"materia": "italiano", "modello": "gemini", "pagine": "1-60"})
+check("troppe pagine: chiede quali", isinstance(p, str) and "troppe" in p)
+registro[:] = ["Latino: ripetere tutti i tempi"]
+p = S.prepara({"materia": "italiano", "modello": "gemini"})
+check("solo latino nel registro: nessuna pagina di italiano", isinstance(p, str) and "non ci sono pagine" in p, f"({p})")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 3. gli appunti ---")
+richieste: list[tuple[list[Any], str]] = []
+in_volo = {"ora": 0, "massimo": 0}
+blocco = threading.Lock()
+
+
+def finto_chiedi(motore: str, parti: list[Any], schema: Any, forma: str, temperatura: float, veloce: bool,
+                 alta_risoluzione: bool = False) -> dict[str, Any]:
+    with blocco:
+        richieste.append((parti, motore))
+        in_volo["ora"] += 1
+        in_volo["massimo"] = max(in_volo["massimo"], in_volo["ora"])
+    time.sleep(0.2)
+    with blocco:
+        in_volo["ora"] -= 1
+    immagini = [p for p in parti if isinstance(p, bytes)]
+    lette = [p.decode().split()[-1] for p in immagini]
+    sezioni = [{"titolo": f"Paragrafo {n}", "pagine": n, "riassunto": f"Riassunto della pagina {n}.",
+                "concetti": [f"concetto {n}"]} for n in lette]
+    return {"pagine_lette": lette, "titolo": "L'età comunale", "riassunto": "Il riassunto di tutto.",
+            "sezioni": sezioni, "spiegazione": "La spiegazione semplice.",
+            "parole": [{"parola": "podestà", "significato": "magistrato forestiero"}],
+            "domande": [{"domanda": "Che cos'è il Comune?", "risposta": "Una città che si governa da sé."}]}
+
+
+S.chiedi_json = finto_chiedi  # type: ignore[assignment]
+immagini = {n: f"pagina {n}".encode() for n in (9, 10, 11, 12)}
+ap = S.scrivi_appunti(immagini, "italiano", "claude_sonnet", "studiare da pag 9 a pag 12")
+check("quattro pagine: una richiesta sola, che scrive tutto", len(richieste) == 1 and bool(ap.domande)
+      and bool(ap.spiegazione) and len(ap.sezioni) == 4, f"({len(richieste)} richieste)")
+check("le immagini in ordine, ognuna col suo numero", [p for p in richieste[0][0] if isinstance(p, str)][:2]
+      == ["Immagine 1: pagina 9.", "Immagine 2: pagina 10."])
+check("il modello scelto arriva", richieste[0][1] == "claude_sonnet")
+check("regole sul copiare", "non ricopiare il libro" in richieste[0][0][-1])
+
+richieste.clear()
+molte = {n: f"pagina {n}".encode() for n in range(100, 114)}
+ap = S.scrivi_appunti(molte, "italiano", "gemini")
+check("quattordici pagine: tre gruppi in parallelo, poi la sintesi", len(richieste) == 4
+      and in_volo["massimo"] == 3 and len(ap.sezioni) == 14, f"({len(richieste)} richieste, {in_volo['massimo']} insieme)")
+check("la sintesi riceve gli appunti, non le immagini", not any(isinstance(p, bytes) for p in richieste[-1][0])
+      and "Riassunto della pagina 113" in richieste[-1][0][-1])
+
+
+def pagina_sbagliata(motore: str, parti: list[Any], *a: Any, **k: Any) -> dict[str, Any]:
+    return {"pagine_lette": ["9", "14"], "riassunto": "x", "sezioni": []}
+
+
+S.chiedi_json = pagina_sbagliata  # type: ignore[assignment]
+try:
+    S.scrivi_appunti({9: b"a", 10: b"b"}, "italiano", "gemini")
+    check("la fotografia mostra un'altra pagina: ci si ferma", False)
+except S.StudioError as e:
+    check("la fotografia mostra un'altra pagina: ci si ferma", "pagina 14, non 10" in str(e), f"({e})")
+S.chiedi_json = finto_chiedi  # type: ignore[assignment]
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 4. dal libro al file ---")
+cartella = Path(tempfile.mkdtemp(prefix="void_test_studio_"))
+fotografate: list[int] = []
+
+
+def fotografa(n: int) -> bytes | None:
+    fotografate.append(n)
+    return None if n == 12 else f"pagina {n}".encode()
+
+
+percorso, ap = S.studia([9, 10, 11, 12], "italiano", "gemini", fotografa, consegna="studiare da pag 9 a pag 12",
+                        domanda="cos'è il podestà?", cartella=cartella)
+from docx import Document  # noqa: E402
+
+testo = "\n".join(p.text for p in Document(str(percorso)).paragraphs)
+check("il file c'è, col nome delle pagine", percorso.exists() and "pag 9-12" in percorso.name, f"({percorso.name})")
+check("la pagina che non si vede è detta", ap.mancanti == [12] and "pagine 12: studiale dal libro" in testo)
+check("le sezioni, le parole e le domande", "Paragrafo 9" in testo and "podestà: magistrato" in testo
+      and "Che cos'è il Comune?" in testo)
+check("la domanda dell'utente ha il suo titolo", "La tua domanda: cos'è il podestà?" in testo)
+voce = S.testo_per_la_voce(ap, percorso)
+check("per la voce: riassunto, risposta, pagine mancanti, file", "RIASSUNTO: Il riassunto di tutto." in voce
+      and "RISPOSTA ALLA DOMANDA" in voce and "Pagine non lette: 12" in voce and percorso.name in voce)
+secondo, _ = S.studia([9], "italiano", "gemini", fotografa, cartella=cartella)
+check("un secondo file non sovrascrive", secondo != percorso and percorso.exists())
+try:
+    S.studia([1, 2], "italiano", "gemini", lambda n: None, cartella=cartella)
+    check("nessuna pagina visibile: errore chiaro", False)
+except S.StudioError as e:
+    check("nessuna pagina visibile: errore chiaro", "non riesco a vedere" in str(e))
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 5. dove clicca in myBSmart ---")
+if sys.platform == "win32":
+    import win32gui  # noqa: E402
+
+    veri = (win32gui.ClientToScreen, win32gui.GetClientRect, win32gui.GetWindowRect, L._scala)
+    # Le misure vere del 2026-09-16, finestra a schermo intero.
+    win32gui.ClientToScreen = lambda h, p: (0 + p[0], 23 + p[1])  # type: ignore[assignment]
+    win32gui.GetClientRect = lambda h: (0, 0, 2560, 1417)  # type: ignore[assignment]
+    win32gui.GetWindowRect = lambda h: (-8, -8, 2568, 1448)  # type: ignore[assignment]
+    L._scala = lambda h: 1.0  # type: ignore[assignment]
+    try:
+        campo = L.punto_sullo_schermo(1, L.BSMART.campo_pagina)
+        check("il riquadro della pagina: in fondo a sinistra, dove l'ho cliccato", campo == (102, 1416), f"({campo})")
+        freccia = L.punto_sullo_schermo(1, L.BSMART.torna_alla_libreria)
+        check("la freccia della libreria: in alto a sinistra", freccia == (30, 54), f"({freccia})")
+        check("laZ Ebook resta com'era", L.punto_sullo_schermo(1, L.LAZ.campo_pagina) == (497, 104))
+    finally:
+        win32gui.ClientToScreen, win32gui.GetClientRect, win32gui.GetWindowRect, L._scala = veri  # type: ignore[assignment]
+
+print(f"\n{ok} superati, {fail} falliti")
+sys.exit(1 if fail else 0)
