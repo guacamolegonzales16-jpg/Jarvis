@@ -30,6 +30,7 @@ Gemini ogni richiesta conta, e in parallelo si aspetta meno.
 
 from __future__ import annotations
 
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -105,31 +106,51 @@ def della_materia(testo: str, materia: str) -> bool:
 #  2. Gli appunti
 # ══════════════════════════════════════════════════════════════════════
 
+# SPIEGAZIONI DETTAGLIATE
+# La prima versione chiedeva "la spiegazione semplice dei punti piu'
+# difficili": ne usciva un paragrafo solo, e l'utente ha chiesto
+# spiegazioni "un po' piu' dettagliate". Ora ci sono una spiegazione
+# generale di piu' paragrafi e gli approfondimenti, uno per punto
+# difficile, con il perche', un esempio e l'errore da evitare. Il contesto
+# che il modello conosce e il libro non dice e' ammesso — spiega meglio —
+# ma va distinto da quello che c'e' scritto nelle pagine.
 _REGOLE = """Regole:
 - scrivi in italiano, con parole tue, per uno studente di liceo che deve
-  studiare queste pagine: chiaro, preciso, senza giri di parole;
+  studiare queste pagine e poi esserne interrogato: chiaro, preciso e
+  DETTAGLIATO. Non limitarti a elencare: spiega i perche', le cause e le
+  conseguenze, i collegamenti fra le cose;
+- puoi aggiungere contesto che conosci (storia, altri autori, significato
+  delle parole) quando aiuta a capire, ma senza contraddire il libro e
+  dicendo che e' un'aggiunta ("in piu' del libro: ...");
 - non ricopiare il libro: le citazioni restano brevi (un verso, una frase)
   e solo quando servono a spiegare;
 - se una parte non si legge o manca, dillo invece di inventare;
 - niente markdown, niente asterischi."""
 
-_ISTRUZIONI_TUTTO = """Queste sono le fotografie delle pagine {pagine} del libro di {materia}
+# Le parti di una richiesta. Ogni parte chiede solo i suoi campi, e le
+# parti partono insieme (vedi _PARTI).
+_CAMPI = {
+    "pagine_lette": """- 'pagine_lette': per ogni immagine, il numero di pagina stampato (vuoto se
+  non si legge);""",
+    "titolo": "- 'titolo': l'argomento delle pagine, in poche parole;",
+    "riassunto": "- 'riassunto': il riassunto di tutto, 12-20 frasi;",
+    "sezioni": """- 'sezioni': una per ogni paragrafo o testo del libro, con 'titolo',
+  'pagine' (per esempio "9-10"), 'riassunto' (6-10 frasi, con i fatti, le
+  date, i nomi e i perche' che il libro da') e 'concetti' (i concetti
+  chiave, ognuno una frase completa che si capisce da sola);""",
+    "parole": """- 'parole': le parole e i termini da sapere, con il significato spiegato
+  bene (una o due frasi, non un sinonimo);""",
+    "domande": """- 'domande': 6-10 domande per ripassare, come quelle di un'interrogazione,
+  ognuna con una risposta di 2-4 frasi, come la darebbe uno studente
+  preparato.""",
+}
+
+_ISTRUZIONI_PARTE = """Queste sono le fotografie delle pagine {pagine} del libro di {materia}
 assegnate da studiare{consegna}.
 {domanda}
-Scrivi gli appunti per studiarle:
-- 'pagine_lette': per ogni immagine, il numero di pagina stampato (vuoto se
-  non si legge);
-- 'titolo': l'argomento delle pagine, in poche parole;
-- 'riassunto': il riassunto di tutto, 8-15 frasi;
-- 'sezioni': una per ogni paragrafo o testo del libro, con 'titolo',
-  'pagine' (per esempio "9-10"), 'riassunto' (3-6 frasi) e 'concetti'
-  (i concetti chiave, frasi brevi);
-- 'spiegazione': la spiegazione semplice dei punti piu' difficili, come la
-  darebbe un bravo professore a voce; se sopra c'e' una domanda
-  dell'utente, qui rispondi a quella;
-- 'parole': le parole e i termini da sapere, con il significato;
-- 'domande': 5-8 domande per ripassare, come quelle di un'interrogazione,
-  ognuna con la risposta breve.
+Gli appunti di queste pagine si scrivono in piu' richieste che lavorano
+insieme: tu scrivi SOLTANTO i campi qui sotto, il resto lo scrivono le altre.
+{campi}
 {regole}"""
 
 _ISTRUZIONI_APPUNTI = """Queste sono le fotografie delle pagine {pagine} del libro di {materia}.
@@ -137,8 +158,9 @@ Fanno parte di un gruppo piu' grande di pagine da studiare{consegna}.
 Scrivi gli appunti di queste pagine:
 - 'pagine_lette': per ogni immagine, il numero di pagina stampato;
 - 'sezioni': una per ogni paragrafo o testo, con 'titolo', 'pagine',
-  'riassunto' (3-6 frasi) e 'concetti' (frasi brevi);
-- 'parole': i termini da sapere, con il significato.
+  'riassunto' (6-10 frasi, con i fatti, le date, i nomi e i perche') e
+  'concetti' (frasi complete);
+- 'parole': i termini da sapere, con il significato spiegato bene.
 {regole}"""
 
 _ISTRUZIONI_SINTESI = """Questi sono gli appunti, sezione per sezione, delle pagine {pagine} del
@@ -148,20 +170,50 @@ libro di {materia} assegnate da studiare{consegna}.
 
 Scrivi:
 - 'titolo': l'argomento, in poche parole;
-- 'riassunto': il riassunto di tutto, 8-15 frasi;
-- 'spiegazione': la spiegazione semplice dei punti piu' difficili; se sopra
-  c'e' una domanda dell'utente, rispondi a quella;
-- 'domande': 5-8 domande per ripassare, con la risposta breve.
+- 'riassunto': il riassunto di tutto, 12-20 frasi;
+{spiegazioni}
+- 'domande': 6-10 domande per ripassare, con risposte di 2-4 frasi.
 {regole}"""
 
-_FORMA_TUTTO = ('{"pagine_lette": ["9", "10"], "titolo": "...", "riassunto": "...", "sezioni": [{"titolo": "...", '
-                '"pagine": "9-10", "riassunto": "...", "concetti": ["..."]}], "spiegazione": "...", '
-                '"parole": [{"parola": "...", "significato": "..."}], "domande": [{"domanda": "...", '
-                '"risposta": "..."}]}')
+# I paragrafi sono una LISTA, non un testo con le righe vuote: chiesto come
+# testo unico, Claude l'ha chiuso con "] come se fosse una lista, e il JSON
+# non si leggeva piu' (visto il 2026-09-16, dodicimila caratteri buttati).
+_SPIEGAZIONI = """- 'spiegazione': la spiegazione dettagliata, come la farebbe un bravo
+  professore in classe: il quadro generale, come si collegano le parti e
+  perche' questi argomenti contano; una lista di 3-5 paragrafi, ogni
+  elemento un paragrafo. Se sopra c'e' una domanda dell'utente, questa e'
+  la risposta completa a quella domanda;
+- 'approfondimenti': i 3-6 punti piu' importanti o piu' difficili, ognuno
+  con 'argomento' e 'paragrafi' (una lista di 2-3 paragrafi): che cosa
+  significa, perche' succede o perche' conta, un esempio concreto o un
+  collegamento (con altri autori, con il periodo storico, con l'oggi), e
+  l'errore tipico da evitare all'interrogazione."""
+
+_ESEMPI: dict[str, Any] = {
+    "pagine_lette": ["9", "10"],
+    "titolo": "...",
+    "riassunto": "...",
+    "sezioni": [{"titolo": "...", "pagine": "9-10", "riassunto": "...", "concetti": ["..."]}],
+    "spiegazione": ["primo paragrafo", "secondo paragrafo"],
+    "approfondimenti": [{"argomento": "...", "paragrafi": ["primo paragrafo", "secondo paragrafo"]}],
+    "parole": [{"parola": "...", "significato": "..."}],
+    "domande": [{"domanda": "...", "risposta": "..."}],
+}
+
+
+def _forma(quali: tuple[str, ...]) -> str:
+    return json.dumps({k: _ESEMPI[k] for k in quali}, ensure_ascii=False)
+
+
+def _istruzioni_parte(quali: tuple[str, ...], **extra: str) -> str:
+    campi = [_SPIEGAZIONI if k == "spiegazione" else _CAMPI[k] for k in quali if k != "approfondimenti"]
+    return _ISTRUZIONI_PARTE.format(campi="\n".join(campi), **extra)
+
+
 _FORMA_APPUNTI = ('{"pagine_lette": ["9", "10"], "sezioni": [{"titolo": "...", "pagine": "9-10", "riassunto": "...", '
                   '"concetti": ["..."]}], "parole": [{"parola": "...", "significato": "..."}]}')
-_FORMA_SINTESI = ('{"titolo": "...", "riassunto": "...", "spiegazione": "...", '
-                  '"domande": [{"domanda": "...", "risposta": "..."}]}')
+_FORMA_SINTESI = ('{"titolo": "...", "riassunto": "...", "spiegazione": ["primo paragrafo", "secondo paragrafo"], '
+                  '"approfondimenti": [{"argomento": "...", "paragrafi": ["..."]}], "domande": [{"domanda": "...", "risposta": "..."}]}')
 
 
 def _schema(gt: Any, quali: tuple[str, ...]) -> Any:
@@ -174,7 +226,9 @@ def _schema(gt: Any, quali: tuple[str, ...]) -> Any:
         "sezioni": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
             "titolo": testo, "pagine": testo, "riassunto": testo, "concetti": lista_testi},
             required=["titolo", "riassunto", "concetti"])),
-        "spiegazione": testo,
+        "spiegazione": lista_testi,
+        "approfondimenti": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
+            "argomento": testo, "paragrafi": lista_testi}, required=["argomento", "paragrafi"])),
         "parole": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
             "parola": testo, "significato": testo}, required=["parola", "significato"])),
         "domande": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
@@ -183,9 +237,19 @@ def _schema(gt: Any, quali: tuple[str, ...]) -> Any:
     return gt.Schema(type=gt.Type.OBJECT, properties={k: campi[k] for k in quali}, required=list(quali))
 
 
-_QUALI_TUTTO = ("pagine_lette", "titolo", "riassunto", "sezioni", "spiegazione", "parole", "domande")
+# Una pagina di appunti dettagliati sono migliaia di parole, e un modello le
+# scrive una dopo l'altra: con tutto in una richiesta, quattro pagine
+# costavano tre minuti (misurato il 2026-09-16 con Claude Sonnet, contro i
+# 39 secondi degli appunti brevi); in due richieste insieme, 2 minuti e 16.
+# In tre parti che partono insieme — gli appunti, il ripasso, le
+# spiegazioni — si aspetta la piu' lunga, non la somma.
+_PARTI: tuple[tuple[str, ...], ...] = (
+    ("pagine_lette", "titolo", "riassunto", "sezioni"),
+    ("pagine_lette", "parole", "domande"),
+    ("pagine_lette", "spiegazione", "approfondimenti"),
+)
 _QUALI_APPUNTI = ("pagine_lette", "sezioni", "parole")
-_QUALI_SINTESI = ("titolo", "riassunto", "spiegazione", "domande")
+_QUALI_SINTESI = ("titolo", "riassunto", "spiegazione", "approfondimenti", "domande")
 
 
 @dataclass
@@ -198,6 +262,7 @@ class Appunti:
     riassunto: str = ""
     sezioni: list[dict[str, Any]] = field(default_factory=list)
     spiegazione: str = ""
+    approfondimenti: list[dict[str, str]] = field(default_factory=list)
     parole: list[dict[str, str]] = field(default_factory=list)
     domande: list[dict[str, str]] = field(default_factory=list)
     mancanti: list[int] = field(default_factory=list)
@@ -225,6 +290,13 @@ def _controlla_pagine(dati: dict[str, Any], attese: list[int]) -> None:
                               "pagina giusta")
 
 
+def _unisci(valore: Any) -> str:
+    """Una lista di paragrafi (o un testo solo) come testo a paragrafi."""
+    if isinstance(valore, list):
+        return "\n\n".join(_testi(valore))
+    return str(valore or "").strip()
+
+
 def _testi(valore: Any) -> list[str]:
     return [str(v).strip() for v in valore or [] if str(v).strip()]
 
@@ -250,6 +322,7 @@ def scrivi_appunti(immagini: dict[int, bytes], materia: str, motore: str, conseg
         "consegna": f" (consegna del professore: «{consegna}»)" if consegna else "",
         "domanda": f"Domanda dell'utente su queste pagine: {domanda}\n" if domanda else "",
         "regole": _REGOLE,
+        "spiegazioni": _SPIEGAZIONI,
     }
 
     def parti(gruppo: list[int], istruzioni: str) -> list[str | bytes]:
@@ -260,10 +333,17 @@ def scrivi_appunti(immagini: dict[int, bytes], materia: str, motore: str, conseg
 
     gruppi = [pagine[i:i + PAGINE_PER_RICHIESTA] for i in range(0, len(pagine), PAGINE_PER_RICHIESTA)]
     if len(gruppi) == 1:
-        dati = chiedi_json(motore, parti(pagine, _ISTRUZIONI_TUTTO.format(pagine=_intervalli(pagine), **extra)),
-                           lambda gt: _schema(gt, _QUALI_TUTTO), _FORMA_TUTTO, 0.3, veloce=False,
-                           alta_risoluzione=True)
-        _controlla_pagine(dati, pagine)
+        def una_parte(quali: tuple[str, ...]) -> dict[str, Any]:
+            risposta = chiedi_json(
+                motore, parti(pagine, _istruzioni_parte(quali, pagine=_intervalli(pagine), **extra)),
+                lambda gt: _schema(gt, quali), _forma(quali), 0.3, False, True)
+            _controlla_pagine(risposta, pagine)
+            return {k: risposta.get(k) for k in quali}
+
+        with ThreadPoolExecutor(max_workers=len(_PARTI)) as pool:
+            dati = {}
+            for risposta in pool.map(una_parte, _PARTI):
+                dati.update(risposta)
         ap.sezioni = _sezioni(dati.get("sezioni"))
         ap.parole = _coppie(dati.get("parole"), "parola", "significato")
     else:
@@ -287,7 +367,11 @@ def scrivi_appunti(immagini: dict[int, bytes], materia: str, motore: str, conseg
                            lambda gt: _schema(gt, _QUALI_SINTESI), _FORMA_SINTESI, 0.3, veloce=False)
     ap.titolo = str(dati.get("titolo") or "").strip()
     ap.riassunto = str(dati.get("riassunto") or "").strip()
-    ap.spiegazione = str(dati.get("spiegazione") or "").strip()
+    ap.spiegazione = _unisci(dati.get("spiegazione"))
+    ap.approfondimenti = [{"argomento": str(a.get("argomento", "")).strip(),
+                           "spiegazione": _unisci(a.get("paragrafi") or a.get("spiegazione"))}
+                          for a in dati.get("approfondimenti") or []
+                          if isinstance(a, dict) and str(a.get("argomento", "")).strip()]
     ap.domande = _coppie(dati.get("domande"), "domanda", "risposta")
     if not ap.riassunto and not ap.sezioni:
         raise StudioError("il modello non ha scritto gli appunti")
@@ -308,6 +392,14 @@ def nome_file(ap: Appunti, giorno: date | None, cartella: Path) -> Path:
         percorso = cartella / f"{base} ({n}).docx"
         n += 1
     return percorso
+
+
+def _paragrafi(doc: Any, testo: str) -> None:
+    """Un paragrafo del documento per ogni paragrafo del testo: una
+    spiegazione di tre paragrafi tutta attaccata non si studia."""
+    for pezzo in re.split(r"\n\s*\n|\n", testo):
+        if pezzo.strip():
+            doc.add_paragraph(pezzo.strip())
 
 
 def scrivi_documento(ap: Appunti, giorno: date | None, cartella: Path | None = None) -> Path:
@@ -342,8 +434,13 @@ def scrivi_documento(ap: Appunti, giorno: date | None, cartella: Path | None = N
             for c in s["concetti"]:
                 doc.add_paragraph(c, style="List Bullet")
     if ap.spiegazione:
-        doc.add_heading("Spiegato semplice" if not ap.domanda else f"La tua domanda: {ap.domanda}", level=1)
-        doc.add_paragraph(ap.spiegazione)
+        doc.add_heading("Spiegato bene" if not ap.domanda else f"La tua domanda: {ap.domanda}", level=1)
+        _paragrafi(doc, ap.spiegazione)
+    if ap.approfondimenti:
+        doc.add_heading("Approfondimenti", level=1)
+        for a in ap.approfondimenti:
+            doc.add_heading(a["argomento"], level=2)
+            _paragrafi(doc, a["spiegazione"])
     if ap.parole:
         doc.add_heading("Parole da sapere", level=1)
         for w in ap.parole:
@@ -486,7 +583,12 @@ def testo_per_la_voce(ap: Appunti, percorso: Path) -> str:
             f"{s['titolo']} ({s['pagine']}): " + "; ".join(s["concetti"][:4]) for s in ap.sezioni))
     if ap.spiegazione:
         pezzi.append(("RISPOSTA ALLA DOMANDA: " if ap.domanda else "SPIEGAZIONE: ") + ap.spiegazione)
+    for a in ap.approfondimenti:
+        pezzi.append(f"APPROFONDIMENTO — {a['argomento']}: {a['spiegazione']}")
     if ap.mancanti:
         pezzi.append(f"Pagine non lette: {_intervalli(ap.mancanti)}.")
     pezzi.append(f"File: {percorso.name}, nella cartella Documenti\\{CARTELLA}. L'ho aperto.")
-    return "\n".join(pezzi)[:6000]
+    # Tutto, fino a un tetto largo: e' il materiale da cui V.O.I.D. spiega a
+    # voce e risponde alle domande dopo, e spiegazioni tagliate a meta'
+    # sarebbero il contrario di quello che si e' chiesto.
+    return "\n".join(pezzi)[:14000]

@@ -546,6 +546,19 @@ C.ATTESE_MODELLI_OCCUPATI_S = ()
 CC.chiedi = vero_chiedi  # type: ignore[assignment]
 C.genera = finto_genera  # type: ignore[assignment]
 
+check("a capo veri dentro un testo: si legge lo stesso", CC.json_da('{"a": "uno\ndue"}') == {"a": "uno\ndue"})
+risposte_rotte = ['{"a": ["x"]', '{"a": 1}']
+
+
+def claude_che_sbaglia(parti: list[Any], modello: str = "sonnet", timeout: float = 0) -> str:
+    return risposte_rotte.pop(0)
+
+
+vero_chiedi_2 = CC.chiedi
+CC.chiedi = claude_che_sbaglia  # type: ignore[assignment]
+check("JSON rotto una volta: si richiede, e va", C.chiedi_json("claude_sonnet", ["x"], lambda gt: None, "{}", 0.0, True)
+      == {"a": 1} and risposte_rotte == [])
+CC.chiedi = vero_chiedi_2  # type: ignore[assignment]
 check("json dentro un blocco di codice", CC.json_da('Ecco:\n```json\n{"a": [1]}\n```') == {"a": [1]})
 riga = json.loads(CC.messaggio([b"\x89PNG", "leggi"]))
 check("il messaggio stream-json: immagine in base64, poi il testo",

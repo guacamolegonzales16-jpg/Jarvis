@@ -149,7 +149,16 @@ def chiedi_json(motore: str, parti: list[str | bytes], schema: Callable[[Any], A
         from actions import claude_code
 
         ultima = f"{parti[-1]}{_FORMA_JSON.format(forma=forma)}"
-        return claude_code.json_da(_paziente(lambda: claude_code.chiedi([*parti[:-1], ultima], _CLAUDE[motore])))
+        # Senza schema, un JSON lungo puo' uscire rotto (una parentesi
+        # sbagliata in dodicimila caratteri): si richiede una volta sola.
+        for tentativo in (1, 2):
+            testo = _paziente(lambda: claude_code.chiedi([*parti[:-1], ultima], _CLAUDE[motore]))
+            try:
+                return claude_code.json_da(testo)
+            except RiassuntoError:
+                if tentativo == 2:
+                    raise
+        raise RiassuntoError("Claude non ha risposto con i dati richiesti")  # pragma: no cover
     from google.genai import types as gt
 
     contenuto = [gt.Part.from_bytes(data=p, mime_type="image/png") if isinstance(p, bytes) else p for p in parti]

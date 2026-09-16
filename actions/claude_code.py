@@ -155,7 +155,9 @@ def json_da(testo: str) -> dict[str, Any]:
     if inizio < 0 or fine < inizio:
         raise RiassuntoError("Claude non ha risposto con i dati richiesti")
     try:
-        dati = json.loads(t[inizio:fine + 1])
+        # strict=False: gli a capo veri dentro un testo lungo sono l'errore
+        # piu' comune, e innocuo.
+        dati = json.loads(t[inizio:fine + 1], strict=False)
     except ValueError:
         raise RiassuntoError("Claude ha risposto con dati che non si leggono") from None
     return dati if isinstance(dati, dict) else {}

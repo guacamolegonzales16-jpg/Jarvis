@@ -104,7 +104,8 @@ def finto_chiedi(motore: str, parti: list[Any], schema: Any, forma: str, tempera
     sezioni = [{"titolo": f"Paragrafo {n}", "pagine": n, "riassunto": f"Riassunto della pagina {n}.",
                 "concetti": [f"concetto {n}"]} for n in lette]
     return {"pagine_lette": lette, "titolo": "L'età comunale", "riassunto": "Il riassunto di tutto.",
-            "sezioni": sezioni, "spiegazione": "La spiegazione semplice.",
+            "sezioni": sezioni, "spiegazione": "Il quadro generale.\n\nPerché conta.",
+            "approfondimenti": [{"argomento": "Il podestà", "paragrafi": ["Chi era.", "Perché nasce."]}],
             "parole": [{"parola": "podestà", "significato": "magistrato forestiero"}],
             "domande": [{"domanda": "Che cos'è il Comune?", "risposta": "Una città che si governa da sé."}]}
 
@@ -112,20 +113,32 @@ def finto_chiedi(motore: str, parti: list[Any], schema: Any, forma: str, tempera
 S.chiedi_json = finto_chiedi  # type: ignore[assignment]
 immagini = {n: f"pagina {n}".encode() for n in (9, 10, 11, 12)}
 ap = S.scrivi_appunti(immagini, "italiano", "claude_sonnet", "studiare da pag 9 a pag 12")
-check("quattro pagine: una richiesta sola, che scrive tutto", len(richieste) == 1 and bool(ap.domande)
-      and bool(ap.spiegazione) and len(ap.sezioni) == 4, f"({len(richieste)} richieste)")
+check("quattro pagine: tre richieste insieme", len(richieste) == 3 and in_volo["massimo"] == 3
+      and bool(ap.domande) and bool(ap.spiegazione) and len(ap.sezioni) == 4,
+      f"({len(richieste)} richieste, {in_volo['massimo']} insieme)")
+testi_richieste = [r[0][-1] for r in richieste]
+check("appunti, ripasso e spiegazioni: ognuna solo la sua parte",
+      sorted(("'sezioni'" in x, "'domande'" in x, "'approfondimenti'" in x) for x in testi_richieste)
+      == [(False, False, True), (False, True, False), (True, False, False)])
 check("le immagini in ordine, ognuna col suo numero", [p for p in richieste[0][0] if isinstance(p, str)][:2]
       == ["Immagine 1: pagina 9.", "Immagine 2: pagina 10."])
-check("il modello scelto arriva", richieste[0][1] == "claude_sonnet")
-check("regole sul copiare", "non ricopiare il libro" in richieste[0][0][-1])
+check("il modello scelto arriva", all(r[1] == "claude_sonnet" for r in richieste))
+check("regole sul copiare", all("non ricopiare il libro" in x for x in testi_richieste))
+check("chiede spiegazioni dettagliate, con approfondimenti", all("DETTAGLIATO" in x for x in testi_richieste)
+      and any("errore tipico" in x for x in testi_richieste))
+check("gli approfondimenti arrivano negli appunti", ap.approfondimenti == [
+    {"argomento": "Il podestà", "spiegazione": "Chi era.\n\nPerché nasce."}])
 
 richieste.clear()
+in_volo["massimo"] = 0
 molte = {n: f"pagina {n}".encode() for n in range(100, 114)}
 ap = S.scrivi_appunti(molte, "italiano", "gemini")
 check("quattordici pagine: tre gruppi in parallelo, poi la sintesi", len(richieste) == 4
       and in_volo["massimo"] == 3 and len(ap.sezioni) == 14, f"({len(richieste)} richieste, {in_volo['massimo']} insieme)")
 check("la sintesi riceve gli appunti, non le immagini", not any(isinstance(p, bytes) for p in richieste[-1][0])
       and "Riassunto della pagina 113" in richieste[-1][0][-1])
+check("e anche la sintesi chiede gli approfondimenti", "'approfondimenti'" in richieste[-1][0][-1]
+      and bool(ap.approfondimenti))
 
 
 def pagina_sbagliata(motore: str, parti: list[Any], *a: Any, **k: Any) -> dict[str, Any]:
@@ -162,9 +175,13 @@ check("la pagina che non si vede è detta", ap.mancanti == [12] and "pagine 12: 
 check("le sezioni, le parole e le domande", "Paragrafo 9" in testo and "podestà: magistrato" in testo
       and "Che cos'è il Comune?" in testo)
 check("la domanda dell'utente ha il suo titolo", "La tua domanda: cos'è il podestà?" in testo)
+paragrafi = [x.text for x in Document(str(percorso)).paragraphs]
+check("approfondimenti nel file, un paragrafo alla volta", "Approfondimenti" in paragrafi
+      and "Il podestà" in paragrafi and "Chi era." in paragrafi and "Perché nasce." in paragrafi)
 voce = S.testo_per_la_voce(ap, percorso)
 check("per la voce: riassunto, risposta, pagine mancanti, file", "RIASSUNTO: Il riassunto di tutto." in voce
-      and "RISPOSTA ALLA DOMANDA" in voce and "Pagine non lette: 12" in voce and percorso.name in voce)
+      and "RISPOSTA ALLA DOMANDA" in voce and "Pagine non lette: 12" in voce and percorso.name in voce
+      and "APPROFONDIMENTO — Il podestà" in voce)
 secondo, _ = S.studia([9], "italiano", "gemini", fotografa, cartella=cartella)
 check("un secondo file non sovrascrive", secondo != percorso and percorso.exists())
 try:
