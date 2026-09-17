@@ -182,9 +182,27 @@ _lock = threading.Lock()
 _sessione: dict[str, Any] = {}
 
 
+# Il client si costruisce una volta e si riusa. Dentro c'e' un pool di
+# connessioni: rifarlo a ogni _get vuol dire rifare l'handshake TLS a ogni
+# lettura, e un compito ne fa cinque o sei di fila.
+#
+# Si rifa' solo quando cambia il trasporto — che e' il modo in cui i test
+# infilano il loro registro finto. Confrontare l'oggetto e non un contatore
+# basta: `nuovo_registro()` ne mette uno diverso ogni volta.
+_client_condiviso: httpx.Client | None = None
+_client_trasporto: httpx.BaseTransport | None = None
+
+
 def _client() -> httpx.Client:
-    return httpx.Client(base_url=BASE, headers=INTESTAZIONI, timeout=TIMEOUT,
-                        transport=_trasporto)
+    global _client_condiviso, _client_trasporto
+    if _client_condiviso is None or _client_trasporto is not _trasporto:
+        vecchio, _client_condiviso = _client_condiviso, httpx.Client(
+            base_url=BASE, headers=INTESTAZIONI, timeout=TIMEOUT,
+            transport=_trasporto)
+        _client_trasporto = _trasporto
+        if vecchio is not None:
+            vecchio.close()
+    return _client_condiviso
 
 
 def _dimentica_sessione() -> None:
@@ -253,8 +271,9 @@ def login(ident: str | None = None) -> dict[str, Any]:
     corpo = {"ident": ident or profilo_scelto() or None,
              "pass": password(), "uid": utente()}
     try:
-        with _client() as c:
-            r = c.post("/auth/login", json=corpo)
+        # Senza `with`: il client e' quello condiviso e chiuderlo qui
+        # lascerebbe senza rete il prossimo _get.
+        r = _client().post("/auth/login", json=corpo)
     except httpx.HTTPError as e:
         raise _errore_rete(e) from None
 
@@ -319,9 +338,8 @@ def _get(percorso: str) -> dict[str, Any]:
     for tentativo in (1, 2):
         s = _sessione_valida()
         try:
-            with _client() as c:
-                r = c.get(percorso.format(id=s["id"]),
-                          headers={"Z-Auth-Token": s["token"]})
+            r = _client().get(percorso.format(id=s["id"]),
+                              headers={"Z-Auth-Token": s["token"]})
         except httpx.HTTPError as e:
             raise _errore_rete(e) from None
         if r.status_code == 401 and tentativo == 1:

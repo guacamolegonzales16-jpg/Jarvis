@@ -1,23 +1,11 @@
 #web_search.py
 import re
-import json
-import sys
+import threading
 import time
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
 
-def _get_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
-
-
-BASE_DIR        = _get_base_dir()
-API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
-
-
-def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+from core.client_ia import client_genai
 
 
 def _parts_text(response) -> str:
@@ -100,16 +88,31 @@ def _mark_exhausted(modello: str) -> None:
     _EXHAUSTED[modello] = time.monotonic() + _EXHAUSTED_FOR_S
 
 
-def _gemini_search(query: str, deep: bool = False) -> str:
+# Quanto il modello ragiona prima di scrivere. È la voce più lenta di
+# tutta la ricerca: il ragionamento massimo su una domanda normale a voce
+# si sente tutto, e serve solo dove la risposta deve essere argomentata.
+#
+# "medio" per la ricerca normale, "alto" per l'approfondita — deciso il
+# 2026-09-17 con Alberto. Chi vuole riportare la ricerca a voce com'era
+# prima cambia una riga in `_search`: da "medio" a "alto".
+_GIUDIZIO = {"basso": "LOW", "medio": "MEDIUM", "alto": "HIGH"}
+
+
+def _gemini_search(query: str, giudizio: str | None = None) -> str:
     """Ricerca con Gemini, scendendo di modello se la quota è esaurita.
 
-    `deep=True` alza il livello di ragionamento: costa di più ma è ciò che
-    distingue una risposta argomentata da un riassunto.
+    `giudizio` è "basso", "medio" o "alto"; con None non si dice niente e
+    decide la libreria (era il comportamento di prima, e resta quello di
+    chi non ha motivo di scegliere: confronto prezzi, comparazioni).
     """
-    from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=_get_api_key())
+    # Fuori dal try apposta: un nome di giudizio sbagliato deve farsi
+    # sentire subito, non finire nel cesto che porta al ripiego — dove
+    # diventerebbe "la ricerca non trova mai niente" senza dire perché.
+    livello = getattr(types.ThinkingLevel, _GIUDIZIO[giudizio]) if giudizio else None
+
+    client = client_genai()
     contenuto = query + _ANSWER_STYLE
     ultimo_errore: Exception | None = None
 
@@ -120,10 +123,8 @@ def _gemini_search(query: str, deep: bool = False) -> str:
             config = types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
             )
-            if deep:
-                config.thinking_config = types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel.HIGH
-                )
+            if livello is not None:
+                config.thinking_config = types.ThinkingConfig(thinking_level=livello)
             response = client.models.generate_content(
                 model=modello, contents=contenuto, config=config
             )
@@ -178,14 +179,13 @@ def _ddg_query(question: str) -> str:
     return " ".join(utili) if len(utili) >= 2 else question
 
 
-def _synthesize(question: str, material: str) -> str:
+def _synthesize(question: str, material: str, giudizio: str = "medio") -> str:
     """Scrive la spiegazione partendo dal materiale raccolto.
 
     Non usa la ricerca integrata di Gemini, e questo è il punto: la sua
     quota è separata e molto più bassa. Quando quella è esaurita si può
     comunque far scrivere la risposta, purché i fatti arrivino da altrove.
     """
-    from google import genai
     from google.genai import types
 
     prompt = (
@@ -197,7 +197,13 @@ def _synthesize(question: str, material: str) -> str:
         "inventare." + _ANSWER_STYLE
     )
 
-    client = genai.Client(api_key=_get_api_key())
+    # Stesso giudizio della ricerca che l'ha chiamata: "medio" per la
+    # domanda a voce (qui si sta gia' aspettando un giro di rete del
+    # ripiego, e sommargli il ragionamento massimo si sente tutto),
+    # "alto" per l'approfondita.
+    livello = getattr(types.ThinkingLevel, _GIUDIZIO[giudizio])
+
+    client = client_genai()
     ultimo: Exception | None = None
     for modello in SEARCH_MODELS:
         if not _usable(f"synth:{modello}"):
@@ -207,9 +213,7 @@ def _synthesize(question: str, material: str) -> str:
                 model=modello,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    thinking_config=types.ThinkingConfig(
-                        thinking_level=types.ThinkingLevel.HIGH
-                    )
+                    thinking_config=types.ThinkingConfig(thinking_level=livello)
                 ),
             )
             testo = _parts_text(resp).strip()
@@ -226,7 +230,7 @@ def _synthesize(question: str, material: str) -> str:
         # i modelli in pausa, ma si azzerano solo le loro voci.
         for chiave in [k for k in _EXHAUSTED if k.startswith("synth:")]:
             del _EXHAUSTED[chiave]
-        return _synthesize(question, material)
+        return _synthesize(question, material, giudizio)
     raise ultimo
 
 
@@ -370,6 +374,46 @@ def _format_ddg(query: str, results: list[dict]) -> str:
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
+def _ripiego_pronto(question: str, quanti: int) -> Callable[[], str]:
+    """Avvia DuckDuckGo adesso e restituisce come chiederne il risultato.
+
+    Il ripiego partiva solo DOPO il fallimento di Gemini, e le due attese
+    si sommavano. Su questo piano gratuito la quota di Gemini è la strada
+    normale — il codice qui sotto lo dice in tre righe — quindi quel
+    secondo giro di rete lo si pagava quasi ogni volta.
+
+    Adesso parte insieme alla ricerca vera: se Gemini risponde non lo si
+    guarda nemmeno, e quel che si è speso è una richiesta a DuckDuckGo
+    (gratis, senza quota, e nessuno l'aspetta); se Gemini cade, il
+    materiale è già pronto e non c'è niente da aspettare.
+
+    `raccogli()` solleva l'errore del ripiego se è fallito, come faceva
+    la chiamata diretta: chi chiama deve poterlo vedere.
+    """
+    esito: dict[str, str] = {}
+    guaio: dict[str, Exception] = {}
+
+    def lavora() -> None:
+        try:
+            esito["materiale"] = _format_ddg(
+                question, _ddg_search(_ddg_query(question), max_results=quanti))
+        except Exception as e:  # noqa: BLE001 — si riporta a chi aspetta
+            guaio["errore"] = e
+
+    # Daemon: se Gemini risponde, questo thread resta in volo e nessuno
+    # lo aspetta. Non deve poter trattenere la chiusura del programma.
+    thread = threading.Thread(target=lavora, name="ripiego-ddg", daemon=True)
+    thread.start()
+
+    def raccogli() -> str:
+        thread.join()
+        if "errore" in guaio:
+            raise guaio["errore"]
+        return esito.get("materiale", "")
+
+    return raccogli
+
+
 def _search(query: str) -> str:
     """Domanda normale, in tre gradini.
 
@@ -379,16 +423,17 @@ def _search(query: str) -> str:
     3. Solo se cade anche quello, gli estratti grezzi.
     """
     avvio = time.monotonic()
+    ripiego = _ripiego_pronto(query, 8)      # parte adesso, non dopo il guasto
     try:
-        testo = _gemini_search(query, deep=True)
+        testo = _gemini_search(query, "medio")
         print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
         return testo
     except Exception as e:
         motivo = _motivo(e)
 
-    materiale = _format_ddg(query, _ddg_search(_ddg_query(query), max_results=8))
+    materiale = ripiego()
     try:
-        testo = _synthesize(query, materiale)
+        testo = _synthesize(query, materiale, "medio")
         print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
               f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
         return testo
@@ -409,16 +454,17 @@ def _research(query: str) -> str:
         "gli errori che si fanno comunemente su questo argomento."
     )
     avvio = time.monotonic()
+    ripiego = _ripiego_pronto(query, 12)
     try:
-        testo = _gemini_search(research_query, deep=True)
+        testo = _gemini_search(research_query, "alto")
         print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
         return testo
     except Exception as e:
         motivo = _motivo(e)
 
-    materiale = _format_ddg(query, _ddg_search(_ddg_query(query), max_results=12))
+    materiale = ripiego()
     try:
-        testo = _synthesize(research_query, materiale)
+        testo = _synthesize(research_query, materiale, "alto")
         print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
               f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
         return testo
@@ -510,7 +556,7 @@ def _investigate(topic: str) -> str:
     Lancia ricerche da più angolazioni diverse, poi sintetizza tutto in un
     report strutturato usando un modello di ragionamento più potente.
     """
-    from google import genai
+    from google.genai import types
 
     angles = [
         f"{topic} — panoramica e stato attuale",
@@ -519,12 +565,19 @@ def _investigate(topic: str) -> str:
         f"{topic} — pro, contro e controversie",
     ]
 
-    findings = []
-    for angle in angles:
+    # Le quattro angolazioni non si conoscono fra loro: nessuna ha bisogno
+    # di quello che ha trovato un'altra. In fila costavano la somma delle
+    # quattro attese; insieme costano la più lenta, che è il motivo per
+    # cui questo è il guadagno più grosso del file. `map` tiene l'ordine
+    # di `angles`, quindi il report esce composto come prima.
+    def una(angle: str) -> str:
         try:
-            findings.append(f"### {angle}\n{_gemini_search(angle)}")
+            return f"### {angle}\n{_gemini_search(angle, 'alto')}"
         except Exception as e:
-            findings.append(f"### {angle}\n[ricerca fallita: {e}]")
+            return f"### {angle}\n[ricerca fallita: {e}]"
+
+    with ThreadPoolExecutor(max_workers=len(angles)) as pool:
+        findings = list(pool.map(una, angles))
 
     combined = "\n\n".join(findings)
 
@@ -537,9 +590,7 @@ def _investigate(topic: str) -> str:
     )
 
     try:
-        from google.genai import types
-
-        client = genai.Client(api_key=_get_api_key())
+        client = client_genai()
         resp = client.models.generate_content(
             model="gemini-3.5-flash",
             contents=synthesis_prompt,

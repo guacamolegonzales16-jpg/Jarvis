@@ -236,9 +236,9 @@ TOOL_DECLARATIONS = [
     {
         "name": "open_app",
         "description": (
-            "Opens any application on the computer. "
-            "Use this whenever the user asks to open, launch, or start any app, "
-            "website, or program. Always call this tool — never just say you opened it."
+            "Opens any application on the computer. Use whenever the user asks to "
+            "open, launch, or start any app, website, or program. Always call this "
+            "tool — never just say you opened it."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -473,14 +473,12 @@ TOOL_DECLARATIONS = [
         "description": (
             "Controlla Spotify: tutto quello che l'utente farebbe cliccando "
             "nell'app. Usa questo tool per QUALSIASI richiesta su musica, "
-            "canzoni, artisti, album, playlist, volume della musica, o su "
-            "cosa sta suonando. Preferiscilo sempre a computer_settings e a "
-            "controlla_musica quando si parla di Spotify o di musica.\n"
-            "SEMPRE, quando l'utente nomina qualcosa da ascoltare, metti "
-            "quel nome in 'query'. action='play' senza query vuol dire "
-            "soltanto 'riprendi quello che stavi ascoltando': se l'utente "
-            "ha detto un titolo o un artista e tu non lo passi, riparte la "
-            "canzone di prima e sembra che tu non abbia capito."
+            "canzoni, artisti, album, playlist o su cosa sta suonando; "
+            "preferiscilo sempre a computer_settings e a controlla_musica.\n"
+            "Quando l'utente nomina qualcosa da ascoltare, metti quel nome in "
+            "'query': action='play' senza query vuol dire 'riprendi quello che "
+            "stavi ascoltando', quindi senza il nome riparte la canzone di "
+            "prima."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -522,29 +520,28 @@ TOOL_DECLARATIONS = [
         "description": (
             "La posta di Gmail: leggere, cercare, inviare, archiviare. "
             "Usa questo tool per QUALSIASI richiesta su email, posta, "
-            "messaggi di posta, allegati — e per 'mandagli una mail'. "
-            "NON usare send_message per le email: quello è automazione "
-            "della tastiera su WhatsApp e Telegram, cioè scrive in una "
-            "finestra, non spedisce davvero.\n"
-            "CONFERMA PRIMA DI INVIARE. 'send' è l'unica azione di questo "
-            "tool che esce dal computer e non si può disfare. Prima di "
-            "chiamarla: rileggi all'utente destinatario, oggetto e testo, "
-            "e aspetta un sì esplicito. Il fatto che abbia dettato il "
-            "testo NON è il permesso di spedirlo — la dettatura è la "
-            "bozza. Se manca un pezzo, l'indirizzo o l'oggetto, chiedilo: "
-            "non inventarlo e non ricavarlo dalla memoria.\n"
+            "allegati — e per 'mandagli una mail'. NON usare send_message "
+            "per le email: quello è automazione della tastiera su "
+            "WhatsApp e Telegram, cioè scrive in una finestra, non "
+            "spedisce davvero.\n"
+            "CONFERMA PRIMA DI INVIARE. 'send' è l'unica azione che esce "
+            "dal computer e non si può disfare: rileggi all'utente "
+            "destinatario, oggetto e testo, e aspetta un sì esplicito. Il "
+            "fatto che abbia dettato il testo NON è il permesso di "
+            "spedirlo — la dettatura è la bozza. Se manca l'indirizzo o "
+            "l'oggetto, chiedilo: non inventarlo e non ricavarlo dalla "
+            "memoria.\n"
             "Per 'search', scrivi 'query' nella sintassi di Gmail, non in "
             "italiano: 'from:amazon', 'subject:fattura', 'is:unread', "
             "'has:attachment', 'newer_than:7d', 'after:2026/01/01'. "
             "Tradurre 'le mail di Amazon' in 'from:amazon' è compito tuo.\n"
             "'read', 'archive', 'trash', 'mark_read' e 'mark_unread' "
-            "agiscono sull'ULTIMO elenco mostrato: se l'utente dice 'la "
-            "seconda', passa index=2 senza richiamare prima inbox. Se non "
-            "hai appena elencato qualcosa, non inventare un indice: "
-            "richiama prima action='inbox' o 'unread'.\n"
+            "agiscono sull'ULTIMO elenco mostrato: 'la seconda' → "
+            "index=2, senza richiamare prima inbox. Senza un elenco "
+            "appena mostrato, non inventare un indice: richiama "
+            "action='inbox' o 'unread'.\n"
             "Leggere una mail NON la segna come letta, a meno che tu non "
-            "passi mark_read=true — e fallo solo se l'utente l'ha "
-            "chiesto, perché cambierebbe lo stato anche sul suo telefono."
+            "passi mark_read=true — e fallo solo se l'utente l'ha chiesto."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -613,32 +610,27 @@ TOOL_DECLARATIONS = [
     {
         "name": "calendar",
         "description": (
-            "L'agenda di Google Calendar: leggere gli impegni, cercarli, "
-            "crearne di nuovi, spostarli, cancellarli. Usa questo tool per "
-            "QUALSIASI cosa riguardi appuntamenti, riunioni, impegni, "
-            "scadenze, 'cosa ho domani', 'segnami che...', 'sposta la "
-            "riunione'. NON usare reminder per questo: reminder mette una "
-            "sveglia sul computer e non sa niente dell'agenda — sono due "
-            "cose diverse e l'utente si aspetta il calendario.\n"
+            "L'agenda di Google Calendar: leggere, cercare, creare, "
+            "spostare, cancellare impegni. Usa questo tool per QUALSIASI "
+            "cosa riguardi appuntamenti, riunioni, scadenze, 'cosa ho "
+            "domani', 'segnami che...', 'sposta la riunione'. NON usare "
+            "reminder per questo: reminder mette una sveglia sul computer "
+            "e non sa niente dell'agenda — sono due cose diverse e "
+            "l'utente si aspetta il calendario.\n"
             "TRADURRE LE DATE È COMPITO TUO. 'domani', 'giovedì prossimo', "
-            "'stasera', 'fra due ore' vanno convertiti in data e ora esatte "
-            "nel fuso dell'utente PRIMA di chiamare il tool: il tool "
-            "accetta solo date scritte ('2026-09-14 15:00'), non le parole "
-            "che ha detto l'utente. Se il giorno è ambiguo, chiediglielo "
-            "invece di indovinare: un appuntamento nel giorno sbagliato è "
-            "peggio di una domanda.\n"
+            "'stasera' vanno convertiti in data e ora esatte PRIMA di "
+            "chiamare il tool, che accetta solo date scritte "
+            "('2026-09-14 15:00'). Se il giorno è ambiguo chiediglielo: un "
+            "appuntamento nel giorno sbagliato è peggio di una domanda.\n"
             "CONFERMA PRIMA DI CANCELLARE. 'delete' è l'unica azione che "
             "distrugge qualcosa che l'utente aveva messo in agenda: "
             "rileggi ad alta voce quale impegno stai per cancellare e "
             "aspetta un sì. Vale anche per 'move' quando sposta un "
             "impegno con altre persone.\n"
-            "'move' e 'delete' agiscono sull'ULTIMO elenco mostrato: se "
-            "l'utente dice 'cancella il secondo', passa event_id='2' senza "
-            "richiamare prima list. Se non hai appena elencato qualcosa, "
-            "richiama prima action='list'. Puoi anche passare il titolo "
-            "('cena') e il tool lo cerca da solo.\n"
-            "Per l'orario di fine: se non lo dici, dura un'ora. Se sposti "
-            "solo l'inizio, la durata resta quella che aveva."
+            "'move' e 'delete' agiscono sull'ULTIMO elenco mostrato: "
+            "'cancella il secondo' → event_id='2', senza richiamare prima "
+            "list. Senza un elenco appena mostrato, richiama action='list'. "
+            "Spostando solo l'inizio, la durata resta quella che aveva."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -676,10 +668,7 @@ TOOL_DECLARATIONS = [
                 },
                 "when": {
                     "type": "STRING",
-                    "description": (
-                        "Alternativa a 'start' quando l'impegno è a un'ora "
-                        "sola. Usa 'start': questo c'è per sicurezza."
-                    ),
+                    "description": "Alias di 'start'. Usa 'start'.",
                 },
                 "query": {
                     "type": "STRING",
@@ -739,14 +728,13 @@ TOOL_DECLARATIONS = [
             "nel registro, non nell'agenda di Google.\n"
             "LE DATE LE TRADUCI TU in AAAA-MM-GG, partendo dalla data di "
             "oggi che trovi nel contesto. 'per domani' è dal=al=domani; "
-            "'questa settimana' è da oggi a domenica; 'lunedì' è il "
-            "prossimo lunedì. Senza date, i compiti sono quelli dei "
-            "prossimi 7 giorni.\n"
-            "Il tool legge soltanto: non può giustificare assenze né "
-            "firmare niente. Leggi i risultati con parole tue, brevi. Le "
-            "medie le calcola il tool sui voti del registro: se ne parli, "
-            "di' che possono differire da quelle del docente. Non inventare "
-            "mai un voto o un compito che il tool non ha restituito."
+            "'questa settimana' è da oggi a domenica. Senza date, i compiti "
+            "sono quelli dei prossimi 7 giorni.\n"
+            "Il tool legge soltanto: non può giustificare assenze né firmare "
+            "niente. Leggi i risultati con parole tue, brevi. Le medie le "
+            "calcola il tool: se ne parli, di' che possono differire da "
+            "quelle del docente. Non inventare mai un voto o un compito che "
+            "il tool non ha restituito."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -840,15 +828,13 @@ TOOL_DECLARATIONS = [
     {
         "name": "human_mode",
         "description": (
-            "Accende o spegne la MODALITA' UMANA. Accesa: sullo schermo, al posto della "
-            "massa wireframe, si compone un volto umanoide di particelle con il nucleo "
-            "acceso, il microfono resta sempre aperto (non serve piu' che l'utente dica "
-            "\"ok void\" per parlarti) e l'utente puo' interromperti semplicemente "
-            "parlandoti sopra. Usalo quando l'utente dice cose come \"attiva la modalita' "
-            "umana\", \"modalita' umano\", \"fammi vedere la tua faccia\", \"mostrami il tuo "
-            "volto\", \"diventa umano\"; e con attiva=false quando dice \"spegni la modalita' "
-            "umana\", \"torna normale\", \"basta\". Rispondi con una frase breve: l'animazione "
-            "si vede da se'."
+            "Accende o spegne la MODALITA' UMANA. Accesa: al posto della massa "
+            "wireframe si compone un volto umanoide di particelle, il microfono resta "
+            "sempre aperto (non serve piu' \"ok void\") e l'utente puo' interromperti "
+            "parlandoti sopra. Usalo con attiva=true quando dice \"modalita' umana\", "
+            "\"fammi vedere la tua faccia\", \"diventa umano\"; con attiva=false quando "
+            "dice \"spegni la modalita' umana\", \"torna normale\", \"basta\". Rispondi con "
+            "una frase breve: l'animazione si vede da se'."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -900,17 +886,14 @@ TOOL_DECLARATIONS = [
     {
         "name": "tiktok_control",
         "description": (
-            "Controlla TikTok nell'app installata sul computer (o nel browser "
-            "se l'app non c'e'), dove la sessione dell'utente e' gia' aperta. "
-            "Preferiscilo a open_app ogni volta che l'utente nomina TikTok: "
-            "aprirlo, cercare qualcosa, aprire un profilo o un video, "
-            "passare al video successivo, mettere in pausa, togliere "
-            "l'audio, mettere mi piace, vedere le proprie analitiche. "
+            "Controlla TikTok nell'app installata (o nel browser se l'app "
+            "non c'e'), dove la sessione dell'utente e' gia' aperta. "
+            "Preferiscilo a open_app ogni volta che l'utente nomina TikTok.\n"
             "L'azione 'analytics' apre la pagina e risponde subito; i numeri "
-            "arrivano dopo, in un messaggio a parte che comincia con "
-            "[ANALITICHE]. Quando lo ricevi riferisci solo quei numeri, mai "
-            "altri, e non inventarne nessuno mentre aspetti. Dopo l'azione "
-            "'describe' chiama screen_process per guardare lo schermo."
+            "arrivano dopo, in un messaggio che comincia con [ANALITICHE]. "
+            "Riferisci solo quei numeri, mai altri, e non inventarne mentre "
+            "aspetti. Dopo 'describe' chiama screen_process per guardare lo "
+            "schermo."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -949,15 +932,15 @@ TOOL_DECLARATIONS = [
             "digitale (letteratura italiana: app myBSmart) e scrive gli appunti "
             "in un file Word, che poi apre. Usa questo tool per 'fammi il "
             "riassunto delle pagine di italiano per domani', 'spiegami le pagine "
-            "180-185 di letteratura', 'riassumi quello che devo studiare'. Prende "
-            "da solo le pagine dal registro ClasseViva (non chiamare prima "
-            "classeviva). Per gli ESERCIZI da svolgere usa compiti_libro.\n"
+            "180-185 di letteratura'. Prende da solo le pagine dal registro "
+            "ClasseViva (non chiamare prima classeviva). Per gli ESERCIZI da "
+            "svolgere usa compiti_libro.\n"
             "PRIMA DI COMINCIARE chiedi all'utente con quale modello: Gemini "
-            "(gratis, limite giornaliero), Claude Sonnet o Claude Opus (usano il "
-            "suo abbonamento Claude Pro). Se non l'ha detto, chiama senza "
+            "(gratis, limite giornaliero), Claude Sonnet o Claude Opus "
+            "(abbonamento Claude Pro). Se non l'ha detto, chiama senza "
             "'modello': il tool non comincia e ti dice cosa chiedere.\n"
-            "Il tool risponde subito; gli appunti arrivano dopo in un messaggio "
-            "che comincia con [STUDIO]. Nel frattempo di' UNA frase breve, e "
+            "Risponde subito; gli appunti arrivano dopo in un messaggio che "
+            "comincia con [STUDIO]. Nel frattempo di' UNA frase breve, e "
             "chiedi di non usare mouse e tastiera per mezzo minuto."
         ),
         "parameters": {
@@ -997,18 +980,18 @@ TOOL_DECLARATIONS = [
             "'svolgi gli esercizi di pag 1118 n 286 e 292'. Prende da solo la "
             "consegna dal registro ClasseViva (non chiamare prima classeviva), "
             "sfoglia il libro, legge gli esercizi, li risolve con il calcolo "
-            "verificato e li confronta con le soluzioni stampate sul libro.\n"
-            "LE DATE LE TRADUCI TU: 'giorno' è il giorno di consegna in "
-            "AAAA-MM-GG ('per venerdì' = il prossimo venerdì). Se l'utente "
-            "detta pagina e numeri, passali in 'consegna'.\n"
+            "verificato e li confronta con le soluzioni stampate.\n"
+            "'giorno' è il giorno di consegna in AAAA-MM-GG ('per venerdì' = il "
+            "prossimo venerdì), da tradurre tu. Se l'utente detta pagina e "
+            "numeri, passali in 'consegna'.\n"
             "PRIMA DI COMINCIARE chiedi all'utente con quale modello: Gemini "
-            "(gratis, limite giornaliero), Claude Sonnet o Claude Opus (usano "
-            "il suo abbonamento Claude Pro). Se non l'ha detto, chiama senza "
+            "(gratis, limite giornaliero), Claude Sonnet o Claude Opus "
+            "(abbonamento Claude Pro). Se non l'ha detto, chiama senza "
             "'modello': il tool non comincia e ti dice cosa chiedere.\n"
-            "Ci mette qualche minuto: il tool risponde subito, e il risultato "
-            "arriva dopo in un messaggio che comincia con [COMPITI]. Nel "
-            "frattempo di' UNA frase breve, e chiedi all'utente di non usare "
-            "mouse e tastiera per circa un minuto, mentre sfogli il libro."
+            "Ci mette qualche minuto: risponde subito, e il risultato arriva "
+            "dopo in un messaggio che comincia con [COMPITI]. Nel frattempo di' "
+            "UNA frase breve, e chiedi all'utente di non usare mouse e tastiera "
+            "per circa un minuto."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1038,15 +1021,14 @@ TOOL_DECLARATIONS = [
         "name": "riassumi",
         "description": (
             "Riassume un video YouTube o una pagina web, o risponde a una "
-            "domanda sul loro contenuto. Usa questo tool per 'riassumimi "
-            "questo video', 'di cosa parla questa pagina', 'cosa dice "
-            "l'articolo su...', 'nel video spiega come...?'. Senza 'url' "
+            "domanda sul loro contenuto: 'riassumimi questo video', 'di cosa "
+            "parla questa pagina', 'nel video spiega come...?'. Senza 'url' "
             "prende da solo quello che l'utente ha aperto nel browser: NON "
             "chiamare prima screen_process per leggere l'indirizzo.\n"
-            "Il riassunto non arriva subito: il tool risponde con cosa sta "
-            "guardando, e il testo arriva dopo in un messaggio che comincia "
-            "con [RIASSUNTO]. Nel frattempo di' solo una frase breve ('lo "
-            "guardo, un momento') e non inventare niente del contenuto."
+            "Il riassunto non arriva subito: risponde con cosa sta guardando, "
+            "e il testo arriva dopo in un messaggio che comincia con "
+            "[RIASSUNTO]. Nel frattempo di' solo una frase breve ('lo guardo, "
+            "un momento') e non inventare niente del contenuto."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1087,12 +1069,12 @@ TOOL_DECLARATIONS = [
     {
         "name": "screen_process",
         "description": (
-            "Captures the screen or webcam image and lets you analyze it. "
-            "MUST be called when user asks what is on screen, what you see, "
-            "look at camera, analyze my screen, etc. "
-            "You have NO visual ability without this tool. "
-            "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
-            "When using camera: the live view stays open until user says close it or calls close_camera."
+            "Captures the screen or webcam image and lets you analyze it. MUST be "
+            "called when the user asks what is on screen, what you see, or to look at "
+            "the camera. You have NO visual ability without this tool. After the "
+            "capture the image is sent directly to you: describe what you see and "
+            "answer the question. With the camera, the live view stays open until the "
+            "user says to close it or calls close_camera."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1156,23 +1138,21 @@ TOOL_DECLARATIONS = [
         "name": "matematica",
         "description": (
             "Calcolo simbolico ESATTO: derivate, integrali, limiti, "
-            "equazioni, disequazioni (intere, fratte, doppie, sistemi di "
-            "disequazioni, con studio del segno), sistemi, matrici, serie, "
-            "equazioni differenziali. "
-            "Copre il liceo e l'universita'.\n"
-            "USALO SEMPRE per qualunque conto che non sia banale, e in "
-            "particolare per OGNI esercizio: tu la matematica la scrivi, "
-            "questo strumento la fa. Quando sbagli un conto lo scrivi con "
-            "la stessa sicurezza di quando hai ragione, e chi studia non "
-            "ha modo di accorgersene. Non fidarti di te: chiedi qui.\n"
-            "Lo strumento restituisce anche QUALE REGOLA si applica e come "
-            "si decompone il problema, e dove puo' VERIFICA il risultato "
-            "(deriva l'integrale, sostituisce le soluzioni). Usa quel "
-            "materiale per spiegare il perche' — non ricordartelo a "
-            "memoria, e' li' ed e' controllato.\n"
-            "Se l'esercizio e' su un'immagine dello schermo: leggilo, "
-            "passa qui l'espressione cosi' com'e' scritta (accetta x^2, "
-            "sen, √, |x|, e^x, la virgola decimale), e poi spiega."
+            "equazioni, disequazioni (anche fratte, doppie, sistemi e "
+            "studio del segno), sistemi, matrici, serie, equazioni "
+            "differenziali. Copre il liceo e l'universita'.\n"
+            "USALO SEMPRE per qualunque conto che non sia banale, e per "
+            "OGNI esercizio: tu la matematica la scrivi, questo strumento "
+            "la fa. Quando sbagli un conto lo scrivi con la stessa "
+            "sicurezza di quando hai ragione. Non fidarti di te: chiedi "
+            "qui.\n"
+            "Lo strumento restituisce anche QUALE REGOLA si applica e dove "
+            "puo' VERIFICA il risultato (deriva l'integrale, sostituisce le "
+            "soluzioni): usa quel materiale per spiegare il perche', invece "
+            "di ricordartelo a memoria.\n"
+            "Se l'esercizio e' su un'immagine dello schermo: leggilo, passa "
+            "qui l'espressione cosi' com'e' scritta (accetta x^2, sen, √, "
+            "|x|, e^x, la virgola decimale), e poi spiega."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1241,11 +1221,10 @@ TOOL_DECLARATIONS = [
         "description": (
             "Rilegge le conversazioni passate con l'utente: tutto quello "
             "che vi siete detti, con data e ora.\n"
-            "USALO SEMPRE prima di dire che non ricordi qualcosa. Se "
-            "l'utente dice 'te l'avevo detto', 'come si chiamava quello "
-            "che', 'cosa ti ho chiesto ieri', 'ne avevamo gia' parlato', "
-            "o fa una domanda sul vostro passato, cerca qui PRIMA di "
-            "rispondere. Dire 'non ricordo' senza aver cercato e' un "
+            "USALO SEMPRE prima di dire che non ricordi qualcosa: se l'utente "
+            "dice 'te l'avevo detto', 'come si chiamava quello che', 'cosa ti "
+            "ho chiesto ieri', o fa una domanda sul vostro passato, cerca qui "
+            "PRIMA di rispondere. Dire 'non ricordo' senza aver cercato e' un "
             "errore.\n"
             "Cerca con le parole che userebbe l'utente, non con le tue: "
             "l'archivio contiene le sue frasi cosi' come le ha dette."
@@ -1282,18 +1261,15 @@ TOOL_DECLARATIONS = [
             "Regola il computer per renderlo piu' svelto: analizza cosa si "
             "puo' migliorare, applica le regolazioni, o annulla quelle gia' "
             "fatte. Usa questo tool quando l'utente chiede di ottimizzare, "
-            "velocizzare, sistemare, pulire o 'migliorare' il PC, quando "
-            "chiede perche' il computer va piano, o quando chiede di "
-            "rimettere com'era qualcosa che avevi cambiato.\n"
-            "Tocca solo cose reversibili e ininfluenti su temperatura, "
-            "consumi e sicurezza: non spegne mai antivirus, firewall, "
-            "controllo account utente o aggiornamenti, e non svuota il "
-            "cestino.\n"
-            "IMPORTANTE: se l'utente chiede genericamente di ottimizzare, "
-            "chiama prima action='analizza' e riferisci cosa si puo' fare; "
-            "chiama action='applica' solo dopo che ha detto di procedere, "
-            "oppure subito se te lo ha gia' chiesto esplicitamente "
-            "('fallo', 'ottimizza e basta', 'procedi')."
+            "velocizzare, sistemare o 'migliorare' il PC, o di rimettere "
+            "com'era qualcosa che avevi cambiato.\n"
+            "Tocca solo cose reversibili e ininfluenti su temperatura, consumi "
+            "e sicurezza: non spegne mai antivirus, firewall, controllo "
+            "account utente o aggiornamenti, e non svuota il cestino.\n"
+            "Se l'utente chiede genericamente di ottimizzare, chiama prima "
+            "action='analizza' e riferisci cosa si puo' fare; action='applica' "
+            "solo dopo che ha detto di procedere — o subito se te l'ha gia' "
+            "chiesto ('fallo', 'procedi')."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1327,14 +1303,14 @@ TOOL_DECLARATIONS = [
     {
         "name": "computer_settings",
         "description": (
-            "Controls the computer: volume, brightness, window management, keyboard shortcuts, "
-            "typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, "
-            "scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. "
-            "Use for ANY single computer control command. "
-            "To close an app use action='close_app' with value = the app name "
-            "(e.g. 'Discord'); with no value it closes the window in the foreground. "
-            "Report to the user exactly what the tool answers: it can say the app "
-            "is still open or still running in the tray."
+            "Controls the computer: volume, brightness, window management, keyboard "
+            "shortcuts, typing text on screen, closing apps, fullscreen, dark mode, "
+            "WiFi, restart, shutdown, scrolling, tabs, zoom, screenshots, lock screen, "
+            "reload. Use for ANY single computer control command.\n"
+            "To close an app use action='close_app' with value = the app name (e.g. "
+            "'Discord'); with no value it closes the window in the foreground. Report "
+            "exactly what the tool answers: it can say the app is still open or still "
+            "running in the tray."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1350,10 +1326,10 @@ TOOL_DECLARATIONS = [
     {
         "name": "browser_control",
         "description": (
-            "Controls any web browser. Use for: opening websites, searching the web, "
-            "clicking elements, filling forms, scrolling, screenshots, navigation, any web-based task. "
-            "Always pass the 'browser' parameter when the user specifies a browser (e.g. 'open in Edge', "
-            "'use Firefox', 'open Chrome'). Multiple browsers can run simultaneously."
+            "Controls any web browser: opening sites, searching, clicking, filling "
+            "forms, scrolling, screenshots, navigating — any web-based task. Always "
+            "pass 'browser' when the user names one ('open in Edge', 'use Firefox'). "
+            "Multiple browsers can run at once."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1469,11 +1445,10 @@ TOOL_DECLARATIONS = [
     {
         "name": "game_updater",
         "description": (
-            "THE ONLY tool for ANY Steam or Epic Games request. "
-            "Use for: installing, downloading, updating games, listing installed games, "
-            "checking download status, scheduling updates. "
-            "ALWAYS call directly for any Steam/Epic/game request. "
-            "NEVER use browser_control or web_search for Steam/Epic."
+            "THE ONLY tool for ANY Steam or Epic Games request: installing, "
+            "downloading, updating, listing installed games, checking download "
+            "status, scheduling updates. NEVER use browser_control or web_search "
+            "for Steam/Epic."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1509,9 +1484,8 @@ TOOL_DECLARATIONS = [
     {
         "name": "shutdown_void",
         "description": (
-            "Shuts down the assistant completely. "
-            "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop V.O.I.D. "
+            "Shuts down the assistant completely. Call this when the user wants to "
+            "end the conversation, close the assistant, say goodbye or stop V.O.I.D. "
             "The user can say this in ANY language."
         ),
         "parameters": {
@@ -1522,27 +1496,18 @@ TOOL_DECLARATIONS = [
     {
     "name": "file_processor",
     "description": (
-        "Processes any file that the user has uploaded or dropped onto the interface. "
-        "Use this when the user refers to an uploaded file and wants an action on it. "
-        "Supports: images (describe/ocr/resize/compress/convert), "
-        "PDFs (summarize/extract_text/to_word), "
-        "Word docs & text files (summarize/fix/reformat/translate), "
-        "CSV/Excel (analyze/stats/filter/sort/convert), "
-        "JSON/XML (validate/format/analyze), "
-        "code files (explain/review/fix/optimize/run/document/test), "
-        "audio (transcribe/trim/convert/info), "
-        "video (trim/extract_audio/extract_frame/compress/transcribe/info), "
-        "archives (list/extract), "
-        "presentations (summarize/extract_text). "
-        "ALWAYS call this tool when a file has been uploaded and the user gives a command about it. "
-        "If the user's command is ambiguous, pick the most logical action for that file type."
+        "Processes any file the user has uploaded or dropped onto the interface. "
+        "ALWAYS call this tool when a file has been uploaded and the user gives a "
+        "command about it; if the command is ambiguous, pick the most logical action "
+        "for that file type. The actions available for each type are listed in "
+        "'action'."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "file_path": {
                 "type": "STRING",
-                "description": "Full path to the uploaded file. Leave empty to use the currently uploaded file."
+                "description": "Path to the file. Empty = the file just uploaded."
             },
             "action": {
                 "type": "STRING",
@@ -1590,11 +1555,11 @@ TOOL_DECLARATIONS = [
         "description": (
             "Save an important personal fact about the user to long-term memory. "
             "Call this silently whenever the user reveals something worth remembering: "
-            "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
-            "Do NOT call for: weather, reminders, searches, or one-time commands. "
-            "Do NOT call for passing conversation state either — the last thing said, today's mood, "
-            "the command just executed: that is not a fact about the person, it is noise. "
-            "Do NOT announce that you are saving — just call it silently. "
+            "name, age, city, job, preferences, hobbies, relationships, projects, plans. "
+            "Do NOT call for weather, reminders, searches, one-time commands, or passing "
+            "conversation state (the last thing said, today's mood, the command just "
+            "executed): that is noise, not a fact about the person. "
+            "Do NOT announce that you are saving. "
             "This writes to the SAME store as memory_set / memory_get / memory_search: "
             "never save the same fact through both. "
             "Values must be in English regardless of the conversation language."
@@ -1667,6 +1632,9 @@ class VoidLive:
         # domanda per volta, e la trascrizione del turno che ha aperto
         # torna a chi l'ha fatta (vedi chiedi_per_testo).
         self._canale_testo_lock = asyncio.Lock()
+        # I lucchetti delle corsie (vedi _RISORSE_TOOL): una risorsa
+        # condivisa, un lucchetto, creato alla prima richiesta.
+        self._corsie: dict[str, asyncio.Lock] = {}
         self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
         self._greeting_sent    = False          # il saluto parte una volta per avvio
@@ -2028,6 +1996,91 @@ class VoidLive:
                 )
             ),
         )
+
+    # ── Le corsie ───────────────────────────────────────────────────
+    #
+    # Gemini puo' chiedere piu' tool in un turno solo ("cerca X e dimmi
+    # anche il meteo"), e finora li eseguivamo uno dopo l'altro: chi
+    # aspettava la rete faceva aspettare anche gli altri. Somma invece di
+    # massimo, per niente.
+    #
+    # Non si possono pero' far girare tutti insieme. Due tool che muovono
+    # mouse e tastiera si pesterebbero i piedi: il primo clicca, il
+    # secondo sposta il puntatore, e le azioni del primo finiscono nel
+    # posto sbagliato. Lo stesso vale per gli appunti, che in Windows
+    # sono uno solo, e per chi vuole suonare.
+    #
+    # Quindi ogni tool che tocca una risorsa condivisa dichiara quale, e
+    # i tool della stessa risorsa prendono lo stesso lucchetto: fra loro
+    # restano in fila come prima. Chi non e' in elenco non ha risorsa —
+    # quindi nessun lucchetto, nessuna attesa, parte subito insieme agli
+    # altri.
+    #
+    # ⚠️ Aggiungendo un tool che guida lo schermo, va messo qui. Se resta
+    # fuori, parte in parallelo a un altro e le due automazioni si
+    # incrociano senza che nessuno se ne accorga.
+    _RISORSE_TOOL: dict[str, str] = {
+        # mouse, tastiera, finestre, lettura dello schermo
+        "open_app": "schermo",
+        "digita_testo": "schermo",
+        "muovi_e_clicca": "schermo",
+        "scorri_pagina": "schermo",
+        "computer_control": "schermo",
+        "computer_settings": "schermo",
+        "desktop_control": "schermo",
+        "screen_process": "schermo",
+        "homework_help": "schermo",
+        "compiti_libro": "schermo",
+        "studio_libro": "schermo",
+        "browser_control": "schermo",
+        "tiktok_control": "schermo",
+        # Gli appunti sono uno solo per tutto Windows: due tool che li
+        # usano insieme si sovrascrivono a vicenda.
+        "leggi_appunti": "appunti",
+        "scrivi_appunti": "appunti",
+        # Chi suona: due cose che vogliono suonare insieme non vanno bene.
+        "spotify": "audio",
+        "controlla_musica": "audio",
+        "regola_volume": "audio",
+        "youtube_video": "audio",
+    }
+
+    def _corsia(self, risorsa: str) -> asyncio.Lock:
+        """Il lucchetto di una risorsa, creato alla prima richiesta.
+
+        Creato qui e non in __init__ perche' le risorse che servono
+        davvero sono poche e diverse da sessione a sessione: cosi' non si
+        costruiscono lucchetti per corsie che non usera' nessuno.
+        """
+        lucchetto = self._corsie.get(risorsa)
+        if lucchetto is None:
+            lucchetto = self._corsie[risorsa] = asyncio.Lock()
+        return lucchetto
+
+    async def _tool_in_corsia(self, fc) -> types.FunctionResponse:
+        """Esegue un tool, in fila con quelli che usano la sua stessa risorsa."""
+        print(f"[VOID] 📞 {fc.name}")
+        risorsa = self._RISORSE_TOOL.get(fc.name)
+        if risorsa is None:
+            return await self._tool_al_sicuro(fc)
+        async with self._corsia(risorsa):
+            return await self._tool_al_sicuro(fc)
+
+    async def _tool_al_sicuro(self, fc) -> types.FunctionResponse:
+        """Come `_execute_tool`, ma un guaio non si porta dietro gli altri.
+
+        In fila era impossibile che succedesse: se il primo tool falliva,
+        gli altri non partivano nemmeno. Adesso partono tutti insieme,
+        quindi ognuno risponde per se' — anche quando e' un errore.
+        """
+        try:
+            return await self._execute_tool(fc)
+        except Exception as e:
+            traceback.print_exc()
+            return types.FunctionResponse(
+                id=fc.id, name=fc.name,
+                response={"result": f"Tool '{fc.name}' failed: {e}"},
+            )
 
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
@@ -2400,7 +2453,8 @@ class VoidLive:
                 question = args.get("question", "")
 
                 def _reasoning_call():
-                    client2 = genai.Client(api_key=_get_api_key())
+                    from core.client_ia import client_genai
+                    client2 = client_genai()
                     resp = client2.models.generate_content(
                         model="gemini-3.5-flash",
                         contents=question,
@@ -2952,13 +3006,16 @@ class VoidLive:
                                     self.ui.stop_camera_stream()
                                 in_sottofondo(_cam_close(), "chiusura-camera")
                     if response.tool_call:
-                        fn_responses = []
-                        for fc in response.tool_call.function_calls or []:
-                            print(f"[VOID] 📞 {fc.name}")
-                            fr = await self._execute_tool(fc)
-                            fn_responses.append(fr)
+                        # Insieme, non in fila: `gather` le avvia tutte e
+                        # aspetta la piu' lenta. E conserva l'ordine, che
+                        # e' quello che Gemini si aspetta di ritrovare in
+                        # `send_tool_response`.
+                        fn_responses = await asyncio.gather(
+                            *(self._tool_in_corsia(fc)
+                              for fc in response.tool_call.function_calls or [])
+                        )
                         await self.session.send_tool_response(
-                            function_responses=fn_responses
+                            function_responses=list(fn_responses)
                         )
         except Exception as e:
             print(f"[VOID] ❌ Recv: {e}")

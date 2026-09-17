@@ -101,8 +101,8 @@ def _execute_generated_code(code: str, player=None) -> str:
 
 def _ask_gemini_for_desktop_action(task: str) -> str:
 
-    from google import genai as _genai
-    _client = _genai.Client(api_key=_get_api_key())
+    from core.client_ia import client_genai
+    _client = client_genai()
 
     desktop = str(_get_desktop())
 

@@ -24,8 +24,8 @@ def _get_api_key() -> str:
 
 
 def _get_gemini(model: str = GEMINI_MODEL):
-    from google import genai
-    _c = genai.Client(api_key=_get_api_key())
+    from core.client_ia import client_genai
+    _c = client_genai()
 
     class _W:
         def generate_content(self, contents):
@@ -446,10 +446,10 @@ def _screen_debug_action(description, file_path, player, speak=None) -> str:
             print(f"[Code] ⚠️ Could not read file: {err}")
 
     try:
-        from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=_get_api_key())
+        from core.client_ia import client_genai
+        client = client_genai()
 
         image_bytes = screenshot_path.read_bytes()
 

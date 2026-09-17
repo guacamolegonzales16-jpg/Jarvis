@@ -51,8 +51,6 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from config import get_config
-
 # ── Modelli ───────────────────────────────────────────────────────────
 # Il primo e' quello che oggi (2026-09-14) ha risposto sempre: tre su tre,
 # mentre gemini-3.5-flash ha dato "pieno" cinque volte su cinque. Quale
@@ -449,11 +447,9 @@ def istruzioni(dettaglio: str, domanda: str, titolo: str, video: bool) -> str:
 
 
 def _client() -> Any:
-    from google import genai
-    from google.genai import types
+    from core.client_ia import client_genai
 
-    return genai.Client(api_key=get_config().get("gemini_api_key", ""),
-                        http_options=types.HttpOptions(timeout=TIMEOUT_GEMINI_MS))
+    return client_genai(TIMEOUT_GEMINI_MS)
 
 
 def _motivo(e: Exception) -> str:

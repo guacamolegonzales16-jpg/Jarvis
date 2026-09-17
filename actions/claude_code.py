@@ -59,8 +59,11 @@ class LimiteClaude(QuotaFinita):
     """Limiti dell'abbonamento esauriti: riprovare subito non serve."""
 
 
-def eseguibile() -> str | None:
-    """Dove sta `claude`, anche se il PATH di chi ha avviato V.O.I.D. e' vecchio."""
+_eseguibile: str | None = None
+_eseguibile_cercato = False
+
+
+def _cerca() -> str | None:
     trovato = shutil.which("claude")
     if trovato:
         return trovato
@@ -70,8 +73,23 @@ def eseguibile() -> str | None:
     return None
 
 
+def eseguibile(rifa: bool = False) -> str | None:
+    """Dove sta `claude`, anche se il PATH di chi ha avviato V.O.I.D. e' vecchio.
+
+    Il risultato si ricorda: `chiedi` lo chiede per ogni esercizio di un
+    compito, e girare per il PATH ogni volta e' lavoro che non cambia mai
+    esito. Con `rifa=True` si guarda di nuovo — lo fa `installato()`, cosi'
+    chi installa Claude Code a V.O.I.D. acceso non deve riavviarlo.
+    """
+    global _eseguibile, _eseguibile_cercato
+    if not _eseguibile_cercato or rifa:
+        _eseguibile = _cerca()
+        _eseguibile_cercato = True
+    return _eseguibile
+
+
 def installato() -> bool:
-    return eseguibile() is not None
+    return eseguibile(rifa=True) is not None
 
 
 def _ambiente() -> dict[str, str]:

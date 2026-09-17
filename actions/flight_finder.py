@@ -62,8 +62,8 @@ def _parse_date(raw: str) -> str:
             return val.strftime("%Y-%m-%d")
 
     try:
-        from google import genai as _genai
-        _client  = _genai.Client(api_key=_get_api_key())
+        from core.client_ia import client_genai
+        _client  = client_genai()
         response = _client.models.generate_content(
             model="gemini-3.1-flash-lite",
             contents=(
@@ -154,10 +154,10 @@ def _parse_flights_with_gemini(
     destination: str,
     date:        str,
 ) -> list[dict]:
-    from google import genai as _genai
     from google.genai import types
 
-    _client = _genai.Client(api_key=_get_api_key())
+    from core.client_ia import client_genai
+    _client = client_genai()
     prompt  = (
         f"Extract flight options from {origin} to {destination} on {date} "
         f"from this Google Flights page text:\n\n{raw_text[:12000]}\n\n"

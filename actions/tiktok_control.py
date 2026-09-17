@@ -754,19 +754,21 @@ def _fotografa_finestra() -> bytes | None:
 
 def _trascrivi(png: bytes, modello: str, pagina: str = "panoramica") -> dict | str:
     """I valori letti dalla fotografia, o il motivo per cui non ci sono."""
-    from google import genai
     from google.genai import types as gt
     from config import get_config
+
+    from core.client_ia import client_genai
 
     chiave = get_config().get("gemini_api_key")
     if not chiave:
         return "manca la chiave di Gemini in config/api_keys.json"
 
-    # Il client va tenuto in una variabile per tutta la chiamata. Creato e
+    # Il client resta in una variabile per tutta la chiamata: creato e
     # usato in una riga sola, Python lo raccoglie prima che la richiesta
-    # parta, e la richiesta trova il client già chiuso: provato.
+    # parta, e la richiesta trova il client già chiuso (provato). Da qui
+    # e' anche condiviso, quindi non lo raccoglie nessuno mai.
     istruzioni, schema, _, _ = _PAGINE[pagina]
-    client = genai.Client(api_key=chiave)
+    client = client_genai()
     risposta = client.models.generate_content(
         model=modello,
         contents=[gt.Part.from_bytes(data=png, mime_type="image/png"),
