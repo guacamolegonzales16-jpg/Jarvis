@@ -20,6 +20,10 @@ vuota e V.O.I.D. continua a funzionare con i suoi tool normali.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import importlib
+import json
+from pathlib import Path
 from typing import Any
 
 from google.genai import types
@@ -64,6 +68,61 @@ def _first_line_block(text: str, limit: int = 600) -> str:
     return " ".join((text or "").split())[:limit]
 
 
+# ── Le dichiarazioni, conservate fra un avvio e l'altro ────────────────
+#
+# Aprire il bridge costava 1,4 s a ogni avvio, tutti davanti alla
+# connessione a Gemini: 1,0 s di import di fastmcp e 0,4 s per aprire il
+# client e chiedere l'elenco dei tool (bench/avvio.py). Ma l'elenco e'
+# sempre lo stesso finche' non cambiano il server o le librerie: lo si
+# tiene su disco, e la connessione parte subito. Il client vero si apre
+# alla prima chiamata di memoria (vedi call()).
+#
+# L'impronta e' fatta dai sorgenti del server e del bridge e dalle
+# versioni delle librerie che generano gli schema: cambia una di queste,
+# e la cache si rifa' da sola al primo avvio.
+_RADICE = Path(__file__).resolve().parent
+_CACHE = _RADICE / ".cache" / "memoria_mcp.json"
+
+
+def _impronta() -> str:
+    from importlib import metadata
+
+    h = hashlib.sha256()
+    for nome in ("memory_mcp_server.py", "memory_bridge.py"):
+        try:
+            h.update((_RADICE / nome).read_bytes())
+        except OSError:
+            h.update(nome.encode())
+    for pacchetto in ("fastmcp", "mcp", "google-genai", "pydantic"):
+        try:
+            h.update(f"{pacchetto}={metadata.version(pacchetto)}".encode())
+        except Exception:
+            h.update(pacchetto.encode())
+    return h.hexdigest()
+
+
+def _leggi_cache() -> list[types.FunctionDeclaration]:
+    """Le dichiarazioni conservate, se valgono ancora; altrimenti nessuna."""
+    try:
+        dati = json.loads(_CACHE.read_text(encoding="utf-8"))
+        if dati.get("impronta") != _impronta():
+            return []
+        return [types.FunctionDeclaration.model_validate(d) for d in dati["dichiarazioni"]]
+    except Exception:
+        return []            # assente, rovinata o di un'altra versione: si rifa'
+
+
+def _scrivi_cache(dichiarazioni: list[types.FunctionDeclaration]) -> None:
+    try:
+        _CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _CACHE.write_text(json.dumps({
+            "impronta": _impronta(),
+            "dichiarazioni": [d.model_dump(mode="json", exclude_none=True) for d in dichiarazioni],
+        }, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        print(f"[Memory MCP] ⚠️  Dichiarazioni non salvate ({e}): al prossimo avvio si rifanno")
+
+
 class MemoryMCPBridge:
     """Espone i tool del server MCP di memoria alla sessione Gemini Live."""
 
@@ -74,20 +133,54 @@ class MemoryMCPBridge:
         self._names: set[str] = set()
         self._lock = asyncio.Lock()
         self.last_error: str | None = None
+        # Partendo dalla cache: l'import di fastmcp avviato in un thread da
+        # start(), e il lucchetto che apre il client una volta sola.
+        self._import: asyncio.Task[None] | None = None
+        self._apertura = asyncio.Lock()
 
     # ------------------------------------------------------------------ ciclo di vita
 
     async def start(self) -> bool:
-        """Apre il client MCP e costruisce le FunctionDeclaration.
+        """Prepara le FunctionDeclaration dei tool di memoria.
 
         Restituisce True se almeno un tool e' stato registrato.
         Non solleva mai: un fallimento qui non deve impedire l'avvio di V.O.I.D..
+
+        Con la cache valida torna subito: le dichiarazioni vengono dal
+        disco, fastmcp si importa in un thread, e il client si apre alla
+        prima chiamata. Senza, fa tutto adesso e scrive la cache.
         """
-        if self._client is not None:
+        if self._client is not None or self._declarations:
             return bool(self._declarations)
 
+        dalla_cache = _leggi_cache()
+        if dalla_cache:
+            self._declarations = dalla_cache
+            self._names = {d.name for d in dalla_cache if d.name}
+            self._import = asyncio.get_running_loop().create_task(self._importa())
+            print(f"[Memory MCP] ✅ {len(dalla_cache)} tool (dichiarazioni in cache, client al primo uso): "
+                  f"{', '.join(sorted(self._names))}")
+            return True
+        return await self._apri(elenca=True)
+
+    @staticmethod
+    async def _importa() -> None:
+        """fastmcp e il server, importati in un thread: sono ~0,9 s di CPU.
+
+        Nel ciclo asyncio lo fermerebbero per tutto quel tempo; in un
+        thread lo rallentano al massimo di qualche decina di ms (misurato:
+        37 ms).
+        """
+        await asyncio.to_thread(importlib.import_module, "fastmcp")
+        await asyncio.to_thread(importlib.import_module, "memory_mcp_server")
+
+    async def _apri(self, elenca: bool) -> bool:
+        """Apre il client MCP; con `elenca` chiede anche i tool e scrive la cache."""
         try:
             from contextlib import AsyncExitStack
+
+            if self._import is not None:
+                await self._import
 
             from fastmcp import Client
 
@@ -96,31 +189,37 @@ class MemoryMCPBridge:
             stack = AsyncExitStack()
             client = await stack.enter_async_context(Client(mcp))
 
-            declarations: list[types.FunctionDeclaration] = []
-            for tool in await client.list_tools():
-                schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)
-                declarations.append(
-                    types.FunctionDeclaration(
-                        name=tool.name,
-                        description=_first_line_block(tool.description or tool.name),
-                        parameters=types.Schema(**_sanitize_schema(schema)),
+            if elenca:
+                declarations: list[types.FunctionDeclaration] = []
+                for tool in await client.list_tools():
+                    schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)
+                    declarations.append(
+                        types.FunctionDeclaration(
+                            name=tool.name,
+                            description=_first_line_block(tool.description or tool.name),
+                            parameters=types.Schema(**_sanitize_schema(schema)),
+                        )
                     )
-                )
+                self._declarations = declarations
+                self._names = {d.name for d in declarations if d.name}
+                _scrivi_cache(declarations)
 
             self._stack = stack
             self._client = client
-            self._declarations = declarations
-            self._names = {d.name for d in declarations if d.name}
             self.last_error = None
-            print(f"[Memory MCP] ✅ {len(declarations)} tool collegati: {', '.join(sorted(self._names))}")
-            return bool(declarations)
+            print(f"[Memory MCP] ✅ {len(self._declarations)} tool collegati: {', '.join(sorted(self._names))}")
+            return bool(self._declarations)
 
         except Exception as e:
             self.last_error = f"{type(e).__name__}: {e}"
             self._client = None
             self._stack = None
-            self._declarations = []
-            self._names = set()
+            if elenca:
+                # Senza elenco non ci sono tool da offrire a Gemini. Partendo
+                # dalla cache invece i nomi restano: le chiamate rispondono
+                # "memoria non disponibile" invece di "tool sconosciuto".
+                self._declarations = []
+                self._names = set()
             print(f"[Memory MCP] ⚠️  Bridge non disponibile ({self.last_error}) — memoria persistente disattivata")
             return False
 
@@ -130,6 +229,9 @@ class MemoryMCPBridge:
         self._client = None
         self._declarations = []
         self._names = set()
+        importazione, self._import = self._import, None
+        if importazione is not None and not importazione.done():
+            importazione.cancel()
         if stack is not None:
             try:
                 await stack.aclose()
@@ -153,6 +255,14 @@ class MemoryMCPBridge:
 
     async def call(self, name: str, args: dict) -> str:
         """Inoltra una tool_call al server MCP e restituisce il testo del risultato."""
+        if self._client is None and self._names:
+            # Partiti dalla cache: il client si apre adesso, una volta sola
+            # anche se arrivano piu' chiamate insieme. Costa ~0,3 s, e li'
+            # Gemini sta gia' aspettando il tool; aperto in sottofondo a un
+            # istante qualsiasi avrebbe fermato la voce.
+            async with self._apertura:
+                if self._client is None:
+                    await self._apri(elenca=False)
         if self._client is None:
             return f"Memoria non disponibile (bridge MCP non attivo: {self.last_error or 'non avviato'})."
 
