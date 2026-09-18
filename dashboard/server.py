@@ -177,20 +177,23 @@ def _ensure_network_access(port: int) -> None:
 
         need_port    = not _netsh_rule_exists(port_rule)
         need_prog    = not _netsh_rule_exists(prog_rule)
-        need_private = _network_is_public()
 
-        if not need_port and not need_prog and not need_private:
+        # Una rete Pubblica non si cambia piu' in Privata da qui. Lo si
+        # faceva, con la finestra dell'amministratore, per far arrivare il
+        # telefono: ma "Privata" vuol dire anche condivisione di file e
+        # rilevamento del PC per tutti gli altri su quella rete, e sul
+        # Wi-Fi di un bar o della scuola e' il contrario di quello che si
+        # vuole. Le regole qui sotto valgono per ogni profilo di rete; se
+        # Windows blocca lo stesso, la scelta la fa chi usa il computer.
+        if _network_is_public():
+            print("[Dashboard] La rete attuale e' Pubblica: se il telefono non si collega, "
+                  "e ti fidi di questa rete, impostala come Privata da Impostazioni → Rete.")
+
+        if not need_port and not need_prog:
             return  # already fully configured
 
-        # Build a .bat file — netsh + powershell, runs fast when elevated
+        # Build a .bat file — netsh, runs fast when elevated
         bat_lines = ["@echo off"]
-        if need_private:
-            bat_lines.append(
-                'powershell -NoProfile -NonInteractive -Command "'
-                'Get-NetConnectionProfile | '
-                "Where-Object {$_.NetworkCategory -eq 'Public'} | "
-                'Set-NetConnectionProfile -NetworkCategory Private"'
-            )
         if need_port:
             bat_lines.append(
                 f'netsh advfirewall firewall add rule '

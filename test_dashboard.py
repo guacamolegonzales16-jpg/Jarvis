@@ -119,5 +119,15 @@ check("dopo un mese no: si rifa' il QR", r.status_code == 401 and dev not in srv
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nLa rete del computer non si tocca")
+# ══════════════════════════════════════════════════════════════════════
+import inspect  # noqa: E402
+
+sorgente = inspect.getsource(S._ensure_network_access)
+check("nessun cambio da rete Pubblica a Privata", "Set-NetConnectionProfile" not in sorgente)
+check("le regole del firewall per la porta restano", "netsh advfirewall firewall add rule" in sorgente)
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
