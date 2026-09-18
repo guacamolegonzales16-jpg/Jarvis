@@ -800,6 +800,9 @@ def main() -> int:
     ap.add_argument("--tool-lento", type=float, default=0.0)
     # La conversazione sopravvive a una caduta della connessione? (vedi ripresa)
     ap.add_argument("--ripresa", action="store_true")
+    # Esperimento E1: il livello di ragionamento della sessione Live (solo
+    # nel banco: il programma usa quello predefinito del modello).
+    ap.add_argument("--ragionamento", default="")
     # Per il confronto: la stessa prova con la ripresa spenta (handle ignorato).
     ap.add_argument("--senza-ripresa", action="store_true")
     args = ap.parse_args()
@@ -816,6 +819,15 @@ def main() -> int:
                 REG("tool_finto", "web_search")
                 return "Ricerca web non disponibile in questo momento: rispondi con quello che sai."
             M.web_search_action = _ricerca_finta  # type: ignore[assignment]
+        if args.ragionamento:
+            costruisci = M.VoidLive._build_config
+            livello = getattr(M.types.ThinkingLevel, args.ragionamento.upper())
+
+            def _con_ragionamento(self):  # type: ignore[no-untyped-def]
+                cfg = costruisci(self)
+                cfg.thinking_config = M.types.ThinkingConfig(thinking_level=livello)
+                return cfg
+            M.VoidLive._build_config = _con_ragionamento  # type: ignore[method-assign]
         if args.senza_ripresa:
             args.ripresa = True
             vera_ripresa = M.types.SessionResumptionConfig
@@ -956,6 +968,7 @@ def main() -> int:
         risultato = {
             "modo": ("riposo" if args.riposo else f"{args.minuti} minuti" if args.minuti else f"{args.turni} turni"),
             "web_search_finta": bool(args.senza_ricerca),
+            "ragionamento": args.ragionamento or "predefinito",
             "mic": "vero" if mic is None else "sintetico",
             "note": {k: v for k, v in pilota.note.items() if not k.startswith("_")},
             "errore": esito.get("errore"),
