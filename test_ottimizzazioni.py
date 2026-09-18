@@ -190,5 +190,50 @@ finally:
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nTool: nessuno puo' tenere ferma la conversazione per sempre")
+# ══════════════════════════════════════════════════════════════════════
+from google.genai import types as _gt  # noqa: E402
+
+
+class _UIFinta:
+    muted = False
+
+    def __init__(self) -> None:
+        self.stati: list[str] = []
+
+    def write_log(self, _t: str) -> None: ...
+
+    def set_state(self, s: str) -> None:
+        self.stati.append(s)
+
+
+v2 = M.VoidLive.__new__(M.VoidLive)
+ui_finta = _UIFinta()
+v2.ui = ui_finta  # type: ignore[assignment]
+v2.ATTESA_TOOL_S = 0.2
+v2.ATTESA_TOOL_LUNGO_S = 0.6
+
+
+async def _lento(fc):  # type: ignore[no-untyped-def]
+    await asyncio.sleep(0.4)
+    return _gt.FunctionResponse(id=fc.id, name=fc.name, response={"result": "fatto"})
+
+v2._execute_tool = _lento  # type: ignore[method-assign]
+
+
+async def _prova_tool(nome: str) -> tuple[str, float]:
+    t0 = time.monotonic()
+    r = await v2._tool_al_sicuro(_gt.FunctionCall(id="x", name=nome, args={}))
+    return str((r.response or {}).get("result", "")), time.monotonic() - t0
+
+testo, durata = asyncio.run(_prova_tool("system_status"))
+check("un tool che non torna riceve una risposta al limite",
+      "non ha risposto" in testo and durata < 0.35, f"{durata:.2f}s")
+check("e l'HUD torna in ascolto", ui_finta.stati[-1:] == ["LISTENING"], str(ui_finta.stati))
+testo, durata = asyncio.run(_prova_tool("dev_agent"))
+check("chi lavora a lungo ha un limite piu' largo", testo == "fatto", f"{durata:.2f}s")
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

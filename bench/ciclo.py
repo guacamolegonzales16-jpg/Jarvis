@@ -19,6 +19,8 @@ per processo: in uno solo, la seconda prova troverebbe tutto gia' caricato).
                 il guadagno automatico come in main.py: quanti ne sente
   riconnessione il buco fra una connessione chiusa e la successiva aperta
                 (sessione Gemini finta che chiude dopo due turni)
+  tool_appeso   un tool (system_status) che ci mette 90 s: dopo quanto
+                V.O.I.D. risponde comunque a Gemini
 
 Uso:
     .venv\\Scripts\\python.exe bench\\ciclo.py                tutte
@@ -39,7 +41,7 @@ from typing import Any
 from _comune import RADICE, RitardoLoop, stampa_tabella, salva
 
 PROVE = ("diagnostica", "matematica", "pool_saturo", "segnali", "interruzione", "vosk", "vosk_richiami",
-         "riconnessione")
+         "riconnessione", "tool_appeso")
 adesso = time.perf_counter
 
 
@@ -216,6 +218,21 @@ def prova(nome: str) -> dict[str, Any]:
             corsa.cancel()
             buchi = [round((a - c) * 1000) for c, a in zip(chiuse, aperte[1:], strict=False)]
             return {"connessioni": len(aperte), "ms_fra_chiusura_e_nuova_sessione": buchi}
+        return asyncio.run(giro())
+
+    if nome == "tool_appeso":
+        def _appeso():  # type: ignore[no-untyped-def]
+            time.sleep(90)
+            return {}
+        M.get_system_status = _appeso  # type: ignore[assignment]
+        fc = types.FunctionCall(id="a", name="system_status", args={})
+
+        async def giro() -> dict[str, Any]:
+            void._loop = asyncio.get_running_loop()
+            t0 = adesso()
+            r = await void._tool_in_corsia(fc)
+            return {"secondi_prima_della_risposta": round(adesso() - t0, 1),
+                    "risposta": str((r.response or {}).get("result", ""))[:90]}
         return asyncio.run(giro())
 
     raise SystemExit(f"prova sconosciuta: {nome}")

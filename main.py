@@ -2089,15 +2089,59 @@ class VoidLive:
         async with self._corsia(risorsa):
             return await self._tool_al_sicuro(fc)
 
+    # Quanto si aspetta un tool prima di dire a Gemini che non ha finito.
+    #
+    # Senza limite, un tool appeso teneva ferma la conversazione per tutto
+    # il tempo che voleva lui: Gemini non parla finche' non ha la risposta.
+    # Misurato (bench/ciclo.py tool_appeso): un tool da 90 s, 90 s di
+    # attesa. Il tool non si interrompe — un thread non si puo' fermare da
+    # fuori — ma si smette di aspettarlo e si dice la verita' a Gemini.
+    #
+    # Chi lavora davvero a lungo (guida lo schermo, scrive codice, ragiona
+    # a fondo, sfoglia un libro) ha un limite piu' largo.
+    ATTESA_TOOL_S = 60.0
+    ATTESA_TOOL_LUNGO_S = 300.0
+    _TOOL_LUNGHI = frozenset({
+        "deep_reasoning", "deep_investigation", "code_helper", "dev_agent",
+        "game_updater", "flight_finder", "file_processor", "file_controller",
+        "browser_control", "desktop_control", "computer_control", "computer_settings",
+        "send_message", "tiktok_control", "youtube_video", "pc_tweaks",
+        "diagnose_slowdown", "matematica", "digita_testo",
+        "compiti_libro", "studio_libro", "riassumi",
+    })
+
     async def _tool_al_sicuro(self, fc) -> types.FunctionResponse:
         """Come `_execute_tool`, ma un guaio non si porta dietro gli altri.
 
         In fila era impossibile che succedesse: se il primo tool falliva,
         gli altri non partivano nemmeno. Adesso partono tutti insieme,
-        quindi ognuno risponde per se' — anche quando e' un errore.
+        quindi ognuno risponde per se' — anche quando e' un errore, e
+        anche quando non risponde affatto (vedi ATTESA_TOOL_S).
         """
+        limite = self.ATTESA_TOOL_LUNGO_S if fc.name in self._TOOL_LUNGHI else self.ATTESA_TOOL_S
         try:
-            return await self._execute_tool(fc)
+            return await asyncio.wait_for(self._execute_tool(fc), timeout=limite)
+        except TimeoutError:
+            print(f"[VOID] ⏱️  {fc.name} non ha risposto in {limite:.0f}s: smetto di aspettarlo")
+            self.ui.write_log(f"SYS: {fc.name} non ha risposto in {limite:.0f}s.")
+            if fc.name in ("screen_process", "homework_help"):
+                # Come per un errore: una vista a meta' non deve lasciare
+                # la vista bloccata per il resto della sessione.
+                self._pending_vision = None
+                self._vision_busy = False
+                self._vision_cam_active = False
+                self._vision_close_pending = False
+                self._scanning_active = False
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=fc.name,
+                response={"result": (
+                    f"Il tool '{fc.name}' non ha risposto entro {limite:.0f} secondi e "
+                    "potrebbe essere ancora in corso. Dillo all'utente in una frase "
+                    "breve, senza inventare il risultato."
+                )},
+            )
         except Exception as e:
             traceback.print_exc()
             return types.FunctionResponse(
