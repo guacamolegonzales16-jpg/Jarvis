@@ -183,12 +183,17 @@ class MicFinto:
         return self
 
     def __enter__(self) -> MicFinto:
-        self._ferma.clear()
-        threading.Thread(target=self._giro, daemon=True, name="mic-finto").start()
+        self._ferma = threading.Event()
+        self._thread = threading.Thread(target=self._giro, args=(self._ferma,), daemon=True, name="mic-finto")
+        self._thread.start()
         return self
 
     def __exit__(self, *_: Any) -> None:
+        # Come sounddevice: chiudere il flusso aspetta che la callback in
+        # corso sia finita. Senza, la callback del flusso vecchio poteva
+        # girare ancora mentre si apriva quello nuovo.
         self._ferma.set()
+        self._thread.join(timeout=1.0)
 
     def di(self, voce: np.ndarray, livello: float = 0.40) -> None:
         """Mette in coda una frase (float -1..1 a 16 kHz)."""
@@ -206,10 +211,10 @@ class MicFinto:
                 segno = "inizio" if i == primo else "fine" if i == ultimo else ""
                 self._nastro.append((b, segno))
 
-    def _giro(self) -> None:
+    def _giro(self, ferma: threading.Event) -> None:
         periodo = BLOCCO / SR_MIC
         prossimo = adesso()
-        while not self._ferma.is_set():
+        while not ferma.is_set():
             prossimo += periodo
             attesa = prossimo - adesso()
             if attesa > 0:
@@ -655,6 +660,45 @@ class Pilota:
             "parlato_a_meta_detto_a_s": s_(t_parla),
         }
 
+    # ── la conversazione sopravvive a una caduta? ─────────────────────
+
+    def ripresa(self) -> dict[str, Any]:
+        """Si dice un numero, si fa cadere la connessione, lo si richiede.
+
+        Diario e memoria sono spenti per questa prova (vedi main()): il
+        numero puo' tornare solo dalla sessione ripresa, non dal prompt.
+        """
+        assert self.mic is not None
+        v = self.void
+        t0 = adesso()
+        self.mic.di(voce("Il numero di oggi è quarantasette. Rispondi solo: va bene."))
+        self.mic.consegnato.wait(timeout=30)
+        self.aspetta_fine_turno(REG.primo(t0, "voce_fine") or adesso(), 40)
+        time.sleep(12)                        # una connessione "normale", non appena aperta
+        t_caduta = adesso()
+        assert v._loop is not None and v.session is not None
+        # Chiusura normale del websocket, come quando la Live API chiude
+        # una connessione arrivata a fine vita.
+        ws = v.session._ws
+        v._loop.call_soon_threadsafe(lambda: v._loop.create_task(ws.close()))
+        scadenza = adesso() + 30
+        while adesso() < scadenza and not REG.primo(t_caduta, "connessione_aperta"):
+            time.sleep(0.05)
+        riaperta = REG.primo(t_caduta, "connessione_aperta")
+        time.sleep(1.0)
+        t1 = adesso()
+        self.mic.di(voce("Qual è il numero di oggi?"))
+        self.mic.consegnato.wait(timeout=30)
+        fine = REG.primo(t1, "voce_fine") or adesso()
+        self.aspetta_fine_turno(fine, 40)
+        risposta = " ".join(d for _, d in REG.dopo(fine, "trascr_out"))
+        return {
+            "ms_muto_dopo_la_caduta": None if riaperta is None else round((riaperta - t_caduta) * 1000),
+            "risposta": risposta[:160],
+            "ricorda_il_numero": any(x in risposta.lower() for x in ("47", "quarantasette")),
+            "tool_usati": [d for _, d in REG.dopo(t0, "tool_call")],
+        }
+
     # ── il copione ────────────────────────────────────────────────────
 
     def esegui(self, campionatore: CampionatoreRisorse) -> None:
@@ -670,6 +714,12 @@ class Pilota:
             None if primo is None else round((primo + LATENZA_SCHEDA_FINTA_S - t_conn) * 1000, 1))
         time.sleep(1.0)
         self.note["t_inizio_misure"] = campionatore.campioni[-1]["t"] if campionatore.campioni else 0.0
+
+        if args.ripresa:
+            r = self.ripresa()
+            self.note["ripresa"] = r
+            print(f"[banco] ripresa: {r}")
+            return
 
         if args.tool_lento:
             r = self.tool_lento(args.tool_lento)
@@ -744,6 +794,8 @@ def main() -> int:
     ap.add_argument("--senza-ricerca", action="store_true")
     # Solo per il banco: system_status ci mette questi secondi (vedi tool_lento).
     ap.add_argument("--tool-lento", type=float, default=0.0)
+    # La conversazione sopravvive a una caduta della connessione? (vedi ripresa)
+    ap.add_argument("--ripresa", action="store_true")
     args = ap.parse_args()
 
     os.chdir(RADICE)
@@ -758,6 +810,18 @@ def main() -> int:
                 REG("tool_finto", "web_search")
                 return "Ricerca web non disponibile in questo momento: rispondi con quello che sai."
             M.web_search_action = _ricerca_finta  # type: ignore[assignment]
+        if args.ripresa:
+            # Niente diario e niente memoria nel prompt, e i tool di memoria
+            # non salvano: il numero deve poter tornare solo dalla sessione.
+            import core.diario as D
+            D.Diario.per_il_prompt = lambda self, quante=8: ""  # type: ignore[method-assign]
+            M.format_memory_for_prompt = lambda memory: ""  # type: ignore[assignment]
+            M.update_memory = lambda *_a, **_k: {}  # type: ignore[assignment]
+
+            async def _niente(self, name, args):  # type: ignore[no-untyped-def]
+                return "ok"
+            import memory_bridge
+            memory_bridge.MemoryMCPBridge.call = _niente  # type: ignore[method-assign]
         if args.tool_lento:
             stato_vero = M.get_system_status
 
