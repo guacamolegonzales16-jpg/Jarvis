@@ -346,6 +346,57 @@ check("se la connessione cambia, la risposta non va alla sessione nuova", s3.ris
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nRiconnessione e ripresa della sessione")
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _aggiornamento(handle: str, riprendibile: bool):  # type: ignore[no-untyped-def]
+    return _gt.LiveServerMessage(session_resumption_update=_gt.LiveServerSessionResumptionUpdate(
+        new_handle=handle, resumable=riprendibile))
+
+s4 = _SessioneFinta([_aggiornamento("h1", True), _aggiornamento("h2", False)])
+v6 = _void_in_ascolto(s4)
+v6._handle_ripresa = None
+v6._go_away = False
+asyncio.run(_ascolta(v6, 0.3))
+check("si tiene l'handle riprendibile, non quello che non lo e'", v6._handle_ripresa == "h1",
+      str(v6._handle_ripresa))
+
+v7 = M.VoidLive.__new__(M.VoidLive)
+v7._handle_ripresa = "abc"
+v7._vocab_cache = ""
+
+
+class _PonteFinto:
+    declarations: list = []
+    tool_names: set = set()
+
+v7._memory_bridge = _PonteFinto()  # type: ignore[assignment]
+cfg = M.VoidLive._build_config(v7)
+check("la connessione nuova porta l'handle",
+      cfg.session_resumption is not None and cfg.session_resumption.handle == "abc")
+
+v8 = M.VoidLive.__new__(M.VoidLive)
+v8._go_away = False
+v8._riprese_fallite = 0
+v8._handle_ripresa = "abc"
+v8._conn_backoff = 24
+check("fine normale (connessione durata): si riparte subito e il backoff torna a 3",
+      v8._attesa_prima_di_riconnettersi(600.0, True) == 0.0 and v8._conn_backoff == 3)
+check("un guasto appena connessi aspetta il backoff",
+      v8._attesa_prima_di_riconnettersi(None, False) == 3)
+v8._go_away = True
+check("dopo go_away si riparte subito anche se la connessione era breve",
+      v8._attesa_prima_di_riconnettersi(2.0, False) == 0.0)
+v8._go_away = False
+v8._attesa_prima_di_riconnettersi(None, True)
+check("una ripresa che cade subito si riprova una volta, con lo stesso handle",
+      v8._handle_ripresa == "abc")
+v8._attesa_prima_di_riconnettersi(None, True)
+check("alla seconda si butta l'handle e si riparte da capo", v8._handle_ripresa is None)
+
+
+# ══════════════════════════════════════════════════════════════════════
 print("\nRichiamo: reset() da un altro thread non entra nel riconoscitore")
 # ══════════════════════════════════════════════════════════════════════
 from core.wake_word import WakeWordDetector, model_present  # noqa: E402

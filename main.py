@@ -1642,6 +1642,10 @@ class VoidLive:
         self._tool_annullati: set[str] = set()
         # La Live API ha annunciato la chiusura della connessione (vedi run()).
         self._go_away = False
+        # L'handle con cui la sessione si riprende dopo una caduta, e quante
+        # riprese di fila sono fallite (vedi _attesa_prima_di_riconnettersi).
+        self._handle_ripresa: str | None = None
+        self._riprese_fallite = 0
         self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
         self._greeting_sent    = False          # il saluto parte una volta per avvio
@@ -2016,7 +2020,20 @@ class VoidLive:
             # Provata prima su una connessione vera: il modello Live la
             # accetta. Costa gettoni in più solo quando parte un'immagine.
             media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
-            session_resumption=types.SessionResumptionConfig(),
+            # La sessione sopravvive alla connessione. La Live API chiude
+            # ogni connessione dopo una decina di minuti (misurato: 1008 a
+            # riposo); prima si ricominciava da zero, e V.O.I.D. dimenticava
+            # tutto quello che vi eravate detti. Con l'handle che il server
+            # manda di continuo (170 in cinque minuti, e nessuno li usava) la
+            # connessione nuova riprende la stessa conversazione.
+            #
+            # Misurato (bench/conversazione.py --ripresa: un numero detto,
+            # connessione chiusa, numero richiesto; diario e memoria spenti):
+            # senza ripresa ricordato 0 volte su 4, con la ripresa 3 su 3.
+            # La compressione del contesto (finestra scorrevole) e' stata
+            # provata e lasciata fuori: con lei 2 su 4, e nelle prove non
+            # portava niente in cambio.
+            session_resumption=types.SessionResumptionConfig(handle=self._handle_ripresa),
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
@@ -3159,6 +3176,11 @@ class VoidLive:
                     if response.tool_call_cancellation:
                         self._annulla_tool(response.tool_call_cancellation.ids or [])
 
+                    if response.session_resumption_update:
+                        aggiornamento = response.session_resumption_update
+                        if aggiornamento.resumable and aggiornamento.new_handle:
+                            self._handle_ripresa = aggiornamento.new_handle
+
                     if response.go_away:
                         # La connessione sta per chiudersi: e' una fine
                         # normale, e run() la riaprira' senza aspettare.
@@ -3471,8 +3493,45 @@ class VoidLive:
     # ── main loop ───────────────────────────────────────────────────────────
 
     # Quanto deve essere durata una connessione perche' la sua fine conti
-    # come normale, e si riapra subito (vedi il fondo di run()).
+    # come normale, e si riapra subito (vedi _attesa_prima_di_riconnettersi).
     CONNESSIONE_STABILE_S = 10.0
+
+    # Riprese di fila che possono fallire prima di ripartire da capo.
+    RIPRESE_FALLITE_MAX = 2
+
+    def _attesa_prima_di_riconnettersi(self, durata: float | None, usava_handle: bool) -> float:
+        """Quanti secondi aspettare prima della connessione successiva.
+
+        `durata` e' quanto e' rimasta aperta la connessione appena chiusa
+        (None: non si e' nemmeno aperta).
+
+        Una connessione arrivata a fine vita non e' un guasto: la Live API
+        chiude ogni connessione dopo una decina di minuti (misurato: "1008
+        The operation was aborted" dopo ~10 min a riposo), a volte
+        annunciandolo con go_away. Li' si riapre subito: i 3 s di attesa
+        fissa erano 3 s di V.O.I.D. muto, e il backoff non tornava mai a 3
+        dopo una connessione riuscita. L'attesa che cresce resta per chi
+        cade appena connesso, cioe' per un guasto che si ripete.
+
+        Una ripresa che cade subito e' sospetta: l'handle puo' essere
+        scaduto (vale un paio d'ore) o rifiutato. Una volta si riprova, alla
+        seconda si butta l'handle e si riparte da una sessione nuova —
+        meglio perdere il filo che restare bloccati a riprovare.
+        """
+        stabile = durata is not None and durata >= self.CONNESSIONE_STABILE_S
+        if usava_handle and not stabile and not self._go_away:
+            self._riprese_fallite += 1
+            if self._riprese_fallite >= self.RIPRESE_FALLITE_MAX:
+                print("[VOID] ⚠️  La sessione non si riprende: ne apro una nuova")
+                self._handle_ripresa = None
+                self._riprese_fallite = 0
+                return 0.0
+        elif stabile:
+            self._riprese_fallite = 0
+        if self._go_away or stabile:
+            self._conn_backoff = 3
+            return 0.0
+        return getattr(self, "_conn_backoff", 3)
 
     async def run(self):
         self._loop = asyncio.get_event_loop()
@@ -3512,6 +3571,7 @@ class VoidLive:
         while True:
             connessa_da: float | None = None
             self._go_away = False
+            usava_handle = self._handle_ripresa is not None
             try:
                 print("[VOID] Connecting...")
                 self.ui.set_state("THINKING")
@@ -3546,7 +3606,7 @@ class VoidLive:
                     self._armed_until = 0.0
                     if self._wake is not None:
                         self._wake.reset()
-                    print("[VOID] Connected.")
+                    print("[VOID] Connected." + (" (sessione ripresa)" if usava_handle else ""))
                     self.ui.set_state("LISTENING")
                     self.ui.write_log("SYS: V.O.I.D. online.")
 
@@ -3617,20 +3677,8 @@ class VoidLive:
             if self._dashboard:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
 
-            # Una connessione arrivata a fine vita non e' un guasto: la Live
-            # API chiude ogni connessione dopo una decina di minuti (misurato:
-            # "1008 The operation was aborted" dopo ~10 min a riposo), a
-            # volte annunciandolo con go_away. Li' si riapre subito: i 3 s di
-            # attesa fissa erano 3 s di V.O.I.D. muto, e il backoff non
-            # tornava mai a 3 dopo una connessione riuscita. L'attesa che
-            # cresce resta per chi cade appena connesso, cioe' per un guasto
-            # che si ripete.
-            durata = time.monotonic() - connessa_da if connessa_da is not None else 0.0
-            if self._go_away or durata >= self.CONNESSIONE_STABILE_S:
-                self._conn_backoff = 3
-                delay = 0.0
-            else:
-                delay = getattr(self, "_conn_backoff", 3)
+            durata = time.monotonic() - connessa_da if connessa_da is not None else None
+            delay = self._attesa_prima_di_riconnettersi(durata, usava_handle)
             print(f"[VOID] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 

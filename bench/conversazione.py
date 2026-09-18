@@ -97,6 +97,10 @@ DOMANDE = [
 ]
 DOMANDA_LUNGA = "Parlami a lungo del mare, almeno dieci frasi, senza cercare niente."
 INTERRUZIONE_A_VOCE = "Basta così, grazie. Quanto fa due più due?"
+# "Senza usare strumenti": altrimenti il modello a volte cerca il numero
+# nell'archivio (spento, in questa prova) e si fida del "non trovato" piu'
+# che della conversazione.
+DOMANDA_RIPRESA = "Senza usare strumenti: qual è il numero che ti ho detto prima?"
 
 adesso = time.perf_counter
 
@@ -687,7 +691,7 @@ class Pilota:
         riaperta = REG.primo(t_caduta, "connessione_aperta")
         time.sleep(1.0)
         t1 = adesso()
-        self.mic.di(voce("Qual è il numero di oggi?"))
+        self.mic.di(voce(DOMANDA_RIPRESA))
         self.mic.consegnato.wait(timeout=30)
         fine = REG.primo(t1, "voce_fine") or adesso()
         self.aspetta_fine_turno(fine, 40)
@@ -796,6 +800,8 @@ def main() -> int:
     ap.add_argument("--tool-lento", type=float, default=0.0)
     # La conversazione sopravvive a una caduta della connessione? (vedi ripresa)
     ap.add_argument("--ripresa", action="store_true")
+    # Per il confronto: la stessa prova con la ripresa spenta (handle ignorato).
+    ap.add_argument("--senza-ripresa", action="store_true")
     args = ap.parse_args()
 
     os.chdir(RADICE)
@@ -810,6 +816,10 @@ def main() -> int:
                 REG("tool_finto", "web_search")
                 return "Ricerca web non disponibile in questo momento: rispondi con quello che sai."
             M.web_search_action = _ricerca_finta  # type: ignore[assignment]
+        if args.senza_ripresa:
+            args.ripresa = True
+            vera_ripresa = M.types.SessionResumptionConfig
+            M.types.SessionResumptionConfig = lambda handle=None, **k: vera_ripresa(**k)  # type: ignore[assignment,misc]
         if args.ripresa:
             # Niente diario e niente memoria nel prompt, e i tool di memoria
             # non salvano: il numero deve poter tornare solo dalla sessione.
@@ -817,6 +827,11 @@ def main() -> int:
             D.Diario.per_il_prompt = lambda self, quante=8: ""  # type: ignore[method-assign]
             M.format_memory_for_prompt = lambda memory: ""  # type: ignore[assignment]
             M.update_memory = lambda *_a, **_k: {}  # type: ignore[assignment]
+            # Neanche l'archivio delle conversazioni: il modello lo sa
+            # interrogare (tool conversazioni), e una volta ci ha ritrovato
+            # il numero senza bisogno della sessione.
+            M.VoidLive._annota = lambda self, chi, testo: None  # type: ignore[method-assign]
+            M.conversazioni = lambda parameters=None, player=None, **_k: "Nessuna conversazione trovata."  # type: ignore[assignment]
 
             async def _niente(self, name, args):  # type: ignore[no-untyped-def]
                 return "ok"
