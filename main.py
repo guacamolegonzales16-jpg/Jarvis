@@ -60,6 +60,7 @@ import time
 import json
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -1640,6 +1641,13 @@ class VoidLive:
         self._greeting_sent    = False          # il saluto parte una volta per avvio
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
+        # Il thread che consegna la voce alla scheda audio: uno, tutto suo.
+        # Prima usava il gruppo di thread dei tool (asyncio.to_thread), e
+        # con quello pieno la voce aspettava in fila: bastano sedici tool
+        # lenti, e un tool appeso — web_search lo fa — un thread non lo
+        # restituisce piu'. Misurato con il gruppo saturo: il primo blocco
+        # di voce partiva dopo 6 secondi (bench/ciclo.py pool_saturo).
+        self._uscita_audio = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voce-uscita")
 
         # Richiamo vocale: finche' _armed_until e' nel passato il microfono
         # non arriva a Gemini, quindi V.O.I.D. non puo' reagire a nulla di
@@ -3114,7 +3122,8 @@ class VoidLive:
                 self.set_speaking(True)
                 self._send_voice_envelope(chunk)
                 try:
-                    await asyncio.to_thread(stream.write, chunk)
+                    await asyncio.get_running_loop().run_in_executor(
+                        self._uscita_audio, stream.write, chunk)
                 except (RuntimeError, asyncio.CancelledError):
                     break   # executor shutting down — exit cleanly
         except Exception as e:
