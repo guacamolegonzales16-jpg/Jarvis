@@ -1640,6 +1640,8 @@ class VoidLive:
         # mentre giravano (vedi _annulla_tool).
         self._tool_in_volo: set[str] = set()
         self._tool_annullati: set[str] = set()
+        # La Live API ha annunciato la chiusura della connessione (vedi run()).
+        self._go_away = False
         self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
         self._greeting_sent    = False          # il saluto parte una volta per avvio
@@ -3156,6 +3158,13 @@ class VoidLive:
 
                     if response.tool_call_cancellation:
                         self._annulla_tool(response.tool_call_cancellation.ids or [])
+
+                    if response.go_away:
+                        # La connessione sta per chiudersi: e' una fine
+                        # normale, e run() la riaprira' senza aspettare.
+                        self._go_away = True
+                        print(f"[VOID] 🔄 La Live API chiude la connessione fra "
+                              f"{response.go_away.time_left}")
         except Exception as e:
             print(f"[VOID] ❌ Recv: {e}")
             traceback.print_exc()
@@ -3461,6 +3470,10 @@ class VoidLive:
 
     # ── main loop ───────────────────────────────────────────────────────────
 
+    # Quanto deve essere durata una connessione perche' la sua fine conti
+    # come normale, e si riapra subito (vedi il fondo di run()).
+    CONNESSIONE_STABILE_S = 10.0
+
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
@@ -3497,6 +3510,8 @@ class VoidLive:
         await self._memory_bridge.start()
 
         while True:
+            connessa_da: float | None = None
+            self._go_away = False
             try:
                 print("[VOID] Connecting...")
                 self.ui.set_state("THINKING")
@@ -3513,6 +3528,7 @@ class VoidLive:
                 ) as session, asyncio.TaskGroup() as tg:
 
                     self.session          = session
+                    connessa_da           = time.monotonic()
                     self.audio_in_queue   = asyncio.Queue()
                     self.out_queue        = asyncio.Queue(maxsize=200)
                     self._turn_done_event = asyncio.Event()
@@ -3575,7 +3591,7 @@ class VoidLive:
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
                     print("[VOID] New API key saved — reconnecting...")
-                    _conn_backoff = 3
+                    self._conn_backoff = 3
                     continue
 
                 # Network / timeout errors — log clearly and back off
@@ -3601,7 +3617,20 @@ class VoidLive:
             if self._dashboard:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
 
-            delay = getattr(self, "_conn_backoff", 3)
+            # Una connessione arrivata a fine vita non e' un guasto: la Live
+            # API chiude ogni connessione dopo una decina di minuti (misurato:
+            # "1008 The operation was aborted" dopo ~10 min a riposo), a
+            # volte annunciandolo con go_away. Li' si riapre subito: i 3 s di
+            # attesa fissa erano 3 s di V.O.I.D. muto, e il backoff non
+            # tornava mai a 3 dopo una connessione riuscita. L'attesa che
+            # cresce resta per chi cade appena connesso, cioe' per un guasto
+            # che si ripete.
+            durata = time.monotonic() - connessa_da if connessa_da is not None else 0.0
+            if self._go_away or durata >= self.CONNESSIONE_STABILE_S:
+                self._conn_backoff = 3
+                delay = 0.0
+            else:
+                delay = getattr(self, "_conn_backoff", 3)
             print(f"[VOID] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
