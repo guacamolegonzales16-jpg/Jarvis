@@ -199,6 +199,9 @@ class WakeWordDetector:
         self._rec = vosk.KaldiRecognizer(
             vosk.Model(str(MODEL_DIR)), sample_rate, json.dumps(GRAMMAR)
         )
+        # Un azzeramento chiesto da un altro thread, che feed() esegue al
+        # blocco successivo (vedi reset()).
+        self._da_azzerare = False
 
     # ------------------------------------------------------------------
 
@@ -208,6 +211,10 @@ class WakeWordDetector:
             return False
         import time as _t
         adesso = _t.monotonic() if now is None else now
+
+        if self._da_azzerare:
+            self._da_azzerare = False
+            self._rec.Reset()
 
         finale = self._rec.AcceptWaveform(pcm)
         if finale:
@@ -245,6 +252,18 @@ class WakeWordDetector:
         return self._last_text
 
     def reset(self) -> None:
-        self._rec.Reset()
+        """Dimentica quello che ha sentito. Si puo' chiamare da qualunque thread.
+
+        Il riconoscitore di Kaldi non si tocca da due thread insieme: reset()
+        arriva dal ciclo asyncio (_disarm, modalita' umana, riconnessione)
+        mentre feed() lavora nel thread del microfono, e un Reset() a meta'
+        di un AcceptWaveform fa fallire un'asserzione interna ("You must
+        call InitDecoding() before AdvanceDecoding") che chiude il processo
+        — oppure fa sollevare "Failed to process waveform" dentro la
+        callback del microfono. Misurato con due thread per 20 s: il
+        processo cade. Quindi qui si chiede soltanto, e l'azzeramento vero
+        lo fa feed(), nel suo thread, prima del blocco successivo.
+        """
+        self._da_azzerare = True
         self._last_text = ""
         self._parziale = ""

@@ -346,5 +346,58 @@ check("se la connessione cambia, la risposta non va alla sessione nuova", s3.ris
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nRichiamo: reset() da un altro thread non entra nel riconoscitore")
+# ══════════════════════════════════════════════════════════════════════
+from core.wake_word import WakeWordDetector, model_present  # noqa: E402
+
+if model_present():
+    import numpy as _np
+
+    wd = WakeWordDetector(16000)
+    _rng = _np.random.default_rng(0)
+    _blocchi = [_rng.normal(0, 800, 512).astype(_np.int16).tobytes() for _ in range(32)]
+    _ferma = threading.Event()
+    _errori: list[str] = []
+    _conti = {"feed": 0, "reset": 0}
+
+    def _microfono() -> None:
+        i = 0
+        while not _ferma.is_set():
+            try:
+                wd.feed(_blocchi[i % 32])
+            except Exception as e:  # noqa: BLE001
+                _errori.append(repr(e))
+                return
+            _conti["feed"] += 1
+            i += 1
+
+    def _ciclo() -> None:
+        while not _ferma.is_set():
+            wd.reset()
+            _conti["reset"] += 1
+            time.sleep(0.002)
+
+    _thr = [threading.Thread(target=_microfono), threading.Thread(target=_ciclo)]
+    for _t in _thr:
+        _t.start()
+    time.sleep(3)
+    _ferma.set()
+    for _t in _thr:
+        _t.join()
+    check("feed e reset da due thread per 3 s, senza errori",
+          not _errori and _conti["feed"] > 1000 and _conti["reset"] > 500, f"{_conti} {_errori[:1]}")
+
+    wd2 = WakeWordDetector(16000)
+    wd2._parziale = "okay"
+    wd2.reset()
+    check("reset() dimentica subito l'ipotesi", wd2._parziale == "" and wd2.last_text == "")
+    check("e lascia l'azzeramento vero a feed()", wd2._da_azzerare)
+    wd2.feed(_blocchi[0])
+    check("che lo esegue al blocco successivo", not wd2._da_azzerare)
+else:
+    print("  (modello vosk assente: prove del richiamo saltate)")
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
