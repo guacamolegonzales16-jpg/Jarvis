@@ -362,7 +362,7 @@ try:
                          ("ClasseViva", "classeviva_user")):
         riporta(BENE if cfg.get(chiave) else ATTENZIONE, f"chiave {nome}",
                 "presente" if cfg.get(chiave) else "assente")
-    for f in ("config/api_keys.json", "config/spotify_token.json",
+    for f in (".env", "config/api_keys.json", "config/spotify_token.json",
               "config/calendar_token.json",
               "memory/conversazioni.db", "config/tweaks_journal.json"):
         if Path(f).exists():

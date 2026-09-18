@@ -21,6 +21,21 @@ import threading
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# Prima di tutto: la configurazione di queste prove sta in una cartella
+# temporanea, per l'intera suite. Qui dentro si prova anche chi SCRIVE la
+# configurazione (la schermata iniziale, i segreti in .env), e il
+# 2026-09-18 una versione intermedia di questa prova, che dirottava solo
+# un percorso di ui.py, ha scritto una chiave finta nel .env vero.
+import tempfile as _tempfile  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+import config as _config_vero  # noqa: E402
+
+_CONFIG_DI_PROVA = _Path(_tempfile.mkdtemp(prefix="void-prove-")) / "config" / "api_keys.json"
+_CONFIG_DI_PROVA.parent.mkdir(parents=True)
+_config_vero._CONFIG_PATH = _CONFIG_DI_PROVA
+_config_vero._dimentica_cache()
+
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
@@ -77,17 +92,24 @@ check("uno stato in coda non fa saltare quello dopo",
 import tempfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+import config as CFG  # noqa: E402
+
 _tmp = Path(tempfile.mkdtemp())
-_veri = U.CONFIG_DIR, U.API_FILE
-U.CONFIG_DIR, U.API_FILE = _tmp, _tmp / "api_keys.json"
+(_tmp / "config").mkdir()
+_vero_percorso = CFG._CONFIG_PATH
+CFG._CONFIG_PATH = _tmp / "config" / "api_keys.json"
+CFG._dimentica_cache()
 try:
     win.chiedi_stato("SPEAKING")
     win._on_setup_done("chiave-finta", "windows")
     emessi.clear()
     win.chiedi_stato("SPEAKING")
     check("dopo la schermata iniziale SPEAKING passa ancora", emessi == ["SPEAKING"], str(emessi))
+    check("la chiave della schermata iniziale va in .env",
+          "GEMINI_API_KEY" in (_tmp / ".env").read_text(encoding="utf-8"))
 finally:
-    U.CONFIG_DIR, U.API_FILE = _veri
+    CFG._CONFIG_PATH = _vero_percorso
+    CFG._dimentica_cache()
 
 # Lo stato arriva davvero alla finestra (la facciata passa da chiedi_stato).
 vui = U.VoidUI.__new__(U.VoidUI)
@@ -538,6 +560,55 @@ if model_present():
     check("che lo esegue al blocco successivo", not wd2._da_azzerare)
 else:
     print("  (modello vosk assente: prove del richiamo saltate)")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\nSegreti in .env, impostazioni in api_keys.json")
+# ══════════════════════════════════════════════════════════════════════
+import os as _os  # noqa: E402
+
+_cartella = Path(tempfile.mkdtemp())
+(_cartella / "config").mkdir()
+_json_finto = _cartella / "config" / "api_keys.json"
+_json_finto.write_text(_json.dumps({
+    "gemini_api_key": "AIza-vecchia", "gmail_app_password": "abcd efgh ijkl mnop",
+    "os_system": "windows", "camera_index": 1, "gmail_address": "a@gmail.com"}), encoding="utf-8")
+_vero_percorso = CFG._CONFIG_PATH
+CFG._CONFIG_PATH = _json_finto
+CFG._dimentica_cache()
+_env_prima = {v: _os.environ.pop(v) for v in CFG.SEGRETI.values() if v in _os.environ}
+try:
+    check("una configurazione vecchia funziona ancora (segreti nel JSON)",
+          CFG.get_config().get("gemini_api_key") == "AIza-vecchia")
+    spostati = CFG.migra_segreti()
+    check("la migrazione sposta i segreti", sorted(spostati) == ["gemini_api_key", "gmail_app_password"],
+          str(spostati))
+    rimasto = _json.loads(_json_finto.read_text(encoding="utf-8"))
+    check("nel JSON non resta nessun segreto", not set(rimasto) & set(CFG.SEGRETI), str(sorted(rimasto)))
+    check("e le impostazioni restano", rimasto.get("camera_index") == 1 and rimasto.get("os_system") == "windows")
+    check("prima si fa una copia del JSON com'era",
+          (_cartella / "config" / "api_keys.json.prima-del-env").exists())
+    env_testo = (_cartella / ".env").read_text(encoding="utf-8")
+    check("i segreti sono in .env", "GEMINI_API_KEY" in env_testo and "GMAIL_APP_PASSWORD" in env_testo)
+    cfg = CFG.get_config()
+    check("chi legge vede gli stessi nomi di prima",
+          cfg.get("gemini_api_key") == "AIza-vecchia" and cfg.get("gmail_app_password") == "abcd efgh ijkl mnop")
+    check("la migrazione non si ripete", CFG.migra_segreti() == [])
+    CFG.salva_impostazioni({"timezone": "Europe/Rome"})
+    check("salvare un'impostazione non tocca le altre",
+          CFG.get_config().get("gmail_address") == "a@gmail.com"
+          and CFG.get_config().get("timezone") == "Europe/Rome")
+    CFG.salva_impostazioni({"calendar_bridge_url": "https://script.google.com/segreto"})
+    check("un segreto passato alle impostazioni finisce comunque in .env",
+          "calendar_bridge_url" not in _json.loads(_json_finto.read_text(encoding="utf-8"))
+          and CFG.get_config().get("calendar_bridge_url") == "https://script.google.com/segreto")
+    _os.environ["GEMINI_API_KEY"] = "da-ambiente"
+    check("una variabile d'ambiente vera vince", CFG.get_config().get("gemini_api_key") == "da-ambiente")
+finally:
+    _os.environ.pop("GEMINI_API_KEY", None)
+    _os.environ.update(_env_prima)
+    CFG._CONFIG_PATH = _vero_percorso
+    CFG._dimentica_cache()
 
 
 # ══════════════════════════════════════════════════════════════════════

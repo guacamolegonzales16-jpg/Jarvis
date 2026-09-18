@@ -14,10 +14,14 @@ genera solo a chi ha attivato la verifica in due passaggi:
      telefono): senza, Google non mostra proprio la voce del passo 3
   3. cerca "Password per le app" e creane una, chiamandola "V.O.I.D."
   4. Google mostra sedici lettere in quattro gruppi di quattro
-  5. mettile in config/api_keys.json, insieme al tuo indirizzo:
+  5. metti l'indirizzo in config/api_keys.json:
 
-       "gmail_address":      "guacamolegonzales16@gmail.com",
-       "gmail_app_password": "arrk mhhx mlvh gltj"
+       "gmail_address": "tuo.indirizzo@gmail.com"
+
+     e le sedici lettere in .env, nella cartella del progetto (i segreti
+     stanno li', esclusi da git):
+
+       GMAIL_APP_PASSWORD="abcd efgh ijkl mnop"
 
 Poi lancia questo script: verifica davvero che la posta si apra e che
 l'invio funzioni, e ti dice com'è andata.
@@ -37,10 +41,11 @@ assicura_utf8()
 
 
 def _manca_qualcosa() -> int:
-    print("\n  Manca ancora qualcosa in config/api_keys.json.\n")
-    print("  Aggiungi queste due voci (le virgole contano):\n")
-    print('    "gmail_address":      "iltuoindirizzo@gmail.com",')
-    print('    "gmail_app_password": "abcd efgh ijkl mnop",\n')
+    print("\n  Manca ancora qualcosa.\n")
+    print("  In config/api_keys.json l'indirizzo (le virgole contano):\n")
+    print('    "gmail_address": "tuo.indirizzo@gmail.com",\n')
+    print("  In .env, nella cartella del progetto, la password per le app:\n")
+    print('    GMAIL_APP_PASSWORD="abcd efgh ijkl mnop"\n')
     print("  La password NON è quella con cui accedi a Gmail. È una")
     print("  password per le app, da sedici lettere, e si genera qui:\n")
     print("    https://myaccount.google.com/security")

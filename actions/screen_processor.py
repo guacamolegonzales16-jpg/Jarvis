@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
 import re
 import sys
 import threading
@@ -48,17 +47,17 @@ _CONFIG_PATH = _BASE / "config" / "api_keys.json"
 
 
 def _load_config() -> dict:
-    try:
-        return json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    # Da config: le impostazioni dal JSON, la chiave di Gemini da .env.
+    from config import get_config
+    return get_config()
 
 
 def _save_config_key(key: str, value) -> None:
+    # Unisce invece di riscrivere: rileggere con _load_config() e scrivere
+    # tutto rimetterebbe nel JSON la chiave di Gemini, che sta in .env.
     try:
-        cfg = _load_config()
-        cfg[key] = value
-        _CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+        from config import salva_impostazioni
+        salva_impostazioni({key: value})
     except Exception as e:
         print(f"[Vision] ⚠️  Could not save config key '{key}': {e}")
 

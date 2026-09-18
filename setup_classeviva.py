@@ -8,9 +8,10 @@ volta sola, in un terminale:
 
 Chiede il codice utente (o l'email) e la password con cui entri nel
 registro. La password si scrive "al buio": non compare mentre la digiti.
-Prima prova davvero ad entrare, e SOLO se l'accesso riesce le salva in
-config/api_keys.json — il file escluso da git dove sta anche la chiave di
-Gemini. Una password sbagliata non viene salvata.
+Prima prova davvero ad entrare, e SOLO se l'accesso riesce le salva:
+l'utente in config/api_keys.json, la password in .env, dove sta anche la
+chiave di Gemini. Tutti e due esclusi da git. Una password sbagliata non
+viene salvata.
 
 Se l'account ha più profili (un genitore con più figli) lo script li
 elenca e fa scegliere quale usare.
@@ -42,10 +43,19 @@ API_KEYS = Path(__file__).parent / "config" / "api_keys.json"
 def _salva(nuove: dict[str, str]) -> None:
     """Aggiunge le voci a api_keys.json senza toccare le altre.
 
+    La password non ci va: e' un segreto, e i segreti stanno in .env
+    (vedi config.SEGRETI). Nel JSON resta l'utente.
+
     Si scrive su un file accanto e poi lo si sostituisce: se qualcosa va
-    storto a meta', il file vero resta com'era — dentro c'e' anche la
-    chiave di Gemini, e un file troncato spegnerebbe tutto V.O.I.D.
+    storto a meta', il file vero resta com'era — un file troncato
+    spegnerebbe tutto V.O.I.D.
     """
+    from config import SEGRETI, salva_segreto
+    for chiave in [k for k in nuove if k in SEGRETI]:
+        salva_segreto(chiave, nuove[chiave])
+    nuove = {k: v for k, v in nuove.items() if k not in SEGRETI}
+    if not nuove:
+        return
     attuale: dict[str, Any] = {}
     if API_KEYS.exists():
         attuale = json.loads(API_KEYS.read_text(encoding="utf-8"))
@@ -203,8 +213,8 @@ def main() -> int:
     if ident:
         nuove["classeviva_ident"] = ident
     _salva(nuove)
-    print("\n  ✅ Accesso riuscito. Credenziali salvate in config/api_keys.json")
-    print("     (escluso da git: resta solo su questo computer).")
+    print("\n  ✅ Accesso riuscito. Utente salvato in config/api_keys.json,")
+    print("     password in .env (esclusi da git: restano solo su questo computer).")
     return _verifica()
 
 
@@ -224,7 +234,7 @@ def _verifica() -> int:
     print('    "com\'è la mia media in matematica?"')
     print('    "ho verifiche questa settimana?"')
     print("\n  Per scollegarlo: togli le voci classeviva_* da")
-    print("  config/api_keys.json. Se cambi la password del registro,")
+    print("  config/api_keys.json e CLASSEVIVA_PASSWORD da .env. Se cambi la password del registro,")
     print("  rilancia questo script.\n")
     return 0
 

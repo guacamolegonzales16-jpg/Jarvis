@@ -117,15 +117,15 @@ def is_linked() -> bool:
 def _spiega_mancanza() -> str:
     """Cosa manca perche' la posta funzioni, detto in modo utile."""
     if not indirizzo() and not password():
-        return ("La posta non è collegata: mancano l'indirizzo e la "
-                "password per le app in config/api_keys.json. Si collega "
-                "una volta sola, lanciando: python setup_gmail.py")
+        return ("La posta non è collegata: mancano l'indirizzo (in "
+                "config/api_keys.json) e la password per le app (in .env). "
+                "Si collega una volta sola, lanciando: python setup_gmail.py")
     if not indirizzo():
         return ("Manca l'indirizzo Gmail in config/api_keys.json "
                 "(voce \"gmail_address\"): la password c'è, ma non so "
                 "quale casella aprire.")
-    return ("Manca la password per le app in config/api_keys.json "
-            "(voce \"gmail_app_password\"). Non è la password normale "
+    return ("Manca la password per le app in .env "
+            "(voce GMAIL_APP_PASSWORD). Non è la password normale "
             "dell'account: si genera su myaccount.google.com → Sicurezza "
             "→ Password per le app, e serve la verifica in due passaggi "
             "attiva. Lanciando python setup_gmail.py viene spiegato.")
@@ -134,7 +134,7 @@ def _spiega_mancanza() -> str:
 def _errore_autenticazione() -> GmailError:
     return GmailError(
         "Gmail ha rifiutato l'accesso. Le cause sono due, quasi sempre: "
-        "la password in config/api_keys.json non è una password per le "
+        "la password in .env (GMAIL_APP_PASSWORD) non è una password per le "
         "app (dev'essere quella da 16 lettere generata su "
         "myaccount.google.com → Sicurezza), oppure è stata revocata. "
         "Se ne genera una nuova, va rimessa lì."

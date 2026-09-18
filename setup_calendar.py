@@ -181,9 +181,12 @@ def _salva_credenziali(cid: str, segreto: str) -> bool:
         print(f"\n  {API_KEYS.name} non contiene un oggetto JSON.")
         return False
 
+    # Il client_id nel JSON, il segreto in .env (vedi config.SEGRETI).
     attuale["google_client_id"] = cid
-    attuale["google_client_secret"] = segreto
+    attuale.pop("google_client_secret", None)
     API_KEYS.write_text(json.dumps(attuale, indent=2), encoding="utf-8")
+    from config import salva_segreto
+    salva_segreto("google_client_secret", segreto)
     return True
 
 

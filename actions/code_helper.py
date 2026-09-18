@@ -1,6 +1,5 @@
 import subprocess
 import sys
-import json
 import re
 import time
 from pathlib import Path
@@ -19,8 +18,10 @@ GEMINI_MODEL       = "gemini-3.5-flash"
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    # Da config: la chiave sta in .env (config.SEGRETI) e il JSON da solo
+    # non la contiene piu'.
+    from config import get_config
+    return get_config()["gemini_api_key"]
 
 
 def _get_gemini(model: str = GEMINI_MODEL):

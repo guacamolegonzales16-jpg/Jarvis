@@ -21,8 +21,6 @@ Comandi:      /remote  /mute  /clear  /umano
 
 from __future__ import annotations
 
-import json
-import os
 import platform
 import sys
 import textwrap
@@ -1702,8 +1700,8 @@ class MainWindow(QMainWindow):
 
             cam_idx = 0
             try:
-                cfg = json.loads(API_FILE.read_text(encoding="utf-8"))
-                cam_idx = int(cfg.get("camera_index", 0))
+                from config import get_config
+                cam_idx = int(get_config().get("camera_index", 0))
             except Exception:
                 pass
             backend = getattr(cv2, "CAP_DSHOW", 0) if _OS == "Windows" else 0
@@ -1753,8 +1751,10 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _check_config() -> bool:
+        # Da config: la chiave sta in .env, il sistema operativo nel JSON.
         try:
-            d = json.loads(API_FILE.read_text(encoding="utf-8"))
+            from config import get_config
+            d = get_config()
             return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
         except Exception:
             return False
@@ -1765,11 +1765,13 @@ class MainWindow(QMainWindow):
         self._setup_veil._key.setFocus()
 
     def _on_setup_done(self, key: str, os_name: str) -> None:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        API_FILE.write_text(
-            json.dumps({"gemini_api_key": key, "os_system": os_name}, indent=4),
-            encoding="utf-8",
-        )
+        # La chiave va in .env, il sistema operativo si aggiunge al JSON.
+        # Prima il JSON veniva riscritto da capo con queste due voci sole:
+        # se la schermata ricompariva (chiave rifiutata) si perdevano Gmail,
+        # ClasseViva e il calendario.
+        from config import salva_impostazioni, salva_segreto
+        salva_segreto("gemini_api_key", key)
+        salva_impostazioni({"os_system": os_name})
         self._ready = True
         self._setup_veil.hide()
         with self._stato_lucchetto:

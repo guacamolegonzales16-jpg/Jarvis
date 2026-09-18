@@ -19,8 +19,10 @@ API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    # Da config: la chiave sta in .env (config.SEGRETI) e il JSON da solo
+    # non la contiene piu'.
+    from config import get_config
+    return get_config()["gemini_api_key"]
 
 _MONTH_MAP: dict[str, int] = {
 

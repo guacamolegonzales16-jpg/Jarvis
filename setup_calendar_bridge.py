@@ -22,7 +22,7 @@ COSA FA QUESTO SCRIPT
   1. mette il codice del ponte negli appunti, così devi solo incollarlo
   2. ti dice i quattro clic da fare su script.google.com
   3. prende l'indirizzo che ne esce e lo PROVA davvero, sul tuo account
-  4. solo se la prova riesce, lo salva in config/api_keys.json
+  4. solo se la prova riesce, lo salva in .env, dove stanno i segreti
 
 Quel file è escluso da git: l'indirizzo del ponte non finisce in un
 repository, ed è bene così — vale come una password.
@@ -30,7 +30,6 @@ repository, ed è bene così — vale come una password.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -112,27 +111,14 @@ def _scorcia(url: str) -> str:
 
 
 def _salva_ponte(url: str) -> bool:
-    """Lo mette in config/api_keys.json, dove il resto del progetto legge."""
+    """Lo mette in .env: chi ha l'indirizzo legge e cancella il calendario,
+    quindi e' un segreto, e i segreti stanno li' (vedi config.SEGRETI)."""
     try:
-        attuale = json.loads(API_KEYS.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        print(f"\n  Manca {API_KEYS}.\n"
-              "  È lì che V.O.I.D. tiene la chiave Gemini: se l'hai "
-              "spostato, rimettilo a posto e rilancia.")
-        return False
+        from config import salva_segreto
+        salva_segreto(CHIAVE_PONTE, url)
     except Exception as e:
-        # Stesso riguardo di setup_calendar.py: non si sovrascrive un file
-        # che non si è riusciti a leggere.
-        print(f"\n  {API_KEYS.name} non è leggibile ({e}).")
-        print("  Non lo tocco: sistemalo a mano e rilancia.")
+        print(f"\n  Non riesco a salvare l'indirizzo in .env ({e}).")
         return False
-
-    if not isinstance(attuale, dict):
-        print(f"\n  {API_KEYS.name} non contiene un oggetto JSON.")
-        return False
-
-    attuale[CHIAVE_PONTE] = url
-    API_KEYS.write_text(json.dumps(attuale, indent=2), encoding="utf-8")
     return True
 
 

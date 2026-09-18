@@ -57,7 +57,6 @@ import asyncio
 import re
 import threading
 import time
-import json
 import sys
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -195,8 +194,10 @@ LISTEN_WINDOW_S     = 8.0
 RECUPERO_INTERRUZIONE_S = 0.5
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    # Da config: la chiave sta in .env (config.SEGRETI) e il JSON da solo
+    # non la contiene piu'.
+    from config import get_config
+    return get_config()["gemini_api_key"]
 
 
 def _load_system_prompt() -> str:
@@ -3761,6 +3762,16 @@ class VoidLive:
             await asyncio.sleep(delay)
 
 def main():
+    # Una volta sola: i segreti rimasti in config/api_keys.json passano in
+    # .env (vedi config.SEGRETI), con una copia del JSON com'era. Prima
+    # della finestra, che controlla la chiave per decidere se chiederla.
+    try:
+        from config import migra_segreti
+        spostati = migra_segreti()
+        if spostati:
+            print(f"[VOID] 🔐 Segreti spostati in .env: {', '.join(spostati)}")
+    except Exception as e:
+        print(f"[VOID] ⚠️  Segreti non spostati in .env ({e}): restano dove sono e funzionano lo stesso")
     ui = VoidUI("face.png")
 
     def runner():
