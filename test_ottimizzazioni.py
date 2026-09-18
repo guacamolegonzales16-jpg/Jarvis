@@ -397,6 +397,38 @@ check("alla seconda si butta l'handle e si riparte da capo", v8._handle_ripresa 
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nAvvio: i nomi di Spotify arrivano in parallelo")
+# ══════════════════════════════════════════════════════════════════════
+from concurrent.futures import Future  # noqa: E402
+
+_vera_memoria = M.load_memory
+M.load_memory = lambda: {}  # type: ignore[assignment]
+try:
+    v9 = M.VoidLive.__new__(M.VoidLive)
+    v9._vocab_cache = None
+    pronti: Future[list[str]] = Future()
+    pronti.set_result(["Måneskin", "Wais"])
+    v9._nomi_spotify = pronti
+    testo = v9._vocabulary_hint()
+    check("i nomi gia' arrivati entrano nel prompt", "Måneskin" in testo and "Wais" in testo)
+    check("e restano in cache", v9._vocab_cache == testo)
+
+    v10 = M.VoidLive.__new__(M.VoidLive)
+    v10._vocab_cache = None
+    v10._nomi_spotify = Future()          # non arriveranno mai
+    _attesa_vera = Future.result
+    Future.result = lambda self, timeout=None: _attesa_vera(self, timeout=0.05)  # type: ignore[method-assign]
+    try:
+        testo = v10._vocabulary_hint()
+    finally:
+        Future.result = _attesa_vera  # type: ignore[method-assign]
+    check("se Spotify e' in ritardo si parte senza i suoi nomi", "Måneskin" not in testo)
+    check("e la cache resta vuota, cosi' la prossima connessione li riprova", v10._vocab_cache is None)
+finally:
+    M.load_memory = _vera_memoria  # type: ignore[assignment]
+
+
+# ══════════════════════════════════════════════════════════════════════
 print("\nRichiamo: reset() da un altro thread non entra nel riconoscitore")
 # ══════════════════════════════════════════════════════════════════════
 from core.wake_word import WakeWordDetector, model_present  # noqa: E402

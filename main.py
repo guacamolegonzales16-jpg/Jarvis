@@ -60,7 +60,7 @@ import time
 import json
 import sys
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -1648,6 +1648,9 @@ class VoidLive:
         self._riprese_fallite = 0
         self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
+        # Messo quando la dashboard e' pronta, o quando si sa che non ci
+        # sara' (vedi _avvia_dashboard e _relay_phone_audio).
+        self._dashboard_decisa = asyncio.Event()
         self._greeting_sent    = False          # il saluto parte una volta per avvio
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
@@ -1690,6 +1693,19 @@ class VoidLive:
         self._recupero_fino = 0.0
         self._gain = AutoGain()
         self._vocab_cache: str | None = None
+        # I nomi da Spotify sono tre chiamate di rete (430 ms misurati, e
+        # fino a 640) che stavano sul percorso dell'avvio, dentro
+        # _build_config. Si chiedono adesso, in un thread, mentre l'avvio
+        # va avanti: quando servono di solito sono gia' arrivati.
+        self._nomi_spotify: Future[list[str]] = Future()
+
+        def _chiedi_nomi() -> None:
+            try:
+                self._nomi_spotify.set_result(known_names())
+            except Exception as e:
+                self._nomi_spotify.set_exception(e)
+
+        threading.Thread(target=_chiedi_nomi, daemon=True, name="nomi-spotify").start()
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         # La frase dell'utente nel turno in corso: serve a riconoscere un
@@ -1893,8 +1909,17 @@ class VoidLive:
             return self._vocab_cache
 
         voci: list[str] = []
+        # Chiesti in anticipo da __init__. Chi costruisce VoidLive senza
+        # __init__ (le prove) li chiede qui, come si faceva prima.
+        in_arrivo: Future[list[str]] | None = getattr(self, "_nomi_spotify", None)
+        completo = True
         try:
-            voci += known_names()
+            voci += in_arrivo.result(timeout=5) if in_arrivo is not None else known_names()
+        except TimeoutError:
+            # Spotify e' lento: questa connessione parte senza i suoi nomi,
+            # la prossima li avra' (la cache resta vuota apposta).
+            completo = False
+            print("[VOID] Vocabolario Spotify in ritardo: lo aggiungo alla prossima connessione")
         except Exception as e:
             print(f"[VOID] Vocabolario Spotify non disponibile: {e}")
 
@@ -1918,10 +1943,11 @@ class VoidLive:
                 puliti.append(v)
 
         if not puliti:
-            self._vocab_cache = ""
+            if completo:
+                self._vocab_cache = ""
             return ""
 
-        self._vocab_cache = (
+        vocabolario = (
             "[NOMI CONOSCIUTI]\n"
             "Questi nomi propri fanno parte del mondo dell'utente: artisti "
             "che ascolta, sue playlist, luoghi e persone che gli stanno "
@@ -1930,8 +1956,10 @@ class VoidLive:
             "di trascriverlo a orecchio.\n"
             + ", ".join(puliti[:80]) + "\n\n"
         )
+        if completo:
+            self._vocab_cache = vocabolario
         print(f"[VOID] 🗣️  Vocabolario: {len(puliti)} nomi noti")
-        return self._vocab_cache
+        return vocabolario
 
     def _build_config(self) -> types.LiveConnectConfig:
         from datetime import datetime
@@ -3386,10 +3414,45 @@ class VoidLive:
             except Exception as e:
                 print(f"[Proactive] ⚠️ {e}")
 
+    # ── Dashboard ───────────────────────────────────────────────────────────────
+
+    async def _avvia_dashboard(self) -> None:
+        """Importa e costruisce la dashboard in un thread, poi la mette in servizio.
+
+        Import di FastAPI e uvicorn piu' la costruzione dell'app: 258 ms
+        misurati (bench/avvio.py), tutti davanti alla connessione a Gemini,
+        e dentro il ciclo asyncio. Per parlare con V.O.I.D. non serve:
+        adesso si prepara mentre la connessione e' in corso, in un thread,
+        e il telefono si collega un attimo dopo.
+        """
+        def _costruisci() -> Any:
+            # Optional — needs: pip install fastapi "uvicorn[standard]" cryptography
+            from dashboard.server import DashboardServer
+            return DashboardServer()
+
+        try:
+            server = await asyncio.to_thread(_costruisci)
+            server.set_connect_callback(self._on_phone_connected)
+            self._dashboard = server
+            in_sottofondo(server.serve(), "dashboard")
+            # Vive quanto il programma, non quanto la singola sessione: per
+            # questo NON va anche nel gruppo di attività della sessione.
+            in_sottofondo(self._process_dashboard_commands(), "comandi-dashboard")
+        except Exception as e:
+            print(f"[Dashboard] Disabled: {e}")
+            self._dashboard = None
+        finally:
+            self._dashboard_decisa.set()
+
     # ── Phone audio relay ────────────────────────────────────────────────────────
 
     async def _relay_phone_audio(self) -> None:
         """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
+        # La dashboard puo' essere ancora in preparazione alla prima
+        # connessione (vedi _avvia_dashboard): si aspetta che sia decisa.
+        await self._dashboard_decisa.wait()
+        if self._dashboard is None:
+            return
         q = self._dashboard._phone_audio_queue
         while True:
             try:
@@ -3541,18 +3604,9 @@ class VoidLive:
         # quindi non ritarda di nulla la connessione alla sessione.
         avvia_indicizzazione()
 
-        # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
-        try:
-            from dashboard.server import DashboardServer
-            self._dashboard = DashboardServer()
-            self._dashboard.set_connect_callback(self._on_phone_connected)
-            in_sottofondo(self._dashboard.serve(), "dashboard")
-            # Vive quanto il programma, non quanto la singola sessione: per
-            # questo NON va anche nel gruppo di attività della sessione.
-            in_sottofondo(self._process_dashboard_commands(), "comandi-dashboard")
-        except Exception as e:
-            print(f"[Dashboard] Disabled: {e}")
-            self._dashboard = None
+        # La dashboard (facoltativa) si prepara in sottofondo, mentre ci si
+        # connette: vedi _avvia_dashboard.
+        in_sottofondo(self._avvia_dashboard(), "avvio-dashboard")
 
         # Il bot Discord: un altro modo di scrivere a V.O.I.D., accanto
         # alla dashboard. Vive fuori dal TaskGroup della sessione, come
@@ -3575,7 +3629,10 @@ class VoidLive:
             try:
                 print("[VOID] Connecting...")
                 self.ui.set_state("THINKING")
-                config = self._build_config()
+                # In un thread: legge memoria e diario e, alla prima
+                # connessione, puo' aspettare i nomi di Spotify. Nel ciclo
+                # fermerebbe la dashboard e Discord che intanto lavorano.
+                config = await asyncio.to_thread(self._build_config)
 
                 # Fresh client on every reconnect — avoids stale HTTP session state
                 client = genai.Client(
@@ -3621,8 +3678,7 @@ class VoidLive:
                     tg.create_task(self._run_system_monitor())
                     tg.create_task(self._run_metrics_panel())
                     tg.create_task(self._run_proactive_mode())
-                    if self._dashboard:
-                        tg.create_task(self._relay_phone_audio())
+                    tg.create_task(self._relay_phone_audio())
                     # Saluto d'avvio — una volta sola per lancio del processo
                     if not self._greeting_sent:
                         self._greeting_sent = True
