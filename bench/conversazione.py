@@ -1,0 +1,934 @@
+"""
+bench/conversazione.py
+-----------------------
+Una conversazione vera con V.O.I.D., cronometrata nei punti chiave.
+
+COSA GIRA DAVVERO
+Tutto il programma com'e': la finestra (VoidUI), VoidLive, la sessione
+Gemini Live vera, i tool, la dashboard, il pannello di sistema. Cambiano
+solo le due estremita':
+  - il MICROFONO e' una voce italiana sintetizzata da Windows, consegnata
+    alla callback di _listen_audio a blocchi di 512 campioni, a tempo reale,
+    come farebbe la scheda audio;
+  - l'ALTOPARLANTE e' finto e muto (con --audio-vero si sente davvero):
+    accetta i blocchi al ritmo di una scheda con 64 ms di buffer e annota
+    quando arrivano.
+Il richiamo "ok void" e' spento: si misura da quando hai finito di parlare,
+non quanto ci mette vosk a riconoscere il nome (per quello c'e'
+bench_wake_word.py).
+
+I PUNTI CRONOMETRATI (tutti con lo stesso orologio)
+  fine_voce       l'ultimo blocco con voce e' arrivato al programma
+  primo_audio     il primo pezzo di risposta arriva dalla rete
+  primo_chunk     _play_audio lo passa all'inviluppo, subito prima di write()
+  primo_write     la scheda (finta) riceve il primo blocco
+  turn_complete   Gemini ha finito di generare
+Dentro "fine_voce → primo_audio" ci sono i 500 ms di silenzio che Gemini
+aspetta per decidere che hai finito (silenzio_fine_turno_ms), la rete e il
+modello: lato V.O.I.D. si controlla solo il resto.
+
+INTERRUZIONI (--interruzioni)
+  ESC: a meta' di una risposta lunga si preme Esc (lo stesso slot di Qt del
+  tasto vero) e si misura quanto audio esce ancora.
+  A voce: in modalita' umana si parla sopra a V.O.I.D. e si misura quando
+  la sentinella decide e quando la voce si ferma.
+
+RISORSE
+Una misura al secondo di CPU/RSS/thread/handle; il ritardo del ciclo
+asyncio (un sonno di 10 ms), il ritardo del thread Qt (un timer di 10 ms)
+e le callback asyncio che tengono il ciclo occupato oltre 20 ms.
+
+I dati personali sono copiati in una cartella temporanea (vedi
+_comune.CopieDatiPersonali): le domande del banco non finiscono nel diario.
+
+COSTA QUOTA: ogni domanda e' un turno vero della Live API.
+
+Uso:
+    .venv\\Scripts\\python.exe bench\\conversazione.py                 8 domande
+    .venv\\Scripts\\python.exe bench\\conversazione.py --interruzioni  + Esc e voce
+    .venv\\Scripts\\python.exe bench\\conversazione.py --minuti 5      5 minuti di fila
+    .venv\\Scripts\\python.exe bench\\conversazione.py --riposo 90     solo a riposo
+    opzioni: --audio-vero  --mic-vero (solo con --riposo)  --tracemalloc  --profilo
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import os
+import threading
+import time
+import tracemalloc
+from typing import Any
+
+import numpy as np
+
+from _comune import (
+    RADICE,
+    RISULTATI,
+    CallbackLente,
+    CampionatoreRisorse,
+    CopieDatiPersonali,
+    RitardoLoop,
+    riassunto,
+    salva,
+    stampa_tabella,
+)
+
+SR_MIC, BLOCCO = 16000, 512
+SR_OUT = 24000
+LATENZA_SCHEDA_FINTA_S = 0.064     # quella che PortAudio riporta per MME in uscita
+
+# Domande da conversazione, scelte perche' di solito NON chiamano la ricerca
+# web: la latenza che interessa qui e' quella della voce. "Quanto fa" chiama
+# matematica e "come si dice" puo' chiamare translate_text: sono i turni
+# "con tool", riportati a parte. (La ricerca web e' stata provata: il
+# 2026-09-18 e' rimasta appesa oltre due minuti, vedi il report.)
+DOMANDE = [
+    "Ciao, come stai oggi?",
+    "Quanto fa dodici per sette?",
+    "Dimmi una parola che fa rima con cuore.",
+    "Dimmi tre colori dell'arcobaleno.",
+    "Come si dice buongiorno in giapponese?",
+    "Che giorno è oggi?",
+    "Dimmi un colore che ti piace e perché, in una frase.",
+    "Grazie, sei stato gentile.",
+]
+DOMANDA_LUNGA = "Parlami a lungo del mare, almeno dieci frasi, senza cercare niente."
+INTERRUZIONE_A_VOCE = "Basta così, grazie. Quanto fa due più due?"
+
+adesso = time.perf_counter
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Registro degli eventi
+# ══════════════════════════════════════════════════════════════════════
+
+class Registro:
+    """Tutto quello che succede, con l'istante. Scritto da piu' thread.
+
+    Una lista per tipo di evento, in ordine di tempo: cercare "il primo X
+    dopo t" e' una ricerca binaria, non una scansione di tutto. Conta,
+    perche' chi scrive qui e' anche il ciclo asyncio misurato: un lucchetto
+    tenuto a lungo dal pilota sarebbe un ritardo che il programma non ha.
+    """
+
+    def __init__(self) -> None:
+        self._l = threading.Lock()
+        self._tempi: dict[str, list[float]] = collections.defaultdict(list)
+        self._dati: dict[str, list[Any]] = collections.defaultdict(list)
+        self.conteggi: collections.Counter[str] = collections.Counter()
+
+    def __call__(self, tipo: str, dato: Any = None, t: float | None = None) -> None:
+        t = adesso() if t is None else t
+        with self._l:
+            self._tempi[tipo].append(t)
+            self._dati[tipo].append(dato)
+
+    def conta(self, chiave: str) -> None:
+        with self._l:
+            self.conteggi[chiave] += 1
+
+    def dopo(self, t0: float, tipo: str) -> list[tuple[float, Any]]:
+        import bisect
+        with self._l:
+            tempi, dati = self._tempi.get(tipo, []), self._dati.get(tipo, [])
+            k = bisect.bisect_left(tempi, t0)
+            return list(zip(tempi[k:], dati[k:], strict=True))
+
+    def primo(self, t0: float, tipo: str) -> float | None:
+        import bisect
+        with self._l:
+            tempi = self._tempi.get(tipo, [])
+            k = bisect.bisect_left(tempi, t0)
+            return tempi[k] if k < len(tempi) else None
+
+    def ultimo(self, tipo: str) -> tuple[float, Any] | None:
+        with self._l:
+            tempi = self._tempi.get(tipo, [])
+            return (tempi[-1], self._dati[tipo][-1]) if tempi else None
+
+    def quanti(self, tipo: str) -> int:
+        with self._l:
+            return len(self._tempi.get(tipo, []))
+
+
+REG = Registro()
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Microfono e altoparlante finti
+# ══════════════════════════════════════════════════════════════════════
+
+class MicFinto:
+    """Sostituisce sd.InputStream: consegna un nastro a tempo reale.
+
+    Fra una frase e l'altra passa un fruscio bassissimo, come una stanza
+    silenziosa: il silenzio digitale perfetto non esiste in un microfono
+    vero, e il rilevatore di voce di Gemini lo sa.
+    """
+
+    def __init__(self) -> None:
+        self._nastro: collections.deque[tuple[np.ndarray, str]] = collections.deque()
+        self._l = threading.Lock()
+        self._cb: Any = None
+        self._ferma = threading.Event()
+        self._rng = np.random.default_rng(3)
+        self.consegnato = threading.Event()
+
+    # la "classe" InputStream
+    def __call__(self, *, callback: Any, **_: Any) -> MicFinto:
+        self._cb = callback
+        return self
+
+    def __enter__(self) -> MicFinto:
+        self._ferma.clear()
+        threading.Thread(target=self._giro, daemon=True, name="mic-finto").start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self._ferma.set()
+
+    def di(self, voce: np.ndarray, livello: float = 0.40) -> None:
+        """Mette in coda una frase (float -1..1 a 16 kHz)."""
+        x = voce / (np.abs(voce).max() + 1e-9) * livello
+        pcm = (x * 32767).astype(np.int16)
+        pad = (-len(pcm)) % BLOCCO
+        pcm = np.concatenate([pcm, np.zeros(pad, np.int16)])
+        blocchi = pcm.reshape(-1, BLOCCO)
+        rms = np.sqrt(((blocchi.astype(np.float32) / 32768.0) ** 2).mean(axis=1))
+        voce_si = np.nonzero(rms > 0.01)[0]
+        primo, ultimo = (int(voce_si[0]), int(voce_si[-1])) if len(voce_si) else (0, len(blocchi) - 1)
+        self.consegnato.clear()
+        with self._l:
+            for i, b in enumerate(blocchi):
+                segno = "inizio" if i == primo else "fine" if i == ultimo else ""
+                self._nastro.append((b, segno))
+
+    def _giro(self) -> None:
+        periodo = BLOCCO / SR_MIC
+        prossimo = adesso()
+        while not self._ferma.is_set():
+            prossimo += periodo
+            attesa = prossimo - adesso()
+            if attesa > 0:
+                time.sleep(attesa)
+            with self._l:
+                voce = self._nastro.popleft() if self._nastro else None
+            if voce is None:
+                blocco = (self._rng.normal(0, 40, BLOCCO)).astype(np.int16)
+                segno = ""
+            else:
+                blocco, segno = voce
+            try:
+                self._cb(blocco.reshape(-1, 1), BLOCCO, None, None)
+            except Exception as e:
+                print(f"[banco] callback del microfono: {e}")
+            if segno:
+                REG("voce_" + segno)
+                if segno == "fine":
+                    self.consegnato.set()
+
+
+class UscitaFinta:
+    """Sostituisce sd.RawOutputStream: muta, ma con i tempi di una scheda.
+
+    write() torna subito finche' nel buffer c'e' posto (64 ms, quanto MME
+    dichiara) e poi aspetta, come una scheda vera: cosi' _play_audio vede
+    lo stesso ritmo e il ciclo asyncio lo stesso carico.
+    """
+
+    def __init__(self, vera: Any = None) -> None:
+        self._vera = vera
+        self._fine = 0.0          # quando finirebbe di suonare quello che c'e'
+        self._l = threading.Lock()
+        self.latency = LATENZA_SCHEDA_FINTA_S
+
+    def __call__(self, **kw: Any) -> UscitaFinta:
+        if self._vera is not None:
+            import sounddevice as sd
+            return UscitaFinta(vera=sd._RawOutputStreamVera(**kw))  # type: ignore[attr-defined]
+        return UscitaFinta()
+
+    def start(self) -> None:
+        if self._vera is not None:
+            self._vera.start()
+
+    def stop(self) -> None:
+        if self._vera is not None:
+            self._vera.stop()
+
+    def close(self) -> None:
+        if self._vera is not None:
+            self._vera.close()
+
+    def write(self, dati: bytes) -> None:
+        t = adesso()
+        durata = len(dati) / 2 / SR_OUT
+        with self._l:
+            inizio = max(t, self._fine)
+            self._fine = inizio + durata
+            fine = self._fine
+        REG("write", (inizio, fine))
+        if self._vera is not None:
+            self._vera.write(dati)
+            return
+        attesa = fine - t - self.latency
+        if attesa > 0:
+            time.sleep(attesa)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Agganci: si misura dall'esterno, il codice del progetto resta com'e'
+# ══════════════════════════════════════════════════════════════════════
+
+def aggancia(M: Any) -> None:
+    import contextlib
+
+    from google.genai import live
+
+    # Quando si apre e si chiude la connessione: serve a misurare quanto
+    # resta muto V.O.I.D. fra una caduta e la sessione nuova.
+    connetti = live.AsyncLive.connect
+
+    @contextlib.asynccontextmanager
+    async def connect(self, **kw):  # type: ignore[no-untyped-def]
+        t0 = adesso()
+        REG("connessione_inizio", None, t0)
+        async with connetti(self, **kw) as sessione:
+            REG("connessione_aperta", round((adesso() - t0) * 1000, 1))
+            try:
+                yield sessione
+            finally:
+                REG("connessione_chiusa")
+
+    live.AsyncLive.connect = connect  # type: ignore[method-assign]
+
+    ricevi = live.AsyncSession._receive
+
+    async def _receive(self):  # type: ignore[no-untyped-def]
+        msg = await ricevi(self)
+        t = adesso()
+        sc = msg.server_content
+        if sc is not None:
+            if sc.model_turn and any(p.inline_data for p in (sc.model_turn.parts or [])):
+                REG("audio_ricevuto", None, t)
+            if sc.input_transcription and sc.input_transcription.text:
+                REG("trascr_in", sc.input_transcription.text, t)
+            if sc.output_transcription and sc.output_transcription.text:
+                REG("trascr_out", sc.output_transcription.text, t)
+            if sc.interrupted:
+                REG("interrupted", None, t)
+            if sc.turn_complete:
+                REG("turn_complete", None, t)
+        if msg.tool_call:
+            REG("tool_call", [fc.name for fc in (msg.tool_call.function_calls or [])], t)
+        if msg.go_away:
+            REG("go_away", str(msg.go_away.time_left), t)
+        if msg.session_resumption_update:
+            REG("resumption_update", None, t)
+        if msg.usage_metadata:
+            REG("uso", msg.usage_metadata.total_token_count, t)
+        return msg
+
+    live.AsyncSession._receive = _receive  # type: ignore[method-assign]
+
+    manda = live.AsyncSession.send_realtime_input
+
+    async def send_realtime_input(self, **kw):  # type: ignore[no-untyped-def]
+        REG.conta("invii_audio" if kw.get("audio") is not None else
+                  "invii_testo" if kw.get("text") is not None else "invii_altro")
+        return await manda(self, **kw)
+
+    live.AsyncSession.send_realtime_input = send_realtime_input  # type: ignore[method-assign]
+
+    inviluppo = M.VoidLive._send_voice_envelope
+
+    def _send_voice_envelope(self, chunk):  # type: ignore[no-untyped-def]
+        REG("chunk_riproduzione")
+        return inviluppo(self, chunk)
+
+    M.VoidLive._send_voice_envelope = _send_voice_envelope
+
+    esegui = M.VoidLive._execute_tool
+
+    async def _execute_tool(self, fc):  # type: ignore[no-untyped-def]
+        REG("tool_inizio", fc.name)
+        try:
+            return await esegui(self, fc)
+        finally:
+            REG("tool_fine", fc.name)
+
+    M.VoidLive._execute_tool = _execute_tool
+
+    parlata = M.VoidLive._interruzione_parlata
+
+    def _interruzione_parlata(self, istante):  # type: ignore[no-untyped-def]
+        REG("sentinella_decide", istante)
+        return parlata(self, istante)
+
+    M.VoidLive._interruzione_parlata = _interruzione_parlata
+
+    interrompi = M.VoidLive.interrupt
+
+    def interrupt(self):  # type: ignore[no-untyped-def]
+        REG("interrupt", threading.current_thread().name)
+        return interrompi(self)
+
+    M.VoidLive.interrupt = interrupt
+
+    # Quanti segnali attraversano il confine fra i thread.
+    for nome in ("set_state", "write_log", "show_content", "set_metrics"):
+        originale = getattr(M.VoidUI, nome)
+
+        def avvolto(self, *a, _o=originale, _n=nome, **k):  # type: ignore[no-untyped-def]
+            REG.conta("ui." + _n)
+            if _n == "set_state" and a:
+                REG.conta("stato." + str(a[0]))
+            return _o(self, *a, **k)
+
+        setattr(M.VoidUI, nome, avvolto)
+
+    # Il diario vero non deve ricevere le domande del banco: e' gia' una
+    # copia (CopieDatiPersonali), ma scriverci costerebbe I/O che nell'uso
+    # vero c'e': quindi si lascia scrivere, nella copia.
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Voce sintetica
+# ══════════════════════════════════════════════════════════════════════
+
+_PS = """
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.SelectVoice('Microsoft Elsa Desktop')
+$s.SetOutputToWaveFile('__FILE__')
+$s.Speak('__TESTO__')
+$s.Dispose()
+"""
+
+
+def voce(testo: str) -> np.ndarray:
+    """La frase detta dalla voce italiana di Windows, a 16 kHz.
+
+    Come _sintetizza di bench_wake_word.py, ma con l'apostrofo protetto:
+    dentro una stringa PowerShell fra apici "dell'Australia" chiuderebbe
+    la stringa a meta'.
+    """
+    import subprocess
+
+    from bench_wake_word import _leggi
+    cartella = RISULTATI / "voci"
+    cartella.mkdir(parents=True, exist_ok=True)
+    nome = "".join(c if c.isalnum() else "_" for c in testo.lower())[:60] + ".wav"
+    wav = cartella / nome
+    if not wav.exists():
+        ps = _PS.replace("__FILE__", str(wav)).replace("__TESTO__", testo.replace("'", "''"))
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=90)
+        if r.returncode != 0 or not wav.exists():
+            raise RuntimeError(f"Sintesi vocale fallita per {testo!r}: {r.stderr[-300:]!r}")
+    return _leggi(wav)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Il pilota: parla, aspetta, misura
+# ══════════════════════════════════════════════════════════════════════
+
+class Pilota:
+    def __init__(self, M: Any, ui: Any, void: Any, mic: MicFinto | None, args: argparse.Namespace,
+                 esc: Any, nascondi: Any) -> None:
+        self.M, self.ui, self.void, self.mic, self.args = M, ui, void, mic, args
+        self.esc, self.nascondi = esc, nascondi
+        self.turni: list[dict[str, Any]] = []
+        self.interruzioni: list[dict[str, Any]] = []
+        self.note: dict[str, Any] = {}
+
+    # ── attese ────────────────────────────────────────────────────────
+
+    def _riproduzione_finita(self) -> bool:
+        v = self.void
+        with v._speaking_lock:
+            parla = v._is_speaking
+        ultimo = REG.ultimo("write")
+        fine = ultimo[1][1] if ultimo else 0.0
+        return (not parla and v.audio_in_queue.empty() and adesso() > fine + 0.15)
+
+    def aspetta_fine_turno(self, t0: float, limite_s: float = 60.0) -> bool:
+        scadenza = adesso() + limite_s
+        while adesso() < scadenza:
+            if REG.primo(t0, "turn_complete") and self._riproduzione_finita():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def aspetta_connessione(self, limite_s: float = 60.0) -> float | None:
+        scadenza = adesso() + limite_s
+        while adesso() < scadenza:
+            if self.void.session is not None:
+                return adesso()
+            time.sleep(0.01)
+        return None
+
+    # ── un turno ──────────────────────────────────────────────────────
+
+    def turno(self, testo: str) -> dict[str, Any]:
+        assert self.mic is not None
+        x = voce(testo)
+        t_avvio = adesso()
+        self.mic.di(x)
+        self.mic.consegnato.wait(timeout=30)
+        fine_voce = REG.primo(t_avvio, "voce_fine") or adesso()
+        completo = self.aspetta_fine_turno(fine_voce)
+        return self._misura(testo, t_avvio, fine_voce, completo)
+
+    def _misura(self, testo: str, t_avvio: float, fine_voce: float, completo: bool) -> dict[str, Any]:
+        def ms(t: float | None) -> float | None:
+            return None if t is None else round((t - fine_voce) * 1000, 1)
+
+        primo_audio = REG.primo(fine_voce, "audio_ricevuto")
+        primo_chunk = REG.primo(fine_voce, "chunk_riproduzione")
+        scritti = REG.dopo(fine_voce, "write")
+        primo_write = scritti[0][0] if scritti else None
+        tc = REG.primo(fine_voce, "turn_complete")
+        tool = [d for _, d in REG.dopo(fine_voce, "tool_call")]
+        return {
+            "domanda": testo,
+            "completo": completo,
+            "sentito": " ".join(d for _, d in REG.dopo(t_avvio, "trascr_in")
+                                if tc is None or _ <= tc).strip()[:120],
+            "risposta": " ".join(d for t, d in REG.dopo(fine_voce, "trascr_out")
+                                 if tc is None or t <= tc).strip()[:160],
+            "tool": tool,
+            "ms_primo_audio_rete": ms(primo_audio),
+            "ms_primo_chunk_play": ms(primo_chunk),
+            "ms_primo_write": ms(primo_write),
+            "ms_percepita_stimata": (None if primo_write is None
+                                     else ms(primo_write + LATENZA_SCHEDA_FINTA_S)),
+            "ms_locale_ricezione_a_scheda": (None if primo_audio is None or primo_write is None
+                                             else round((primo_write - primo_audio) * 1000, 1)),
+            "ms_turn_complete": ms(tc),
+            "secondi_audio_risposta": round(sum(f - i for _, (i, f) in scritti), 2),
+        }
+
+    # ── interruzioni ──────────────────────────────────────────────────
+
+    def _parla_da(self, secondi: float, limite_s: float = 40.0) -> bool:
+        """Aspetta che V.O.I.D. parli SENZA pause da `secondi`.
+
+        Il primo blocco scritto non basta: prima di un tool il modello dice
+        spesso "un momento", poi tace, poi parla davvero. Interrompere nel
+        silenzio in mezzo non misurerebbe niente.
+        """
+        v = self.void
+        scadenza = adesso() + limite_s
+        da = None
+        while adesso() < scadenza:
+            with v._speaking_lock:
+                parla = v._is_speaking
+            ultimo = REG.ultimo("write")
+            continuo = parla and ultimo is not None and ultimo[1][1] > adesso() - 0.05
+            if continuo:
+                da = da or adesso()
+                if adesso() - da >= secondi:
+                    return True
+            else:
+                da = None
+            time.sleep(0.02)
+        return False
+
+    def interrompi_con_esc(self) -> dict[str, Any]:
+        assert self.mic is not None
+        t0 = adesso()
+        self.mic.di(voce(DOMANDA_LUNGA))
+        self.mic.consegnato.wait(timeout=30)
+        fine_voce = REG.primo(t0, "voce_fine") or adesso()
+        if not self._parla_da(1.2):
+            self.aspetta_fine_turno(fine_voce, 40)
+            return {"tipo": "esc", "errore": "V.O.I.D. non ha parlato di fila per 1,2 s"}
+        # Il primo Esc chiude un riquadro aperto invece di interrompere: se un
+        # turno di prima ha mostrato qualcosa, lo si chiude adesso.
+        self.nascondi.emit()
+        time.sleep(0.2)
+        t_esc = adesso()
+        self.esc.emit()                      # lo slot vero, sul thread di Qt
+        time.sleep(2.5)
+        esegui = REG.primo(t_esc, "interrupt")
+        scritti_dopo = REG.dopo(t_esc, "write")
+        fine_suono = max((f for _, (_, f) in scritti_dopo), default=None)
+        # Il suono gia' nella scheda prima di Esc suona comunque fino in fondo.
+        prima = REG.dopo(fine_voce, "write")
+        fine_prima = max((f for t, (_, f) in prima if t < t_esc), default=t_esc)
+        silenzio = max(fine_suono or 0.0, fine_prima)
+        self.aspetta_fine_turno(t_esc, 40)
+        return {
+            "tipo": "esc",
+            "ms_slot_qt": None if esegui is None else round((esegui - t_esc) * 1000, 1),
+            "blocchi_scritti_dopo_esc": len(scritti_dopo),
+            "ms_fino_al_silenzio": round((silenzio - t_esc) * 1000, 1),
+            "thread_interrupt": [d for _, d in REG.dopo(t_esc, "interrupt")][:1],
+        }
+
+    def interrompi_a_voce(self) -> dict[str, Any]:
+        assert self.mic is not None
+        v = self.void
+        assert v._loop is not None
+        v._loop.call_soon_threadsafe(v._modalita_umana, True)
+        time.sleep(1.0)
+        t0 = adesso()
+        self.mic.di(voce(DOMANDA_LUNGA))
+        self.mic.consegnato.wait(timeout=30)
+        fine_voce = REG.primo(t0, "voce_fine") or adesso()
+        if not self._parla_da(1.2):
+            self.aspetta_fine_turno(fine_voce, 40)
+            v._loop.call_soon_threadsafe(v._modalita_umana, False)
+            return {"tipo": "voce", "errore": "V.O.I.D. non ha parlato di fila per 1,2 s"}
+        t_parla = adesso()
+        self.mic.di(voce(INTERRUZIONE_A_VOCE))
+        time.sleep(4.0)
+        inizio_voce = REG.primo(t_parla, "voce_inizio")
+        decide = REG.primo(t_parla, "sentinella_decide")
+        server = REG.primo(t_parla, "interrupted")
+        scritti = REG.dopo(t_parla, "write")
+        # L'ultimo blocco della risposta vecchia: quelli prima della decisione.
+        vecchi = [f for t, (_, f) in scritti if decide is None or t < decide]
+        prima = [f for t, (_, f) in REG.dopo(fine_voce, "write") if t < t_parla]
+        silenzio = max(vecchi + prima) if (vecchi or prima) else None
+        self.aspetta_fine_turno(t_parla, 40)
+        v._loop.call_soon_threadsafe(v._modalita_umana, False)
+        time.sleep(0.5)
+
+        def ms(t: float | None) -> float | None:
+            return None if t is None or inizio_voce is None else round((t - inizio_voce) * 1000, 1)
+
+        return {
+            "tipo": "voce (modalita' umana)",
+            "ms_sentinella_decide": ms(decide),
+            "ms_voce_si_ferma": ms(silenzio),
+            "ms_server_interrupted": ms(server),
+            "risposta_nuova": " ".join(d for _, d in REG.dopo(t_parla, "trascr_out"))[:120],
+        }
+
+    # ── un tool lento ─────────────────────────────────────────────────
+
+    def tool_lento(self, secondi: float) -> dict[str, Any]:
+        """Un tool che ci mette `secondi`: cosa succede alla sessione.
+
+        system_status e' reso lento solo qui (vedi main()). A meta' attesa
+        si parla: se il ciclo di ricezione e' fermo sul tool, quello che
+        dici non viene nemmeno letto finche' il tool non torna.
+        """
+        assert self.mic is not None
+        t0 = adesso()
+        self.mic.di(voce("Quanto è carico il processore in questo momento?"))
+        self.mic.consegnato.wait(timeout=30)
+        scadenza = adesso() + 30
+        while adesso() < scadenza and not REG.primo(t0, "tool_inizio"):
+            time.sleep(0.05)
+        inizio = REG.primo(t0, "tool_inizio")
+        if inizio is None:
+            return {"errore": "il modello non ha chiamato nessun tool"}
+        time.sleep(10)
+        t_parla = adesso()
+        self.mic.di(voce("Ciao, ci sei?"))
+        fine = adesso() + secondi + 20
+        while adesso() < fine and not REG.primo(inizio, "tool_fine"):
+            time.sleep(0.1)
+        time.sleep(3)
+        chiusa = REG.primo(inizio, "connessione_chiusa")
+        riaperta = REG.primo(inizio, "connessione_aperta")
+        tool_fine = REG.primo(inizio, "tool_fine")
+        sentito = REG.primo(t_parla, "trascr_in")
+
+        def s_(t: float | None) -> float | None:
+            return None if t is None else round(t - inizio, 1)
+
+        self.aspetta_fine_turno(adesso(), 30)
+        return {
+            "tool": [d for _, d in REG.dopo(inizio, "tool_inizio")][:1],
+            "secondi_tool": secondi,
+            "s_connessione_caduta": s_(chiusa),
+            "s_riconnessa": s_(riaperta),
+            "s_tool_finito": s_(tool_fine),
+            "s_parlato_a_meta_letto": s_(sentito),
+            "parlato_a_meta_detto_a_s": s_(t_parla),
+        }
+
+    # ── il copione ────────────────────────────────────────────────────
+
+    def esegui(self, campionatore: CampionatoreRisorse) -> None:
+        args = self.args
+        t_conn = self.aspetta_connessione()
+        self.note["connesso"] = t_conn is not None
+        if t_conn is None:
+            return
+        # Il saluto d'avvio: quanto ci mette a parlare dopo la connessione.
+        self.aspetta_fine_turno(t_conn, 40)
+        primo = REG.primo(t_conn, "write")
+        self.note["ms_connessione_a_saluto_udibile"] = (
+            None if primo is None else round((primo + LATENZA_SCHEDA_FINTA_S - t_conn) * 1000, 1))
+        time.sleep(1.0)
+        self.note["t_inizio_misure"] = campionatore.campioni[-1]["t"] if campionatore.campioni else 0.0
+
+        if args.tool_lento:
+            r = self.tool_lento(args.tool_lento)
+            self.note["tool_lento"] = r
+            print(f"[banco] tool lento: {r}")
+            return
+
+        if args.riposo:
+            print(f"[banco] a riposo per {args.riposo:.0f} s...")
+            time.sleep(args.riposo)
+            return
+
+        if args.tracemalloc:
+            tracemalloc.start(1)
+            self.note["_tm0"] = tracemalloc.take_snapshot()
+
+        fine = adesso() + args.minuti * 60 if args.minuti else None
+        i = 0
+        while True:
+            if fine is None and i >= args.turni:
+                break
+            if fine is not None and adesso() >= fine:
+                break
+            domanda = DOMANDE[i % len(DOMANDE)]
+            r = self.turno(domanda)
+            self.turni.append(r)
+            if not r["completo"]:
+                # Un turno che non finisce in un minuto e' una sessione
+                # bloccata (e' successo con web_search): i turni dopo non
+                # misurerebbero la latenza ma l'attesa del blocco.
+                self.note["turno_bloccato"] = {"domanda": domanda, "tool": r["tool"]}
+                print(f"[banco] turno bloccato oltre 60 s ({r['tool']}): mi fermo qui")
+                break
+            print(f"[banco] {i + 1:>2}. {domanda[:40]:<40} rete {r['ms_primo_audio_rete']} ms · "
+                  f"percepita ~{r['ms_percepita_stimata']} ms · tool {r['tool'] or '-'}")
+            i += 1
+            time.sleep(1.5)
+
+        if args.interruzioni:
+            r = self.interrompi_con_esc()
+            self.interruzioni.append(r)
+            print(f"[banco] Esc: {r}")
+            time.sleep(1.5)
+            r = self.interrompi_a_voce()
+            self.interruzioni.append(r)
+            print(f"[banco] voce: {r}")
+
+        if args.tracemalloc:
+            tm1 = tracemalloc.take_snapshot()
+            diff = tm1.compare_to(self.note.pop("_tm0"), "lineno")
+            self.note["tracemalloc_top"] = [
+                {"dove": str(d.traceback[0]), "kb": round(d.size_diff / 1024, 1), "blocchi": d.count_diff}
+                for d in diff[:20]]
+            tracemalloc.stop()
+
+
+# ══════════════════════════════════════════════════════════════════════
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--turni", type=int, default=len(DOMANDE))
+    ap.add_argument("--minuti", type=float, default=0.0)
+    ap.add_argument("--riposo", type=float, default=0.0)
+    ap.add_argument("--interruzioni", action="store_true")
+    ap.add_argument("--audio-vero", action="store_true")
+    ap.add_argument("--mic-vero", action="store_true")
+    ap.add_argument("--tracemalloc", action="store_true")
+    ap.add_argument("--profilo", action="store_true")
+    # Solo per il banco: web_search risponde subito "non disponibile". Serve a
+    # misurare cinque minuti di conversazione quando la ricerca si pianta
+    # (il 2026-09-18 si piantava sempre: quota esaurita e un modello appeso).
+    ap.add_argument("--senza-ricerca", action="store_true")
+    # Solo per il banco: system_status ci mette questi secondi (vedi tool_lento).
+    ap.add_argument("--tool-lento", type=float, default=0.0)
+    args = ap.parse_args()
+
+    os.chdir(RADICE)
+    with CopieDatiPersonali():
+        import sounddevice as sd
+
+        import main as M
+
+        aggancia(M)
+        if args.senza_ricerca:
+            def _ricerca_finta(parameters: Any = None, player: Any = None, **_: Any) -> str:
+                REG("tool_finto", "web_search")
+                return "Ricerca web non disponibile in questo momento: rispondi con quello che sai."
+            M.web_search_action = _ricerca_finta  # type: ignore[assignment]
+        if args.tool_lento:
+            stato_vero = M.get_system_status
+
+            def _stato_lento() -> Any:
+                time.sleep(args.tool_lento)
+                return stato_vero()
+            M.get_system_status = _stato_lento  # type: ignore[assignment]
+        mic: MicFinto | None = None
+        if not (args.riposo and args.mic_vero):
+            mic = MicFinto()
+            M.sd.InputStream = mic  # type: ignore[assignment]
+        if args.audio_vero:
+            sd._RawOutputStreamVera = sd.RawOutputStream  # type: ignore[attr-defined]
+            M.sd.RawOutputStream = UscitaFinta(vera=True)  # type: ignore[assignment]
+        else:
+            M.sd.RawOutputStream = UscitaFinta()  # type: ignore[assignment]
+
+        from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+        from PyQt6.QtWidgets import QApplication
+
+        ui = M.VoidUI("face.png")
+        app = QApplication.instance()
+        assert app is not None
+
+        class Ponte(QObject):
+            esc = pyqtSignal()
+            nascondi = pyqtSignal()
+            chiudi = pyqtSignal()
+
+        ponte = Ponte()
+        ponte.esc.connect(ui._win._on_escape)
+        ponte.nascondi.connect(lambda: (ui._win._content_veil.hide(), ui._win._remote_veil.hide()))
+        ponte.chiudi.connect(app.quit)
+
+        # Ritardo del thread Qt: un timer da 10 ms, e di quanto arriva tardi.
+        ritardi_qt: list[float] = []
+        ultimo = {"t": adesso()}
+
+        def _tic() -> None:
+            t = adesso()
+            ritardi_qt.append((t - ultimo["t"] - 0.010) * 1000)
+            ultimo["t"] = t
+
+        timer_qt = QTimer()
+        timer_qt.timeout.connect(_tic)
+        timer_qt.start(10)
+
+        void = M.VoidLive(ui)
+        if mic is not None:
+            void._wake = None                 # niente richiamo: ascolto sempre aperto
+        lente = CallbackLente(20.0)
+        lente.aggancia()
+        loop_lag = RitardoLoop()
+        compiti: list[int] = []
+        profilo: dict[str, Any] = {}
+
+        def corridore() -> None:
+            async def con_sonde() -> None:
+                asyncio.get_running_loop().create_task(loop_lag.gira())
+
+                async def conta_compiti() -> None:
+                    while True:
+                        await asyncio.sleep(5)
+                        compiti.append(len(asyncio.all_tasks()))
+
+                asyncio.get_running_loop().create_task(conta_compiti())
+                await void.run()
+
+            if args.profilo:
+                import cProfile
+                p = cProfile.Profile()
+                profilo["p"] = p
+                p.enable()
+            try:
+                asyncio.run(con_sonde())
+            except BaseException as e:
+                print(f"[banco] ciclo finito: {e!r}")
+
+        threading.Thread(target=corridore, daemon=True, name="voidlive").start()
+
+        campionatore = CampionatoreRisorse().avvia()
+        pilota = Pilota(M, ui, void, mic, args, ponte.esc, ponte.nascondi)
+        esito: dict[str, Any] = {}
+
+        def guida() -> None:
+            try:
+                pilota.esegui(campionatore)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                esito["errore"] = repr(e)
+            finally:
+                ponte.chiudi.emit()
+
+        threading.Thread(target=guida, daemon=True, name="pilota").start()
+        app.exec()
+        campionatore.ferma()
+        lente.sgancia()
+
+        if args.profilo and "p" in profilo:
+            import io
+            import pstats
+            p = profilo["p"]
+            p.disable()
+            testo = io.StringIO()
+            pstats.Stats(p, stream=testo).sort_stats("cumulative").print_stats(35)
+            (RISULTATI / "conversazione-profilo.txt").write_text(testo.getvalue(), encoding="utf-8")
+
+        t_inizio = pilota.note.get("t_inizio_misure", 0.0)
+        turni = [t for t in pilota.turni if t["completo"]]
+        durata_min = (campionatore.campioni[-1]["t"] - t_inizio) / 60 if campionatore.campioni else 0.0
+        risultato = {
+            "modo": ("riposo" if args.riposo else f"{args.minuti} minuti" if args.minuti else f"{args.turni} turni"),
+            "web_search_finta": bool(args.senza_ricerca),
+            "mic": "vero" if mic is None else "sintetico",
+            "note": {k: v for k, v in pilota.note.items() if not k.startswith("_")},
+            "errore": esito.get("errore"),
+            "latenza": {
+                "rete_e_modello_ms (fine voce → primo audio)": riassunto(
+                    [t["ms_primo_audio_rete"] for t in turni if t["ms_primo_audio_rete"] is not None], 0),
+                "locale_ricezione_a_scheda_ms": riassunto(
+                    [t["ms_locale_ricezione_a_scheda"] for t in turni
+                     if t["ms_locale_ricezione_a_scheda"] is not None], 1),
+                "percepita_stimata_ms (fine voce → suono)": riassunto(
+                    [t["ms_percepita_stimata"] for t in turni if t["ms_percepita_stimata"] is not None], 0),
+                "solo_turni_senza_tool_ms": riassunto(
+                    [t["ms_percepita_stimata"] for t in turni
+                     if not t["tool"] and t["ms_percepita_stimata"] is not None], 0),
+            },
+            "turni": pilota.turni,
+            "interruzioni": pilota.interruzioni,
+            "risorse": campionatore.riassumi(dal_s=t_inizio),
+            "risorse_serie": campionatore.campioni[::5],
+            "ritardo_loop_asyncio_ms": loop_lag.riassumi(),
+            "ritardo_thread_qt_ms": {**riassunto(ritardi_qt[50:], 2),
+                                     "sopra_50ms": sum(1 for x in ritardi_qt if x > 50)},
+            "callback_asyncio_oltre_20ms": lente.riassumi(),
+            "compiti_asyncio": compiti[-1:] + [max(compiti, default=0)],
+            "segnali_e_invii": dict(REG.conteggi),
+            "segnali_al_minuto": {k: round(v / max(durata_min, 1e-9), 1)
+                                  for k, v in REG.conteggi.items() if k.startswith(("ui.", "stato."))},
+            "eventi_sessione": {k: REG.quanti(k)
+                                for k in ("go_away", "resumption_update", "interrupted", "tool_call")},
+            "connessioni": {
+                "ms_per_aprire": [d for _, d in REG.dopo(0, "connessione_aperta")],
+                "go_away_time_left": [d for _, d in REG.dopo(0, "go_away")],
+                # Da una chiusura alla connessione successiva aperta: il buco.
+                "ms_muto_fra_chiusura_e_riapertura": [
+                    round((a - c) * 1000) for (c, _), (a, _) in zip(
+                        REG.dopo(0, "connessione_chiusa"), REG.dopo(0, "connessione_aperta")[1:], strict=False)],
+                "durata_connessioni_s": [
+                    round(c - a, 1) for (a, _), (c, _) in zip(
+                        REG.dopo(0, "connessione_aperta"), REG.dopo(0, "connessione_chiusa"), strict=False)],
+            },
+        }
+    percorso = salva("conversazione" + ("-riposo" if args.riposo else ""), risultato)
+
+    lat = risultato["latenza"]
+    stampa_tabella("Latenza (ms dalla fine della voce)", [(k, v) for k, v in lat.items()])
+    stampa_tabella("Risorse", [(k, v) for k, v in risultato["risorse"].items()])
+    stampa_tabella("Reattivita'", [
+        ("ciclo asyncio", risultato["ritardo_loop_asyncio_ms"]),
+        ("thread Qt", risultato["ritardo_thread_qt_ms"]),
+        ("callback lente", risultato["callback_asyncio_oltre_20ms"][:6]),
+        ("segnali/min", risultato["segnali_al_minuto"]),
+    ])
+    for r in pilota.interruzioni:
+        print(f"  interruzione: {r}")
+    print(f"\nRisultati: {percorso}")
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
