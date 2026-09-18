@@ -108,6 +108,12 @@ class CopieDatiPersonali:
     """
 
     def __init__(self) -> None:
+        # Le copie delle prove di prima, se sono rimaste: su Windows un file
+        # SQLite ancora aperto (il thread di VoidLive lo tiene fino alla
+        # fine del processo) non si cancella, e la copia restava in Temp
+        # con i dati veri dentro. Quelle ancora in uso non si toccano.
+        for vecchia in Path(tempfile.gettempdir()).glob("void-bench-*"):
+            shutil.rmtree(vecchia, ignore_errors=True)
         self.cartella = Path(tempfile.mkdtemp(prefix="void-bench-"))
 
     def __enter__(self) -> CopieDatiPersonali:
