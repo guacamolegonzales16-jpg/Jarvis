@@ -126,5 +126,69 @@ check("senza ciclo (prima della connessione) si interrompe subito", eseguita_su 
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nweb_search: nessuna chiamata a Gemini senza limite di tempo")
+# ══════════════════════════════════════════════════════════════════════
+import time  # noqa: E402
+
+import actions.web_search as W  # noqa: E402
+
+check("attesa di una chiamata normale", W._attesa_ms("medio", None) == 20_000)
+check("attesa ragionata piu' lunga", W._attesa_ms("alto", None) == 45_000)
+check("l'attesa non supera il tempo che resta alla ricerca",
+      W._attesa_ms("medio", time.monotonic() + 5) <= 5_000)
+try:
+    W._attesa_ms("medio", time.monotonic() + 0.5)
+    check("a tempo finito non si prova un altro modello", False)
+except W._TempoScaduto:
+    check("a tempo finito non si prova un altro modello", True)
+check("riconosce il timeout di httpx", W._e_timeout(Exception("The read operation timed out")))
+check("riconosce TimeoutError", W._e_timeout(TimeoutError()))
+check("un 429 non e' un timeout", not W._e_timeout(Exception("429 RESOURCE_EXHAUSTED")))
+
+
+class _ModelliFinti:
+    """Ogni modello risponde dopo troppo tempo: si annota l'attesa chiesta."""
+
+    def __init__(self) -> None:
+        self.attese: list[int | None] = []
+
+    def generate_content(self, *, model, contents, config=None):  # type: ignore[no-untyped-def]
+        opzioni = getattr(config, "http_options", None)
+        self.attese.append(getattr(opzioni, "timeout", None))
+        raise TimeoutError("The read operation timed out")
+
+
+class _ClientFinto:
+    def __init__(self) -> None:
+        self.models = _ModelliFinti()
+
+
+_finto = _ClientFinto()
+_vero = W.client_genai
+W.client_genai = lambda timeout_ms=None: _finto  # type: ignore[assignment]
+W._EXHAUSTED.clear()
+try:
+    try:
+        W._synthesize("domanda", "materiale", "medio", time.monotonic() + 30)
+    except Exception:
+        pass
+    check("ogni richiesta porta il suo timeout",
+          bool(_finto.models.attese) and all(a is not None and a <= 20_000 for a in _finto.models.attese),
+          str(_finto.models.attese))
+    check("un modello che non risponde va in pausa come uno senza quota",
+          all(not W._usable(f"synth:{m}") for m in W.SEARCH_MODELS))
+    _finto.models.attese.clear()
+    try:
+        W._synthesize("domanda", "materiale", "medio", time.monotonic() + 30)
+    except Exception:
+        pass
+    check("la sintesi successiva riprova i modelli una volta, non all'infinito",
+          len(_finto.models.attese) == len(W.SEARCH_MODELS), str(_finto.models.attese))
+finally:
+    W.client_genai = _vero  # type: ignore[assignment]
+    W._EXHAUSTED.clear()
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

@@ -88,6 +88,39 @@ def _mark_exhausted(modello: str) -> None:
     _EXHAUSTED[modello] = time.monotonic() + _EXHAUSTED_FOR_S
 
 
+# Quanto si aspetta UNA risposta di Gemini, secondo quanto deve ragionare.
+# Senza, la libreria aspetta per sempre: il 2026-09-18 la sintesi con
+# gemini-3.8-flash e' rimasta appesa oltre tre minuti, tre volte su tre, e
+# con lei V.O.I.D. — il ciclo di ricezione aspetta i tool, e intanto non
+# sente piu' niente (bench/conversazione.py, vedi il report).
+_ATTESA_MS = {None: 20_000, "basso": 15_000, "medio": 20_000, "alto": 45_000}
+
+# E quanto puo' durare una ricerca intera, modelli di riserva compresi.
+# Oltre, si risponde con quello che c'e' (gli estratti di DuckDuckGo).
+_BUDGET_S = {"medio": 30.0, "alto": 75.0}
+
+
+class _TempoScaduto(TimeoutError):
+    """La ricerca ha finito il suo tempo prima che un modello rispondesse."""
+
+
+def _e_timeout(e: Exception) -> bool:
+    """Vero se la chiamata e' caduta per tempo scaduto (httpx, socket o nostro)."""
+    return (isinstance(e, TimeoutError) or "timeout" in type(e).__name__.lower()
+            or "timed out" in str(e).lower())
+
+
+def _attesa_ms(giudizio: str | None, scadenza: float | None) -> int:
+    """Il timeout di una chiamata: il suo, o quello che resta alla ricerca."""
+    attesa = _ATTESA_MS.get(giudizio, _ATTESA_MS[None])
+    if scadenza is not None:
+        resta = scadenza - time.monotonic()
+        if resta < 1.5:
+            raise _TempoScaduto("tempo della ricerca finito")
+        attesa = min(attesa, int(resta * 1000))
+    return attesa
+
+
 # Quanto il modello ragiona prima di scrivere. È la voce più lenta di
 # tutta la ricerca: il ragionamento massimo su una domanda normale a voce
 # si sente tutto, e serve solo dove la risposta deve essere argomentata.
@@ -98,7 +131,8 @@ def _mark_exhausted(modello: str) -> None:
 _GIUDIZIO = {"basso": "LOW", "medio": "MEDIUM", "alto": "HIGH"}
 
 
-def _gemini_search(query: str, giudizio: str | None = None) -> str:
+def _gemini_search(query: str, giudizio: str | None = None,
+                   scadenza: float | None = None) -> str:
     """Ricerca con Gemini, scendendo di modello se la quota è esaurita.
 
     `giudizio` è "basso", "medio" o "alto"; con None non si dice niente e
@@ -120,8 +154,12 @@ def _gemini_search(query: str, giudizio: str | None = None) -> str:
         if not _usable(f"search:{modello}"):
             continue
         try:
+            # Il timeout va nella singola richiesta, non nel client: con
+            # client_genai(timeout_ms=...) ne nascerebbe uno nuovo (e una
+            # connessione nuova) per ogni valore di attesa.
             config = types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
+                http_options=types.HttpOptions(timeout=_attesa_ms(giudizio, scadenza)),
             )
             if livello is not None:
                 config.thinking_config = types.ThinkingConfig(thinking_level=livello)
@@ -134,12 +172,16 @@ def _gemini_search(query: str, giudizio: str | None = None) -> str:
                 _LAST_MODEL = modello
                 return text
             ultimo_errore = ValueError(f"{modello} ha risposto vuoto")
+        except _TempoScaduto:
+            raise
         except Exception as e:
             ultimo_errore = e
             # Scendere di modello e' il funzionamento previsto, non un
             # guasto: chi guarda il terminale deve leggere una riga sola,
-            # a fine ricerca, non otto avvisi allarmanti.
-            if "429" in str(e) or "503" in str(e):
+            # a fine ricerca, non otto avvisi allarmanti. Un modello che
+            # non risponde in tempo va in pausa come uno senza quota:
+            # riprovarlo alla ricerca dopo vorrebbe dire rifare l'attesa.
+            if "429" in str(e) or "503" in str(e) or _e_timeout(e):
                 _mark_exhausted(f"search:{modello}")
 
     if ultimo_errore is None:
@@ -179,7 +221,8 @@ def _ddg_query(question: str) -> str:
     return " ".join(utili) if len(utili) >= 2 else question
 
 
-def _synthesize(question: str, material: str, giudizio: str = "medio") -> str:
+def _synthesize(question: str, material: str, giudizio: str = "medio",
+                scadenza: float | None = None) -> str:
     """Scrive la spiegazione partendo dal materiale raccolto.
 
     Non usa la ricerca integrata di Gemini, e questo è il punto: la sua
@@ -209,11 +252,13 @@ def _synthesize(question: str, material: str, giudizio: str = "medio") -> str:
         if not _usable(f"synth:{modello}"):
             continue
         try:
+            attesa = _attesa_ms(giudizio, scadenza)
             resp = client.models.generate_content(
                 model=modello,
                 contents=prompt,
                 config=types.GenerateContentConfig(
-                    thinking_config=types.ThinkingConfig(thinking_level=livello)
+                    thinking_config=types.ThinkingConfig(thinking_level=livello),
+                    http_options=types.HttpOptions(timeout=attesa),
                 ),
             )
             testo = _parts_text(resp).strip()
@@ -221,16 +266,18 @@ def _synthesize(question: str, material: str, giudizio: str = "medio") -> str:
                 global _LAST_MODEL
                 _LAST_MODEL = modello
                 return testo
+        except _TempoScaduto:
+            raise
         except Exception as e:
             ultimo = e
-            if "429" in str(e) or "503" in str(e):
+            if "429" in str(e) or "503" in str(e) or _e_timeout(e):
                 _mark_exhausted(f"synth:{modello}")
     if ultimo is None:
         # La sintesi è l'ultima spiaggia: qui vale la pena riprovare anche
         # i modelli in pausa, ma si azzerano solo le loro voci.
         for chiave in [k for k in _EXHAUSTED if k.startswith("synth:")]:
             del _EXHAUSTED[chiave]
-        return _synthesize(question, material, giudizio)
+        return _synthesize(question, material, giudizio, scadenza)
     raise ultimo
 
 
@@ -374,7 +421,7 @@ def _format_ddg(query: str, results: list[dict]) -> str:
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
 
-def _ripiego_pronto(question: str, quanti: int) -> Callable[[], str]:
+def _ripiego_pronto(question: str, quanti: int) -> Callable[..., str]:
     """Avvia DuckDuckGo adesso e restituisce come chiederne il risultato.
 
     Il ripiego partiva solo DOPO il fallimento di Gemini, e le due attese
@@ -405,8 +452,10 @@ def _ripiego_pronto(question: str, quanti: int) -> Callable[[], str]:
     thread = threading.Thread(target=lavora, name="ripiego-ddg", daemon=True)
     thread.start()
 
-    def raccogli() -> str:
-        thread.join()
+    def raccogli(attesa_s: float | None = None) -> str:
+        thread.join(attesa_s)
+        if thread.is_alive():
+            raise _TempoScaduto("DuckDuckGo non ha risposto in tempo")
         if "errore" in guaio:
             raise guaio["errore"]
         return esito.get("materiale", "")
@@ -423,17 +472,18 @@ def _search(query: str) -> str:
     3. Solo se cade anche quello, gli estratti grezzi.
     """
     avvio = time.monotonic()
+    scadenza = avvio + _BUDGET_S["medio"]
     ripiego = _ripiego_pronto(query, 8)      # parte adesso, non dopo il guasto
     try:
-        testo = _gemini_search(query, "medio")
+        testo = _gemini_search(query, "medio", scadenza)
         print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
         return testo
     except Exception as e:
         motivo = _motivo(e)
 
-    materiale = ripiego()
+    materiale = ripiego(max(1.0, scadenza - time.monotonic()))
     try:
-        testo = _synthesize(query, materiale, "medio")
+        testo = _synthesize(query, materiale, "medio", scadenza)
         print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
               f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
         return testo
@@ -454,17 +504,18 @@ def _research(query: str) -> str:
         "gli errori che si fanno comunemente su questo argomento."
     )
     avvio = time.monotonic()
+    scadenza = avvio + _BUDGET_S["alto"]
     ripiego = _ripiego_pronto(query, 12)
     try:
-        testo = _gemini_search(research_query, "alto")
+        testo = _gemini_search(research_query, "alto", scadenza)
         print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
         return testo
     except Exception as e:
         motivo = _motivo(e)
 
-    materiale = ripiego()
+    materiale = ripiego(max(1.0, scadenza - time.monotonic()))
     try:
-        testo = _synthesize(research_query, materiale, "alto")
+        testo = _synthesize(research_query, materiale, "alto", scadenza)
         print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
               f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
         return testo
@@ -597,7 +648,8 @@ def _investigate(topic: str) -> str:
             config=types.GenerateContentConfig(
                 thinking_config=types.ThinkingConfig(
                     thinking_level=types.ThinkingLevel.HIGH
-                )
+                ),
+                http_options=types.HttpOptions(timeout=60_000),
             ),
         )
         return _parts_text(resp).strip() or combined
