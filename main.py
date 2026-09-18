@@ -1618,7 +1618,7 @@ class VoidLive:
         self._interrupted          = False   # True while draining audio after user interrupt
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
-        self.ui.on_interrupt      = self.interrupt
+        self.ui.on_interrupt      = self._interrupt_da_ui
         self.ui.on_human_mode     = self._modalita_umana_da_ui
 
         # Modalita' umana: il volto a schermo e il microfono sempre
@@ -1758,6 +1758,21 @@ class VoidLive:
         # Chi interrompe vuole parlare adesso: la finestra riparte da qui,
         # come se V.O.I.D. avesse finito la frase.
         self._riapri_dopo_risposta()
+
+    def _interrupt_da_ui(self) -> None:
+        """Esc e il pulsante: arrivano dal thread di Qt, non da qui.
+
+        interrupt() svuota una coda asyncio e cambia lo stato della voce, e
+        asyncio.Queue non e' fatta per essere toccata da un altro thread:
+        chiamata direttamente da Qt (com'era, misurato con bench/ciclo.py)
+        poteva lasciare _play_audio addormentato su una coda che intanto si
+        riempiva. Si chiede al ciclo di farlo lui, al prossimo giro: costa
+        meno di un millisecondo.
+        """
+        if self._loop is None:
+            self.interrupt()
+            return
+        self._loop.call_soon_threadsafe(self.interrupt)
 
     # ── Modalita' umana ───────────────────────────────────────
 
