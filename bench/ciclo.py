@@ -15,6 +15,8 @@ per processo: in uno solo, la seconda prova troverebbe tutto gia' caricato).
   interruzione  su quale thread gira interrupt() quando lo chiama Qt
   vosk          RAM e tempo del richiamo su 10 minuti di fruscio (al
                 massimo della velocita': ~20 s)
+  vosk_richiami gli stessi 10 minuti con un "ok void" ogni 13,3 s, passato per
+                il guadagno automatico come in main.py: quanti ne sente
   riconnessione il buco fra una connessione chiusa e la successiva aperta
                 (sessione Gemini finta che chiude dopo due turni)
 
@@ -36,7 +38,8 @@ from typing import Any
 
 from _comune import RADICE, RitardoLoop, stampa_tabella, salva
 
-PROVE = ("diagnostica", "matematica", "pool_saturo", "segnali", "interruzione", "vosk", "riconnessione")
+PROVE = ("diagnostica", "matematica", "pool_saturo", "segnali", "interruzione", "vosk", "vosk_richiami",
+         "riconnessione")
 adesso = time.perf_counter
 
 
@@ -150,6 +153,43 @@ def prova(nome: str) -> dict[str, Any]:
             w.feed(rng.normal(0, 120, 512).astype(np.int16).tobytes(), now=orologio + i * 0.032)
         return {"minuti_audio": 10, "secondi_per_elaborarli": round(adesso() - t0, 1),
                 "rss_cresciuta_mb": round((proc.memory_info().rss - r0) / 2**20, 1)}
+
+    if nome == "vosk_richiami":
+        import numpy as np
+
+        from core.mic_preprocess import AutoGain
+        from core.wake_word import WakeWordDetector
+        v = C.voce("ok void")
+        richiamo = (v / (np.abs(v).max() + 1e-9) * 0.3 * 32767).astype(np.int16)
+        rng = np.random.default_rng(1)
+        durata = 10 * 60 * 16000
+
+        def stanza(n: int, rms: float) -> np.ndarray:
+            # Rumore grave come quello di una stanza (ventole, traffico):
+            # col fruscio bianco la voce sintetica diventa "okay buoy"
+            # anche a -64 dB, e la prova non misurerebbe piu' niente.
+            b = np.cumsum(rng.normal(0, 1, n))
+            b -= np.convolve(b, np.ones(400) / 400, "same")
+            return (b / (b.std() + 1e-9) * rms).astype(np.int16)
+
+        esito: dict[str, Any] = {}
+        for condizione, rms in (("rumore_basso", 30.0), ("rumore_forte", 120.0)):
+            x = stanza(durata, rms)
+            passo = int(13.3 * 16000)
+            inizi = list(range(passo, durata - len(richiamo), passo))
+            for i in inizi:
+                x[i:i + len(richiamo)] = np.clip(x[i:i + len(richiamo)].astype(np.int32) + richiamo,
+                                                -32768, 32767)
+            w, g = WakeWordDetector(16000), AutoGain()
+            sentiti = []
+            orologio = time.monotonic()
+            for k in range(0, durata - 512, 512):
+                if w.feed(g.process(x[k:k + 512].tobytes()), now=orologio + k / 16000):
+                    sentiti.append(k)
+            # Sentito: una rilevazione entro 1,5 s dalla fine del richiamo.
+            presi = sum(1 for i in inizi if any(i <= k <= i + len(richiamo) + 24000 for k in sentiti))
+            esito[condizione] = f"{presi}/{len(inizi)} (rilevazioni {len(sentiti)})"
+        return esito
 
     if nome == "riconnessione":
         import perdite as P
