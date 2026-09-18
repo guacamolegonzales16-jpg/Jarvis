@@ -235,5 +235,116 @@ check("chi lavora a lungo ha un limite piu' largo", testo == "fatto", f"{durata:
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nTool fuori dal ciclo di ricezione: mentre girano si continua ad ascoltare")
+# ══════════════════════════════════════════════════════════════════════
+
+
+class _SessioneFinta:
+    """Manda i messaggi in ordine; un float e' una pausa in secondi."""
+
+    def __init__(self, messaggi: list) -> None:
+        self._msg = list(messaggi)
+        self.risposte: list[tuple[float, list]] = []
+        self.letti: list[tuple[float, str]] = []
+
+    async def receive(self):  # type: ignore[no-untyped-def]
+        while self._msg:
+            m = self._msg.pop(0)
+            if isinstance(m, float):
+                await asyncio.sleep(m)
+                continue
+            sc = m.server_content
+            testo = sc.input_transcription.text if sc and sc.input_transcription else ""
+            self.letti.append((time.monotonic(), testo))
+            yield m
+        await asyncio.sleep(3600)
+
+    async def send_tool_response(self, function_responses):  # type: ignore[no-untyped-def]
+        self.risposte.append((time.monotonic(), [r.id for r in function_responses]))
+
+
+class _UIRicezione(_UIFinta):
+    def silence_voice(self) -> None: ...
+
+    def show_content(self, *_a) -> None: ...  # type: ignore[no-untyped-def]
+
+
+def _void_in_ascolto(sessione: _SessioneFinta):  # type: ignore[no-untyped-def]
+    v = M.VoidLive.__new__(M.VoidLive)
+    v.ui = _UIRicezione()  # type: ignore[assignment]
+    v.session = sessione
+    v._interrupted = False
+    v._turn_done_event = None
+    v.audio_in_queue = asyncio.Queue()
+    v._ascoltato_ora = ""
+    v._last_user_speech = 0.0
+    v._dashboard = None
+    v._risposta_testo = None
+    v._pending_vision = None
+    v._vision_close_pending = False
+    v._vision_cam_active = False
+    v._tool_in_volo = set()
+    v._tool_annullati = set()
+    v._annota = lambda *_a: None  # type: ignore[method-assign]
+
+    async def _tool(fc):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(0.5)
+        return _gt.FunctionResponse(id=fc.id, name=fc.name, response={"result": "ok"})
+    v._tool_in_corsia = _tool  # type: ignore[method-assign]
+    return v
+
+
+def _chiamata(i: str):  # type: ignore[no-untyped-def]
+    return _gt.LiveServerMessage(tool_call=_gt.LiveServerToolCall(
+        function_calls=[_gt.FunctionCall(id=i, name="system_status", args={})]))
+
+
+def _sentito(t: str):  # type: ignore[no-untyped-def]
+    return _gt.LiveServerMessage(server_content=_gt.LiveServerContent(
+        input_transcription=_gt.Transcription(text=t)))
+
+
+async def _ascolta(v, secondi: float) -> float:  # type: ignore[no-untyped-def]
+    t0 = time.monotonic()
+    try:
+        await asyncio.wait_for(v._receive_audio(), timeout=secondi)
+    except TimeoutError:
+        pass
+    return t0
+
+s1 = _SessioneFinta([_chiamata("t1"), 0.1, _sentito("ci sei?")])
+v3 = _void_in_ascolto(s1)
+t0 = asyncio.run(_ascolta(v3, 1.2))
+letto = next((t for t, testo in s1.letti if testo == "ci sei?"), None)
+check("una frase detta a tool in corso si legge subito",
+      letto is not None and letto - t0 < 0.3, f"{(letto or 0) - t0:.2f}s")
+check("e l'ascolto la registra", v3._ascoltato_ora == "ci sei?", v3._ascoltato_ora)
+check("la risposta al tool parte quando il tool finisce",
+      len(s1.risposte) == 1 and s1.risposte[0][1] == ["t1"] and s1.risposte[0][0] - t0 >= 0.45,
+      str([(round(t - t0, 2), ids) for t, ids in s1.risposte]))
+
+s2 = _SessioneFinta([_chiamata("t2"), 0.1, _gt.LiveServerMessage(
+    tool_call_cancellation=_gt.LiveServerToolCallCancellation(ids=["t2"]))])
+v4 = _void_in_ascolto(s2)
+asyncio.run(_ascolta(v4, 1.2))
+check("a una chiamata annullata da Gemini non si risponde", s2.risposte == [], str(s2.risposte))
+check("e non resta niente in sospeso", not v4._tool_in_volo and not v4._tool_annullati)
+
+s3 = _SessioneFinta([_chiamata("t3")])
+v5 = _void_in_ascolto(s3)
+
+
+async def _cambia_sessione() -> None:
+    async def _dopo() -> None:
+        await asyncio.sleep(0.2)
+        v5.session = _SessioneFinta([])
+    asyncio.get_running_loop().create_task(_dopo())
+    await _ascolta(v5, 1.0)
+
+asyncio.run(_cambia_sessione())
+check("se la connessione cambia, la risposta non va alla sessione nuova", s3.risposte == [])
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

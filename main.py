@@ -1636,6 +1636,10 @@ class VoidLive:
         # I lucchetti delle corsie (vedi _RISORSE_TOOL): una risorsa
         # condivisa, un lucchetto, creato alla prima richiesta.
         self._corsie: dict[str, asyncio.Lock] = {}
+        # Le chiamate dei tool in corso, e quelle che Gemini ha annullato
+        # mentre giravano (vedi _annulla_tool).
+        self._tool_in_volo: set[str] = set()
+        self._tool_annullati: set[str] = set()
         self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
         self._greeting_sent    = False          # il saluto parte una volta per avvio
@@ -2724,6 +2728,69 @@ class VoidLive:
             response={"result": result}
         )
 
+    # ── I tool, fuori dal ciclo di ricezione ────────────────────────
+    #
+    # Prima il ciclo di ricezione aspettava i tool: `await gather(...)` e
+    # poi `send_tool_response`, tutto dentro `async for response`. Per la
+    # durata del tool nessun messaggio veniva letto. Misurato con la
+    # sessione vera (bench/conversazione.py --tool-lento 70): quello che
+    # l'utente diceva a tool in corso veniva letto dopo 70 s, a tool
+    # finito. E con i messaggi non letti il buffer del websocket si riempie,
+    # i pong del keepalive restano in coda, e la connessione cade: e'
+    # successo con web_search appesa ("1011 keepalive ping timeout").
+    #
+    # Adesso i tool girano in un compito loro e il ciclo continua a leggere:
+    # trascrizioni, interruzioni, e gli annullamenti che Gemini manda quando
+    # l'utente riprende a parlare mentre un tool gira.
+
+    def _avvia_tool(self, chiamate: list) -> None:
+        """Esegue le chiamate di un turno in sottofondo e poi risponde."""
+        if not chiamate:
+            return
+        for fc in chiamate:
+            if fc.id:
+                self._tool_in_volo.add(fc.id)
+        in_sottofondo(self._rispondi_ai_tool(self.session, chiamate),
+                      "tool:" + ",".join(str(fc.name) for fc in chiamate))
+
+    def _annulla_tool(self, ids: list[str]) -> None:
+        """Gemini non vuole piu' queste risposte: l'utente ha parlato sopra.
+
+        Il tool non si ferma (gira in un thread), ma la sua risposta non si
+        manda: per il modello quella chiamata non esiste piu'.
+        """
+        for i in ids:
+            if i in self._tool_in_volo:
+                self._tool_annullati.add(i)
+        print(f"[VOID] ✋ Tool annullati da Gemini: {len(ids)}")
+
+    async def _rispondi_ai_tool(self, sessione: Any, chiamate: list) -> None:
+        # Insieme, non in fila: `gather` le avvia tutte e aspetta la piu'
+        # lenta. E conserva l'ordine, che e' quello che Gemini si aspetta di
+        # ritrovare in `send_tool_response`.
+        try:
+            risposte = await asyncio.gather(*(self._tool_in_corsia(fc) for fc in chiamate))
+        finally:
+            for fc in chiamate:
+                self._tool_in_volo.discard(fc.id)
+        valide = [r for r in risposte if r.id not in self._tool_annullati]
+        for r in risposte:
+            self._tool_annullati.discard(r.id)
+        if not valide:
+            return
+        if sessione is not self.session:
+            # La connessione e' cambiata mentre il tool girava: la chiamata
+            # apparteneva alla sessione di prima, e quella nuova non la
+            # aspetta.
+            print(f"[VOID] ⚠️  Risposta di {[r.name for r in valide]} persa: la sessione e' cambiata")
+            return
+        try:
+            await sessione.send_tool_response(function_responses=valide)
+        except Exception as e:
+            # Qui non si fa cadere niente: se la connessione e' morta se ne
+            # accorge il ciclo di ricezione, che la riapre.
+            print(f"[VOID] ⚠️  Risposta ai tool non consegnata: {type(e).__name__}: {e}")
+
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
@@ -3084,17 +3151,11 @@ class VoidLive:
                                     self.ui.stop_camera_stream()
                                 in_sottofondo(_cam_close(), "chiusura-camera")
                     if response.tool_call:
-                        # Insieme, non in fila: `gather` le avvia tutte e
-                        # aspetta la piu' lenta. E conserva l'ordine, che
-                        # e' quello che Gemini si aspetta di ritrovare in
-                        # `send_tool_response`.
-                        fn_responses = await asyncio.gather(
-                            *(self._tool_in_corsia(fc)
-                              for fc in response.tool_call.function_calls or [])
-                        )
-                        await self.session.send_tool_response(
-                            function_responses=list(fn_responses)
-                        )
+                        # In un compito a parte, non qui: vedi _avvia_tool.
+                        self._avvia_tool(response.tool_call.function_calls or [])
+
+                    if response.tool_call_cancellation:
+                        self._annulla_tool(response.tool_call_cancellation.ids or [])
         except Exception as e:
             print(f"[VOID] ❌ Recv: {e}")
             traceback.print_exc()
