@@ -92,6 +92,14 @@ _KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
 TENTATIVI_MAX = 5
 FINESTRA_TENTATIVI_S = 600.0
 
+# ── Quanto vale un accesso ────────────────────────────────────────────────────
+# I token non scadevano mai: uno copiato (viaggia in chiaro in HTTP) apriva
+# la dashboard fino al riavvio di V.O.I.D., cioe' per giorni. Adesso quello
+# di sessione vale una giornata d'uso, e quello del telefono associato col
+# QR un mese: poi si rifa' il QR, come si fa la prima volta.
+DURATA_SESSIONE_S = 12 * 3600
+DURATA_DISPOSITIVO_S = 30 * 24 * 3600
+
 # ── AES-256-CBC ───────────────────────────────────────────────────────────────
 _AES_SALT = b'VOID-DASHBOARD-v1'
 
@@ -398,7 +406,7 @@ class DashboardServer:
 
     def __init__(self):
         self._ip                          = _local_ip()
-        self._tokens: set[str]            = set()
+        self._tokens: dict[str, float]    = {}   # token → quando scade
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
         self._clients: set[WebSocket]     = set()
@@ -453,6 +461,32 @@ class DashboardServer:
         except Exception:
             return None
 
+    # ── token ────────────────────────────────────────────────────────────
+
+    def _token_valido(self, tok: str) -> bool:
+        """Vero se il token esiste e non e' scaduto (vedi DURATA_SESSIONE_S)."""
+        scade = self._tokens.get(tok) if tok else None
+        if scade is None:
+            return False
+        if scade <= time.time():
+            self._tokens.pop(tok, None)
+            self._token_keys.pop(tok, None)
+            return False
+        return True
+
+    def _nuovo_token(self, session_key: str) -> str:
+        """Un token di sessione per chi e' appena entrato."""
+        adesso = time.time()
+        # I token scaduti se ne vanno qui, senza un compito apposta.
+        for vecchio in [t for t, scade in self._tokens.items() if scade <= adesso]:
+            self._tokens.pop(vecchio, None)
+            self._token_keys.pop(vecchio, None)
+        tok = secrets.token_urlsafe(32)
+        self._tokens[tok] = adesso + DURATA_SESSIONE_S
+        self._token_keys[tok] = session_key
+        self._aes_key(session_key)                   # pre-derive & cache
+        return tok
+
     # ── tentativi di accesso ─────────────────────────────────────────────
 
     @staticmethod
@@ -505,7 +539,7 @@ class DashboardServer:
 
         def _auth(req: Request) -> bool:
             tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            return bool(tok) and tok in self._tokens
+            return self._token_valido(tok)
 
         # serve CryptoJS from local cache, fallback to CDN redirect
         @app.get("/static/crypto.js")
@@ -541,10 +575,7 @@ class DashboardServer:
             now     = time.time()
             if entered in self._pending_keys and self._pending_keys[entered] > now:
                 del self._pending_keys[entered]          # one-time use
-                tok = secrets.token_urlsafe(32)
-                self._tokens.add(tok)
-                self._token_keys[tok] = entered
-                self._aes_key(entered)                   # pre-derive & cache
+                tok = self._nuovo_token(entered)
                 if self._connect_callback:
                     self._connect_callback()
                 in_sottofondo(self.broadcast(
@@ -577,12 +608,10 @@ class DashboardServer:
 </div></body></html>""")
 
             del self._pending_keys[key]
-            tok     = secrets.token_urlsafe(32)
+            tok     = self._nuovo_token(key)
             dev_tok = secrets.token_urlsafe(32)
-            self._tokens.add(tok)
-            self._token_keys[tok] = key
-            self._aes_key(key)
-            self._device_sessions[dev_tok] = {"session_key": key}
+            self._device_sessions[dev_tok] = {"session_key": key,
+                                              "scade": now + DURATA_DISPOSITIVO_S}
 
             if self._connect_callback:
                 self._connect_callback()
@@ -621,11 +650,12 @@ class DashboardServer:
             if not dev_tok or dev_tok not in self._device_sessions:
                 self._tentativo_sbagliato(ip)
                 return JSONResponse({"ok": False}, status_code=401)
+            if self._device_sessions[dev_tok].get("scade", 0.0) <= time.time():
+                # Scaduto: il telefono torna al modulo e si rifa' il QR.
+                del self._device_sessions[dev_tok]
+                return JSONResponse({"ok": False}, status_code=401)
             session_key = self._device_sessions[dev_tok]["session_key"]
-            tok = secrets.token_urlsafe(32)
-            self._tokens.add(tok)
-            self._token_keys[tok] = session_key
-            self._aes_key(session_key)
+            tok = self._nuovo_token(session_key)
             if self._connect_callback:
                 self._connect_callback()
             in_sottofondo(self.broadcast(
@@ -674,7 +704,7 @@ class DashboardServer:
         @app.websocket("/ws/phone-audio")
         async def phone_audio_ws(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not self._token_valido(tok):
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
@@ -777,7 +807,7 @@ class DashboardServer:
         async def download_file(filename: str, token: str = ""):
             # Auth via query param — browser <a download> can't send custom headers
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not self._token_valido(tok):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             safe = re.sub(r'[/\\]', '', filename)
             path = self._uploads_dir / safe
@@ -788,7 +818,7 @@ class DashboardServer:
         @app.websocket("/ws")
         async def ws_ep(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not self._token_valido(tok):
                 await websocket.close(code=4001)
                 return
             await websocket.accept()

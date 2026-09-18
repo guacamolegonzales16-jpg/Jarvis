@@ -88,5 +88,36 @@ check("i token del dispositivo inventati contano come tentativi",
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nGli accessi scadono")
+# ══════════════════════════════════════════════════════════════════════
+srv, web = nuovo()
+chiave = srv.new_key()
+r = web.get(f"/auto-login?key={chiave}")
+check("il QR fa entrare", "Connecting to V.O.I.D." in r.text)
+tok = next(iter(srv._tokens))
+dev = next(iter(srv._device_sessions))
+testa = {"Authorization": f"Bearer {tok}"}
+check("il token appena dato vale", web.get("/api/files", headers=testa).status_code == 200)
+check("e dura una giornata d'uso",
+      abs(srv._tokens[tok] - (S.time.time() + S.DURATA_SESSIONE_S)) < 5)
+
+srv._tokens[tok] = S.time.time() - 1                 # scaduto
+check("un token scaduto non apre piu' le API", web.get("/api/files", headers=testa).status_code == 401)
+check("e se ne va", tok not in srv._tokens and tok not in srv._token_keys)
+try:
+    with web.websocket_connect(f"/ws?token={tok}") as ws:
+        ws.receive_json()
+    check("un token scaduto non apre il WebSocket", False)
+except Exception:
+    check("un token scaduto non apre il WebSocket", True)
+
+r = web.post("/api/device-login", json={"device_token": dev})
+check("il telefono associato rientra da solo", r.status_code == 200 and r.json().get("ok") is True)
+srv._device_sessions[dev]["scade"] = S.time.time() - 1
+r = web.post("/api/device-login", json={"device_token": dev})
+check("dopo un mese no: si rifa' il QR", r.status_code == 401 and dev not in srv._device_sessions)
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
