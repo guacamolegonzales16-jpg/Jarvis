@@ -1,0 +1,130 @@
+"""
+test_ottimizzazioni.py
+-----------------------
+Le prove delle ottimizzazioni del branch "optimization": che ognuna faccia
+quello che dice, e che non si porti via niente di quello che c'era.
+
+I numeri (quanto si guadagna) stanno in bench/; qui ci sono i
+comportamenti, quelli che una modifica futura potrebbe rompere senza che
+nessuno se ne accorga.
+
+Uso:
+    python test_ottimizzazioni.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import threading
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from core.console import assicura_utf8  # noqa: E402
+
+assicura_utf8()
+
+app = QApplication.instance() or QApplication(sys.argv)
+
+ok = fail = 0
+
+
+def check(label: str, cond: bool, extra: str = "") -> None:
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\nStato dell'HUD: si manda solo quando cambia")
+# ══════════════════════════════════════════════════════════════════════
+import ui as U  # noqa: E402
+
+win = U.MainWindow()
+emessi: list[str] = []
+win._state_sig.connect(lambda s: emessi.append(s))
+
+for st in ["SPEAKING"] * 20:
+    win.chiedi_stato(st)
+check("venti SPEAKING di fila diventano un segnale solo", emessi == ["SPEAKING"], str(emessi))
+
+emessi.clear()
+for st in ["SPEAKING", "THINKING", "SPEAKING", "LISTENING", "LISTENING"]:
+    win.chiedi_stato(st)
+check("i cambi veri passano tutti, in ordine",
+      emessi == ["THINKING", "SPEAKING", "LISTENING"], str(emessi))
+
+# Il caso che confrontare con lo stato APPLICATO sbaglierebbe: il segnale
+# per SPEAKING e' in coda, e intanto si chiede di nuovo LISTENING.
+emessi.clear()
+win._stato_chiesto = "LISTENING"
+win._state = "LISTENING"
+win.chiedi_stato("SPEAKING")
+win.chiedi_stato("LISTENING")
+check("uno stato in coda non fa saltare quello dopo",
+      emessi == ["SPEAKING", "LISTENING"], str(emessi))
+
+# _on_setup_done applica LISTENING direttamente, senza segnale: deve
+# lasciare lo stato chiesto allineato, o il SPEAKING dopo verrebbe saltato.
+# Scrive la configurazione: la si manda in una cartella temporanea.
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+_tmp = Path(tempfile.mkdtemp())
+_veri = U.CONFIG_DIR, U.API_FILE
+U.CONFIG_DIR, U.API_FILE = _tmp, _tmp / "api_keys.json"
+try:
+    win.chiedi_stato("SPEAKING")
+    win._on_setup_done("chiave-finta", "windows")
+    emessi.clear()
+    win.chiedi_stato("SPEAKING")
+    check("dopo la schermata iniziale SPEAKING passa ancora", emessi == ["SPEAKING"], str(emessi))
+finally:
+    U.CONFIG_DIR, U.API_FILE = _veri
+
+# Lo stato arriva davvero alla finestra (la facciata passa da chiedi_stato).
+vui = U.VoidUI.__new__(U.VoidUI)
+vui._win = win
+win._state = "?"
+vui.set_state("THINKING")
+app.processEvents()
+check("VoidUI.set_state arriva a _apply_state", win._state == "THINKING", win._state)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\nInterruzione da Qt: la esegue il ciclo asyncio")
+# ══════════════════════════════════════════════════════════════════════
+import main as M  # noqa: E402
+
+void = M.VoidLive.__new__(M.VoidLive)
+eseguita_su: list[str] = []
+void.interrupt = lambda: eseguita_su.append(threading.current_thread().name)  # type: ignore[method-assign]
+
+
+async def _giro() -> None:
+    void._loop = asyncio.get_running_loop()
+    t = threading.Thread(target=void._interrupt_da_ui, name="finto-Qt")
+    t.start()
+    t.join()
+    await asyncio.sleep(0.05)
+
+asyncio.run(_giro())
+check("interrupt() gira sul thread del ciclo, non su quello di Qt",
+      eseguita_su == ["MainThread"], str(eseguita_su))
+
+void._loop = None
+eseguita_su.clear()
+void._interrupt_da_ui()
+check("senza ciclo (prima della connessione) si interrompe subito", eseguita_su == ["MainThread"])
+
+
+# ══════════════════════════════════════════════════════════════════════
+print(f"\n{ok} superati, {fail} falliti")
+sys.exit(1 if fail else 0)

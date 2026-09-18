@@ -1328,6 +1328,9 @@ class MainWindow(QMainWindow):
         self._clock_timer.start(1000)
         self._tick_clock()
 
+        # L'ultimo stato chiesto dal thread di VoidLive: vedi chiedi_stato().
+        self._stato_lucchetto = threading.Lock()
+        self._stato_chiesto = "DORMANT"
         self._apply_state("DORMANT")
         self._prompt.setFocus()
 
@@ -1525,6 +1528,24 @@ class MainWindow(QMainWindow):
         )
         self._status.setText(f"·  {label}")
         self._volto.set_stato(label)
+
+    def chiedi_stato(self, state: str) -> None:
+        """Da qualunque thread: manda lo stato alla finestra, se e' cambiato.
+
+        Durante una risposta VoidLive ridice "SPEAKING" a ogni blocco di
+        voce, venti volte al secondo (bench/ciclo.py segnali: 81 cambi in
+        4 s di voce), e ogni volta Qt rifaceva _apply_state, setStyleSheet
+        compreso. Si confronta con l'ultimo stato CHIESTO, non con quello
+        applicato: fra la richiesta e l'applicazione il segnale e' in coda,
+        e confrontare con lo stato vecchio farebbe saltare uno stato vero.
+        Il lucchetto tiene insieme il confronto e l'invio, cosi' l'ordine
+        dei segnali in coda e' lo stesso delle richieste.
+        """
+        with self._stato_lucchetto:
+            if state == self._stato_chiesto:
+                return
+            self._stato_chiesto = state
+            self._state_sig.emit(state)
 
     def _sfera_mesh(self) -> tuple[float, float, float]:
         """Centro e raggio della massa, in pixel del riquadro del volto.
@@ -1751,6 +1772,8 @@ class MainWindow(QMainWindow):
         )
         self._ready = True
         self._setup_veil.hide()
+        with self._stato_lucchetto:
+            self._stato_chiesto = "LISTENING"
         self._apply_state("LISTENING")
         self._append_log(f"SYS: Inizializzato. OS={os_name.upper()}.")
         self._prompt.setFocus()
@@ -1841,7 +1864,7 @@ class VoidUI:
         self._win._metrics_sig.emit(misure)
 
     def set_state(self, state: str):
-        self._win._state_sig.emit(state)
+        self._win.chiedi_stato(state)
 
     def mostra_volto(self, acceso: bool) -> None:
         """Thread-safe: accende o spegne il volto della modalità umana."""
