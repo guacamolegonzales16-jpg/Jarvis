@@ -2033,7 +2033,7 @@ class VoidLive:
             # La compressione del contesto (finestra scorrevole) e' stata
             # provata e lasciata fuori: con lei 2 su 4, e nelle prove non
             # portava niente in cambio.
-            session_resumption=types.SessionResumptionConfig(handle=self._handle_ripresa),
+            session_resumption=types.SessionResumptionConfig(handle=getattr(self, "_handle_ripresa", None)),
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
