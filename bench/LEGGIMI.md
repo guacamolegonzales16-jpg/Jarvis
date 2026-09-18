@@ -16,7 +16,9 @@ la stessa porta della dashboard.
 
 | Cosa misura | Comando | Quanto dura | Costa quota Gemini? |
 |---|---|---|---|
-| Avvio, fase per fase | `.venv\Scripts\python.exe bench\avvio.py` | 1 min | no |
+| **Avvio vero, dal lancio a "Connected"** (e prova che parte) | `.venv\Scripts\python.exe bench\avvio_reale.py` | 1 min | pochissimo |
+| Avvio, fase per fase (dove va il tempo) | `.venv\Scripts\python.exe bench\avvio.py` | 1 min | no |
+| Blocchi del ciclo, pool pieno, riconnessione, richiamo | `.venv\Scripts\python.exe bench\ciclo.py` | 6 min | no |
 | Avvio con la connessione Live | `.venv\Scripts\python.exe bench\avvio.py --rete` | 1 min | pochissimo (apre e chiude) |
 | Ritardo della scheda audio (fa dei fischi!) | `.venv\Scripts\python.exe bench\audio.py` | 30 s | no |
 | Fluidità dell'HUD (apre la finestra) | `.venv\Scripts\python.exe bench\hud.py` | 1 min | no |
@@ -26,6 +28,8 @@ la stessa porta della dashboard.
 | 5 minuti di conversazione | `.venv\Scripts\python.exe bench\conversazione.py --minuti 5 --senza-ricerca` | 6 min | sì, ~35 turni |
 | A riposo col microfono vero | `.venv\Scripts\python.exe bench\conversazione.py --riposo 120 --mic-vero` | 2 min | quasi niente |
 | Perdite di memoria (sessione finta) | `.venv\Scripts\python.exe bench\perdite.py --minuti 6` | 7 min | no |
+| Un tool lento: V.O.I.D. ascolta ancora? | `.venv\Scripts\python.exe bench\conversazione.py --tool-lento 70` | 2 min | sì, 2 turni |
+| La conversazione sopravvive a una caduta? | `.venv\Scripts\python.exe bench\conversazione.py --ripresa` | 1 min | sì, 2 turni |
 
 Alla fine ogni script stampa una tabella e il percorso del file JSON.
 
@@ -44,9 +48,18 @@ Alla fine ogni script stampa una tabella e il percorso del file JSON.
 
 ## Cose da sapere
 
-- `--senza-ricerca` finge che la ricerca web risponda "non disponibile": va
-  usato solo quando la ricerca si pianta, e il JSON lo dichiara
+- `--senza-ricerca` finge che la ricerca web risponda "non disponibile": serve
+  a misurare la voce senza i 20-30 s di una ricerca, e il JSON lo dichiara
   (`web_search_finta: true`).
+- `--ripresa` spegne diario e memoria nel prompt (e il tool `conversazioni`):
+  il numero detto prima della caduta deve poter tornare solo dalla sessione.
+  `--senza-ripresa` fa la stessa prova ignorando l'handle, per confronto.
+- `--ragionamento MINIMAL` (o LOW, MEDIUM, HIGH) prova un altro livello di
+  ragionamento della sessione Live, solo nel banco.
+- Prima di confrontare due numeri dell'avvio, rifai la misura "prima" subito
+  prima di quella "dopo": fra una sessione e l'altra la rete cambia di
+  centinaia di millisecondi (lo stesso codice ha fatto 5,2 s al mattino e
+  4,2 s la sera).
 - La voce del microfono finto è quella italiana di Windows (Microsoft Elsa):
   più pulita di una vera, quindi i numeri sulle interruzioni a voce sono
   indicativi.
