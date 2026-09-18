@@ -2161,7 +2161,10 @@ class VoidLive:
                 testo_da_scrivere = args.get("testo", "")
                 result = await loop.run_in_executor(None, lambda: digita_testo(testo_da_scrivere))
             elif name == "get_detailed_diagnostics":
-             info_sistema = get_detailed_diagnostics()
+             # Lancia PowerShell e aspetta WMI: da un terzo di secondo a
+             # quasi uno (bench/ciclo.py diagnostica: 688 ms). Chiamata qui
+             # dentro fermava il ciclo, cioe' la voce e il microfono.
+             info_sistema = await loop.run_in_executor(None, get_detailed_diagnostics)
              return types.FunctionResponse(
                 id=fc.id, name=name,
                 response={"result": info_sistema}
