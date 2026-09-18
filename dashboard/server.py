@@ -81,6 +81,17 @@ def _get_gemini_key() -> str | None:
 _KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
               if c not in ('O', 'I', 'L', '0', '1')]
 
+# ── Tentativi di accesso ──────────────────────────────────────────────────────
+# La chiave d'accesso e' di sei caratteri su trentuno: 887 milioni di
+# combinazioni. Tante per chi prova a mano, poche per un programma che ne
+# prova migliaia al secondo dalla stessa rete nei dieci minuti in cui la
+# chiave vale. Prima i tentativi erano illimitati; adesso un indirizzo che
+# sbaglia TENTATIVI_MAX volte in FINESTRA_TENTATIVI_S resta fuori fino a
+# quando i tentativi vecchi escono dalla finestra — anche con la chiave
+# giusta, o gli basterebbe insistere.
+TENTATIVI_MAX = 5
+FINESTRA_TENTATIVI_S = 600.0
+
 # ── AES-256-CBC ───────────────────────────────────────────────────────────────
 _AES_SALT = b'VOID-DASHBOARD-v1'
 
@@ -396,6 +407,7 @@ class DashboardServer:
         self._wake_callback               = None
         self._connect_callback            = None
         self._pending_keys: dict[str, float] = {}
+        self._sbagliati: dict[str, list[float]] = {}   # indirizzo → tentativi sbagliati
         self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
         self._uploads_dir                 = UPLOADS_DIR
@@ -440,6 +452,29 @@ class DashboardServer:
             return _decrypt_cbc(self._aes_key(sk), enc_b64)
         except Exception:
             return None
+
+    # ── tentativi di accesso ─────────────────────────────────────────────
+
+    @staticmethod
+    def _indirizzo(req: "Request") -> str:
+        return req.client.host if req.client else "?"
+
+    def _troppi_tentativi(self, ip: str) -> bool:
+        """Vero se `ip` ha sbagliato troppe volte di recente (vedi TENTATIVI_MAX)."""
+        adesso = time.time()
+        recenti = [t for t in self._sbagliati.get(ip, []) if adesso - t < FINESTRA_TENTATIVI_S]
+        if recenti:
+            self._sbagliati[ip] = recenti
+        else:
+            self._sbagliati.pop(ip, None)
+        return len(recenti) >= TENTATIVI_MAX
+
+    def _tentativo_sbagliato(self, ip: str) -> None:
+        if len(self._sbagliati) > 1000:          # non deve crescere senza fine
+            self._sbagliati.clear()
+        self._sbagliati.setdefault(ip, []).append(time.time())
+        print(f"[Dashboard] Accesso rifiutato da {ip} "
+              f"({len(self._sbagliati[ip])}/{TENTATIVI_MAX} in {FINESTRA_TENTATIVI_S / 60:.0f} min)")
 
     # ── callbacks ────────────────────────────────────────────────────────
 
@@ -497,6 +532,10 @@ class DashboardServer:
 
         @app.post("/login")
         async def login(req: Request):
+            ip = self._indirizzo(req)
+            if self._troppi_tentativi(ip):
+                return JSONResponse({"ok": False, "error": "Troppi tentativi: riprova fra qualche minuto"},
+                                    status_code=429)
             body    = await req.json()
             entered = str(body.get("pin", "")).strip().upper()
             now     = time.time()
@@ -513,14 +552,19 @@ class DashboardServer:
                 ))
                 # Bearer token in response body — no cookies needed (works on any browser/HTTP)
                 return JSONResponse({"ok": True, "token": tok})
+            self._tentativo_sbagliato(ip)
             return JSONResponse({"ok": False, "error": "Invalid or expired key"},
                                 status_code=401)
 
         @app.get("/auto-login")
-        async def auto_login(key: str = ""):
+        async def auto_login(req: Request, key: str = ""):
             """QR code target — validates one-time key, creates session, redirects phone."""
             now = time.time()
-            if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
+            ip = self._indirizzo(req)
+            troppi = self._troppi_tentativi(ip)
+            if troppi or not key or key not in self._pending_keys or self._pending_keys[key] <= now:
+                if not troppi:
+                    self._tentativo_sbagliato(ip)
                 return HTMLResponse("""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
 <style>
@@ -566,12 +610,16 @@ class DashboardServer:
         @app.post("/api/device-login")
         async def device_login_ep(req: Request):
             """Return a fresh auth token for a previously paired device token."""
+            ip = self._indirizzo(req)
+            if self._troppi_tentativi(ip):
+                return JSONResponse({"ok": False}, status_code=429)
             try:
                 body = await req.json()
             except Exception:
                 return JSONResponse({"ok": False}, status_code=400)
             dev_tok = (body.get("device_token") or "").strip()
             if not dev_tok or dev_tok not in self._device_sessions:
+                self._tentativo_sbagliato(ip)
                 return JSONResponse({"ok": False}, status_code=401)
             session_key = self._device_sessions[dev_tok]["session_key"]
             tok = secrets.token_urlsafe(32)
