@@ -2219,9 +2219,13 @@ class VoidLive:
                 result = await loop.run_in_executor(None, lambda: controlla_musica(comando))
             elif name == "browser_control":
                 # playwright costa 217 ms all'avvio e serve solo a chi
-                # pilota un browser: si importa al primo uso.
-                from actions.browser_control import browser_control
-                r = await loop.run_in_executor(None, lambda: browser_control(parameters=args, player=self.ui))
+                # pilota un browser: si importa al primo uso. E nel thread
+                # del tool, non qui: un import fatto nel ciclo lo ferma
+                # tutto, voce compresa, finche' non e' finito.
+                def _browser():
+                    from actions.browser_control import browser_control
+                    return browser_control(parameters=args, player=self.ui)
+                r = await loop.run_in_executor(None, _browser)
                 result = r or "Done."
 
             elif name == "leggi_appunti":
@@ -2487,9 +2491,13 @@ class VoidLive:
             elif name == "matematica":
                 # sympy costa fra 540 e 890 ms all'avvio, ed e' la voce
                 # piu' pesante di tutte dopo google.genai. Serve solo
-                # quando si calcola davvero: si importa al primo conto.
-                from actions.matematica import matematica
-                r = await loop.run_in_executor(None, lambda: matematica(parameters=args, player=self.ui))
+                # quando si calcola davvero: si importa al primo conto,
+                # nel thread del tool. Fatto qui, nel ciclo, fermava la
+                # voce per mezzo secondo (bench/ciclo.py matematica).
+                def _calcola():
+                    from actions.matematica import matematica
+                    return matematica(parameters=args, player=self.ui)
+                r = await loop.run_in_executor(None, _calcola)
                 result = r or "Done."
 
             elif name == "conversazioni":
