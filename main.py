@@ -1665,13 +1665,12 @@ class VoidLive:
         # Richiamo vocale: finche' _armed_until e' nel passato il microfono
         # non arriva a Gemini, quindi V.O.I.D. non puo' reagire a nulla di
         # quello che si dice. Si sveglia solo sentendo il proprio nome.
-        try:
-            self._wake = WakeWordDetector(SEND_SAMPLE_RATE)
-            print("[VOID] 👂 Richiamo vocale attivo: di' \"ok void\"")
-        except WakeWordUnavailable as e:
-            self._wake = None
-            print(f"[VOID] ⚠️  Richiamo vocale non disponibile: {e}")
-            print("[VOID]    Senza richiamo l'ascolto resta sempre aperto.")
+        #
+        # Il modello si carica in un thread (vedi _carica_richiamo): sono
+        # 410 ms che stavano davanti alla connessione a Gemini.
+        self._wake: WakeWordDetector | None = None
+        self._richiamo_pronto = threading.Event()
+        threading.Thread(target=self._carica_richiamo, daemon=True, name="richiamo").start()
         self._armed_until = 0.0
 
         # Vero da quando l'utente chiama fino a quando l'ascolto si chiude
@@ -1711,6 +1710,23 @@ class VoidLive:
         # La frase dell'utente nel turno in corso: serve a riconoscere un
         # turno fatto solo del richiamo (vedi _e_solo_richiamo).
         self._ascoltato_ora = ""
+
+    def _carica_richiamo(self) -> None:
+        """Carica il riconoscitore del richiamo, fuori dal percorso dell'avvio.
+
+        Finche' non e' pronto V.O.I.D. resta dormiente (vedi _is_armed): un
+        richiamo assente vorrebbe dire "ascolto sempre aperto", e per quel
+        mezzo secondo il microfono andrebbe a Gemini senza che nessuno
+        l'abbia chiamato.
+        """
+        try:
+            self._wake = WakeWordDetector(SEND_SAMPLE_RATE)
+            print("[VOID] 👂 Richiamo vocale attivo: di' \"ok void\"")
+        except WakeWordUnavailable as e:
+            print(f"[VOID] ⚠️  Richiamo vocale non disponibile: {e}")
+            print("[VOID]    Senza richiamo l'ascolto resta sempre aperto.")
+        finally:
+            self._richiamo_pronto.set()
 
     def _make_remote_key(self):
         """Called from Qt main thread when user presses Remote Control."""
@@ -2873,7 +2889,13 @@ class VoidLive:
         Senza riconoscitore disponibile l'ascolto resta sempre aperto: e'
         preferibile un assistente troppo attento a uno sordo.
         """
-        if self._wake is None or self._umano:
+        if self._umano:
+            return True
+        # Richiamo ancora in caricamento: dormiente, non "sempre aperto".
+        pronto = getattr(self, "_richiamo_pronto", None)
+        if pronto is not None and not pronto.is_set():
+            return False
+        if self._wake is None:
             return True
         return time.monotonic() < self._armed_until
 

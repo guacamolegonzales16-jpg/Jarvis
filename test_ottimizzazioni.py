@@ -466,6 +466,28 @@ finally:
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nRichiamo caricato in parallelo: nel frattempo V.O.I.D. dorme")
+# ══════════════════════════════════════════════════════════════════════
+v11 = M.VoidLive.__new__(M.VoidLive)
+v11._umano = False
+v11._wake = None
+v11._armed_until = 0.0
+v11._richiamo_pronto = threading.Event()
+check("richiamo in caricamento: dormiente, non 'sempre aperto'", v11._is_armed() is False)
+v11._umano = True
+check("in modalita' umana l'ascolto resta aperto comunque", v11._is_armed() is True)
+v11._umano = False
+v11._richiamo_pronto.set()
+check("richiamo non disponibile (caricamento finito, niente modello): sempre aperto come prima",
+      v11._is_armed() is True)
+v12 = M.VoidLive.__new__(M.VoidLive)
+v12._umano = False
+v12._wake = None
+v12._armed_until = 0.0
+check("senza l'evento (VoidLive costruito dalle prove) vale il comportamento di prima", v12._is_armed() is True)
+
+
+# ══════════════════════════════════════════════════════════════════════
 print("\nRichiamo: reset() da un altro thread non entra nel riconoscitore")
 # ══════════════════════════════════════════════════════════════════════
 from core.wake_word import WakeWordDetector, model_present  # noqa: E402

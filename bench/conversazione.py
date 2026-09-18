@@ -886,7 +886,12 @@ def main() -> int:
 
         void = M.VoidLive(ui)
         if mic is not None:
-            void._wake = None                 # niente richiamo: ascolto sempre aperto
+            # Niente richiamo: ascolto sempre aperto. Il modello si carica
+            # in un thread: si aspetta che abbia finito, o lo rimetterebbe.
+            pronto = getattr(void, "_richiamo_pronto", None)
+            if pronto is not None:
+                pronto.wait(15)
+            void._wake = None
         lente = CallbackLente(20.0)
         lente.aggancia()
         loop_lag = RitardoLoop()
