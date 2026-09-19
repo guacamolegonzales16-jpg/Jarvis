@@ -1,0 +1,54 @@
+{
+  "_come_si_compila": [
+    "Un libro per voce. 'titolo' e 'sottotitolo' sono ESATTAMENTE le due righe scritte sotto la copertina nella libreria dell'app: V.O.I.D. clicca il pulsante del libro il cui titolo coincide, non 'quello che sembra di matematica'.",
+    "'app' e' il lettore dove sta: 'laz' (laZ Ebook, Zanichelli) o 'bsmart' (myBSmart).",
+    "'alias' sono i nomi con cui lo chiami a voce. Un alias deve stare su UN libro solo: se lo stesso nome vale per due libri, V.O.I.D. chiede quale.",
+    "'pagine' = [prima, ultima] numero stampato: facoltativo, serve a scegliere fra due volumi quando la consegna dice la pagina, e a fermarsi subito se la pagina non e' in quel libro. null = non si sa.",
+    "'isbn' e' facoltativo: si usa solo nei messaggi, per riconoscerlo."
+  ],
+  "libri": [
+    {
+      "id": "matematica_blu_2",
+      "titolo": "Matematica multimediale.blu",
+      "sottotitolo": "Volume 2 con Tutor",
+      "materia": "matematica",
+      "app": "laz",
+      "alias": ["matematica", "mate", "libro di matematica", "matematica 2", "mate 2", "matematica volume 2",
+                "matematica blu 2", "matematica blu", "matematica blu volume 2", "matematica multimediale blu 2", "libro blu", "volume 2"],
+      "pagine": null,
+      "isbn": ""
+    },
+    {
+      "id": "matematica_blu_1",
+      "titolo": "Matematica multimediale.blu",
+      "sottotitolo": "Volume 1 con Tutor",
+      "materia": "matematica",
+      "app": "laz",
+      "alias": ["matematica 1", "mate 1", "matematica volume 1", "matematica blu 1", "matematica blu volume 1",
+                "matematica multimediale blu 1", "volume 1"],
+      "pagine": null,
+      "isbn": ""
+    },
+    {
+      "id": "biologia_azzurro",
+      "titolo": "Biologia.azzurro",
+      "sottotitolo": "Ecologia, biodiversità, cellula",
+      "materia": "biologia",
+      "app": "laz",
+      "alias": ["biologia", "bio", "libro di biologia", "biologia azzurro"],
+      "pagine": null,
+      "isbn": ""
+    },
+    {
+      "id": "scienza_pianeta_terra",
+      "titolo": "La scienza del pianeta Terra",
+      "sottotitolo": "Astronomia - Sistema Terra",
+      "materia": "scienze della terra",
+      "app": "laz",
+      "alias": ["scienze della terra", "astronomia", "geografia astronomica", "la scienza del pianeta terra",
+                "pianeta terra"],
+      "pagine": null,
+      "isbn": ""
+    }
+  ]
+}

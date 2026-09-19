@@ -38,6 +38,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
+from actions.lettore_libri import Tempi, misura
+from actions.libri import Libro, LibriError
+from actions.libri import scegli as scegli_libro
 from actions.riassunto import ModelliOccupati, QuotaFinita, RiassuntoError, genera
 
 # Oltre questi esercizi in una volta sola, e' un capitolo e non un compito:
@@ -77,7 +80,11 @@ PAUSA_PRIMA_DEI_RIMANDATI_S = 45.0
 # risultato verificato e coincidente con quello stampato sul libro. Prima:
 # dieci minuti e nessun file.
 ESERCIZI_PER_RICHIESTA = 3
-LAVORI_IN_PARALLELO = 3
+# Quattro alla volta (erano tre): le richieste di scrittura aspettano
+# Gemini, non la CPU, e con due pagine lette insieme la quarta corsia
+# evita che l'ultimo gruppo aspetti in coda. Piu' di quattro la quota
+# gratuita non le regge: arrivano i 429 dei troppi al minuto.
+LAVORI_IN_PARALLELO = 4
 
 
 def _paziente(chiedi: Callable[[], str]) -> str:
@@ -640,7 +647,7 @@ def nome_file(materia: str, giorno: date | None, cartella: Path) -> Path:
 
 
 def scrivi_documento(esercizi: list[Esercizio], materia: str, consegna: str,
-                     giorno: date | None, cartella: Path | None = None) -> Path:
+                     giorno: date | None, cartella: Path | None = None, libro: str = "") -> Path:
     from docx import Document
     from docx.shared import Pt, RGBColor
 
@@ -653,6 +660,12 @@ def scrivi_documento(esercizi: list[Esercizio], materia: str, consegna: str,
         p = doc.add_paragraph()
         p.add_run("Consegna: ").bold = True
         p.add_run(consegna)
+    if libro:
+        # Da quale libro: chi ricopia deve poter vedere a colpo d'occhio
+        # che e' il volume giusto.
+        p = doc.add_paragraph()
+        p.add_run("Libro: ").bold = True
+        p.add_run(libro)
 
     def nota(testo: str, colore: RGBColor) -> None:
         run = doc.add_paragraph().add_run(testo)
@@ -738,10 +751,11 @@ def _maiuscola(testo: str) -> str:
 
 
 def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str,
-                   motore: str = "gemini") -> tuple[list[Esercizio], bool]:
+                   motore: str = "gemini", tempi: Tempi | None = None) -> tuple[list[Esercizio], bool]:
     """(quelli da riprovare, se il motivo e' il modello pieno)."""
     try:
-        return scrivi_soluzioni(gruppo, materia, indicazioni, motore), False
+        with misura(tempi, f"risoluzione es. {', '.join(e.numero for e in gruppo)}"):
+            return scrivi_soluzioni(gruppo, materia, indicazioni, motore), False
     except QuotaFinita as e:
         for es in gruppo:
             es.problema = (_QUOTA_FINITA if motore == "gemini"
@@ -755,23 +769,37 @@ def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str,
 
 
 def _leggi_e_calcola(png: bytes, pagina: int, numeri: list[str], accanto: tuple[int, bytes] | None,
-                     materia: str, indicazioni: str, motore: str = "gemini") -> dict[str, Esercizio]:
+                     materia: str, indicazioni: str, motore: str = "gemini",
+                     tempi: Tempi | None = None) -> dict[str, Esercizio]:
     """Nel lavoro in parallelo: lettura, e subito i conti di chi e' stato letto."""
-    trovati = leggi_esercizi(png, pagina, numeri, accanto, motore)
+    with misura(tempi, f"lettura esercizi pag {pagina}"):
+        trovati = leggi_esercizi(png, pagina, numeri, accanto, motore)
     for es in trovati.values():
         if es.conti is None:
             try:
-                es.conti = pianifica(es, materia, indicazioni, motore)
+                with misura(tempi, f"piano dei conti es. {es.numero}"):
+                    es.conti = pianifica(es, materia, indicazioni, motore)
             except (RiassuntoError, CompitiError):
                 es.conti = []
-        calcola_esercizio(es)
+        with misura(tempi, "calcolo simbolico (matematica)"):
+            calcola_esercizio(es)
     return trovati
 
 
 def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: Fotografo,
            cartella: Path | None = None, avanzamento: Callable[[str], None] | None = None,
-           motore: str = "gemini") -> tuple[Path, str]:
+           motore: str = "gemini", tempi: Tempi | None = None,
+           a_voce: Callable[[str], None] | None = None, fermati: threading.Event | None = None,
+           libro: str = "", fine_schermo: Callable[[], object] | None = None) -> tuple[Path, str]:
     """Legge, risolve e scrive. (percorso del file, riassunto da dire).
+
+    `a_voce` riceve i pochi aggiornamenti che V.O.I.D. dice ad alta voce
+    ("esercizi letti", "svolti 3 di 5"); `avanzamento` quelli per il
+    registro. `fermati`, alzato da chi ha smesso di aspettare, ferma il
+    lavoro al passo dopo. `libro` e' il titolo del libro aperto, per il file.
+    `fine_schermo` si chiama quando mouse, tastiera e schermo non servono
+    piu' (le pagine sono fotografate): da li' in poi si aspetta solo il
+    modello, e gli altri strumenti che guidano lo schermo possono partire.
 
     Lo schermo e' uno solo, quindi le pagine si fotografano una alla volta,
     qui; tutto quello che aspetta Gemini invece parte in parallelo appena
@@ -788,6 +816,17 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
     def di(testo: str) -> None:
         if avanzamento is not None:
             avanzamento(testo)
+
+    def dillo(testo: str) -> None:
+        if a_voce is not None:
+            try:
+                a_voce(testo)
+            except Exception as e:  # noqa: BLE001 — un avviso perso non ferma i compiti
+                print(f"[COMPITI] aggiornamento a voce non riuscito: {e}")
+
+    def controlla() -> None:
+        if fermati is not None and fermati.is_set():
+            raise CompitiError("ci stava mettendo troppo e mi sono fermato")
 
     # Le pagine da fotografare. Una pagina dispari chiesta insieme alla pari
     # che le sta accanto si legge con lei: sono gia' sullo stesso schermo.
@@ -809,6 +848,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
         scritture: list[Future[tuple[list[Esercizio], bool]]] = []
 
         def fotografa_e_leggi(pagina: int, cercati: list[tuple[int, str]], prima_volta: bool) -> _Lettura | None:
+            controlla()
             di(f"sfoglio il libro a pagina {pagina}")
             png = fotografa_pagina(pagina)
             if png is None:
@@ -821,7 +861,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                 destra = fotografa_pagina(pagina + 1)
                 accanto = (pagina + 1, destra) if destra is not None else None
             numeri = list(dict.fromkeys(n for _, n in cercati))
-            futuro = pool.submit(_leggi_e_calcola, png, pagina, numeri, accanto, materia, consegna, motore)
+            futuro = pool.submit(_leggi_e_calcola, png, pagina, numeri, accanto, materia, consegna, motore, tempi)
             return futuro, (accanto[0] if accanto else pagina), cercati
 
         def raccogli(letture: list[_Lettura | None]) -> dict[int, list[tuple[int, str]]]:
@@ -841,8 +881,9 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                         letti[(rif_pagina, numero)] = es
                         nuovi.append(es)
                 for gruppo in _gruppi(nuovi):
+                    controlla()
                     di(f"scrivo lo svolgimento di {', '.join(e.numero for e in gruppo)}")
-                    scritture.append(pool.submit(_scrivi_gruppo, gruppo, materia, consegna, motore))
+                    scritture.append(pool.submit(_scrivi_gruppo, gruppo, materia, consegna, motore, tempi))
             return dopo
 
         letture = [fotografa_e_leggi(p, c, prima_volta=True) for p, c in cercati_per_pagina.items()]
@@ -851,11 +892,18 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
         # quella dopo: chi non c'era si cerca li', una volta sola.
         if mancanti:
             raccogli([fotografa_e_leggi(p, c, prima_volta=False) for p, c in mancanti.items()])
+        if fine_schermo is not None:
+            fine_schermo()
+        dillo(f"ho letto {len(letti)} esercizi su {totale}, ora li risolvo")
 
+        svolti = 0
         for futuro in as_completed(scritture):
             da_rifare, pieno = futuro.result()
             rimandati += da_rifare
             gemini_pieno |= pieno
+            svolti = sum(bool(e.svolgimento) for e in letti.values())
+            if svolti < len(letti):
+                dillo(f"svolti {svolti} di {len(letti)}")
 
         # Un gruppo che non si scrive perche' Gemini e' pieno si mette da
         # parte, e si va avanti. Prima l'errore faceva saltare tutto: visto
@@ -868,7 +916,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
             if gemini_pieno:
                 di(f"{nome} è pieno: riprovo fra poco {len(rimandati)} esercizi")
                 time.sleep(PAUSA_PRIMA_DEI_RIMANDATI_S)
-            ancora = [pool.submit(_scrivi_gruppo, g, materia, consegna, motore) for g in _gruppi(rimandati)]
+            ancora = [pool.submit(_scrivi_gruppo, g, materia, consegna, motore, tempi) for g in _gruppi(rimandati)]
             for futuro in as_completed(ancora):
                 da_rifare, pieno = futuro.result()
                 for es in da_rifare:
@@ -885,7 +933,8 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
         r.pagina, n, problema=f"Non l'ho trovato né a pagina {r.pagina} né alla successiva.")
         for r in rif for n in r.numeri]
 
-    percorso = scrivi_documento(esercizi, materia, consegna, giorno, cartella)
+    with misura(tempi, "risposta finale (file Word)"):
+        percorso = scrivi_documento(esercizi, materia, consegna, giorno, cartella, libro)
     fatti = [e for e in esercizi if e.trovato and not e.problema]
     verificati = sum(e.verificato for e in fatti)
     riassunto = f"Ho svolto {len(fatti)} esercizi su {len(esercizi)}"
@@ -923,9 +972,14 @@ class Preparato:
     giorno: date | None
     esercizi: int
     motore: str = "gemini"
+    # Il libro preciso, da config/libri.json (None: libri.json non c'e',
+    # e si cerca "il libro della materia" come prima).
+    libro: Libro | None = None
 
 
 _in_corso = threading.Lock()
+# I tempi dell'ultimo lavoro, per chi li vuole in tabella (bench/compiti_tempi.py).
+ultimi_tempi: Tempi | None = None
 
 
 def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
@@ -1001,7 +1055,18 @@ def prepara(parameters: dict | None) -> Preparato | str:
         return f"In «{consegna}» non trovo pagina e numero degli esercizi."
     if totale > ESERCIZI_MASSIMI:
         return f"Sono {totale} esercizi: troppi per farli in una volta sola. Dimmi quali."
-    return Preparato(materia, consegna, giorno, totale, motore)
+    # Il libro si sceglie qui, prima di toccare lo schermo: se e' ambiguo
+    # si chiede adesso, non dopo aver aperto quello sbagliato.
+    try:
+        scelta = scegli_libro(str(args.get("libro", "") or ""), materia, [r.pagina for r in rif])
+    except LibriError as e:
+        return f"Non posso partire: {e}."
+    if scelta.domanda:
+        return scelta.domanda
+    if scelta.errore:
+        return (f"Non posso partire: {scelta.errore}. Se il libro c'è, va aggiunto a config/libri.json "
+                "con il titolo esatto che si legge nella libreria.")
+    return Preparato(materia, consegna, giorno, totale, motore, scelta.libro)
 
 
 def domanda_modello() -> str:
@@ -1021,19 +1086,32 @@ def domanda_modello() -> str:
             "compiti_libro con gli stessi dati e 'modello' = gemini, claude_sonnet o claude_opus.")
 
 
-def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) -> str:
-    """La parte lenta: sfoglia, risolve, scrive e apre il file. Il riassunto da dire."""
+def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None,
+           a_voce: Callable[[str], None] | None = None, fermati: threading.Event | None = None,
+           fine_schermo: Callable[[], object] | None = None) -> str:
+    """La parte lenta: sfoglia, risolve, scrive e apre il file. Il riassunto da dire.
+
+    `a_voce`: i pochi aggiornamenti da dire ad alta voce mentre lavora.
+    `fermati`: alzato da chi ha smesso di aspettare, ferma il lavoro al
+    passo dopo (un thread non si puo' interrompere da fuori).
+    """
     from actions.lettore_libri import Lettore, LettoreError
 
+    global ultimi_tempi
     if not _in_corso.acquire(blocking=False):
         return "Sto già facendo dei compiti: aspetta che finisca quelli."
+    tempi = ultimi_tempi = Tempi()
     try:
-        percorso, riassunto = svolgi(prep.consegna, prep.materia, prep.giorno,
-                                     Lettore(prep.materia, prep.motore).pagina, avanzamento=avanzamento,
-                                     motore=prep.motore)
+        lettore = Lettore(prep.materia, prep.motore, tempi=tempi, libro=prep.libro, avvisa=a_voce,
+                          fermati=fermati)
+        percorso, riassunto = svolgi(prep.consegna, prep.materia, prep.giorno, lettore.pagina,
+                                     avanzamento=avanzamento, motore=prep.motore, tempi=tempi,
+                                     a_voce=a_voce, fermati=fermati, fine_schermo=fine_schermo,
+                                     libro=prep.libro.nome if prep.libro is not None else "")
         apri_file(percorso)
         return riassunto + " L'ho aperto."
     except (CompitiError, LettoreError, RiassuntoError) as e:
         return f"Non sono riuscito a fare i compiti di {prep.materia}: {str(e).rstrip('.')}."
     finally:
+        print("[COMPITI] tempi per fase:\n" + tempi.tabella(), flush=True)
         _in_corso.release()

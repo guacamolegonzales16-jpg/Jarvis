@@ -30,6 +30,7 @@ la stessa porta della dashboard.
 | Perdite di memoria (sessione finta) | `.venv\Scripts\python.exe bench\perdite.py --minuti 6` | 7 min | no |
 | Un tool lento: V.O.I.D. ascolta ancora? | `.venv\Scripts\python.exe bench\conversazione.py --tool-lento 70` | 2 min | sì, 2 turni |
 | La conversazione sopravvive a una caduta? | `.venv\Scripts\python.exe bench\conversazione.py --ripresa` | 1 min | sì, 2 turni |
+| Compiti fase per fase (**prende mouse e tastiera**, apre laZ Ebook) | `.venv\Scripts\python.exe bench\compiti_tempi.py --consegna "pag 1131 n 491, 496" --giri 2` | 1-2 min | sì, ~4 richieste a giro |
 
 Alla fine ogni script stampa una tabella e il percorso del file JSON.
 

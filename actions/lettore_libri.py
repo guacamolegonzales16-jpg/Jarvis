@@ -44,7 +44,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # ══════════════════════════════════════════════════════════════════════
 #  Le app
@@ -100,6 +100,9 @@ MARGINE_SINISTRO, MARGINE_ALTO = LAZ.margini[:2]
 
 _MATERIE_BSMART = ("italiano", "letteratura", "letterat", "antologia", "epica", "narrativa", "poesia")
 
+# Il campo 'app' di config/libri.json.
+APP_PER_NOME = {"laz": LAZ, "bsmart": BSMART}
+
 
 def app_per_materia(materia: str) -> App:
     """Il lettore dove sta il libro di quella materia.
@@ -138,6 +141,65 @@ CARTELLA_DIAGNOSI = Path(__file__).resolve().parent.parent / ".cache" / "lettore
 
 class LettoreError(RuntimeError):
     """Errore con un messaggio già comprensibile all'utente."""
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  I tempi di ogni fase
+# ══════════════════════════════════════════════════════════════════════
+
+class Tempi:
+    """Quanto dura ogni fase di un lavoro, stampato e tenuto per la tabella.
+
+    "Ci mette troppo" non dice dove: si misura prima di cambiare, e si
+    rimisura dopo. Ogni fase scrive nel log `[COMPITI] fase | durata ms`.
+    Le fasi di Gemini corrono in parallelo in piu' thread, quindi la
+    somma delle righe e' piu' del tempo totale: il totale e' a parte.
+    """
+
+    def __init__(self, etichetta: str = "COMPITI") -> None:
+        import threading
+
+        self.etichetta = etichetta
+        self.righe: list[tuple[str, float]] = []
+        self._lucchetto = threading.Lock()
+        self._inizio = time.perf_counter()
+
+    def fase(self, nome: str) -> Any:
+        from contextlib import contextmanager
+
+        @contextmanager
+        def cronometro() -> Any:
+            inizio = time.perf_counter()
+            try:
+                yield
+            finally:
+                self.segna(nome, (time.perf_counter() - inizio) * 1000)
+
+        return cronometro()
+
+    def segna(self, nome: str, ms: float) -> None:
+        with self._lucchetto:
+            self.righe.append((nome, ms))
+        print(f"[{self.etichetta}] {nome} | {ms:.0f} ms", flush=True)
+
+    def totale_ms(self) -> float:
+        return (time.perf_counter() - self._inizio) * 1000
+
+    def tabella(self) -> str:
+        """Le fasi con lo stesso nome sommate, nell'ordine in cui sono comparse."""
+        somme: dict[str, list[float]] = {}
+        with self._lucchetto:
+            for nome, ms in self.righe:
+                somme.setdefault(nome, []).append(ms)
+        righe = [f"{nome:<34} {len(v):>3}x {sum(v):>9.0f} ms" for nome, v in somme.items()]
+        return "\n".join([*righe, f"{'TOTALE (tempo reale)':<34}      {self.totale_ms():>9.0f} ms"])
+
+
+def misura(tempi: Tempi | None, nome: str) -> Any:
+    """La fase misurata, o niente se nessuno misura."""
+    from contextlib import nullcontext
+
+    return tempi.fase(nome) if tempi is not None else nullcontext()
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -213,6 +275,7 @@ def avvia(app: App = LAZ) -> int:
     h = finestra(app)
     if h is not None:
         return h
+    print(f"[Lettore] apro {app.nome}")
     for modo in app.avvio:
         try:
             if modo.startswith("shell:"):
@@ -231,7 +294,12 @@ def avvia(app: App = LAZ) -> int:
         time.sleep(1.0)
         h = finestra(app)
         if h is not None:
-            time.sleep(3.0)          # il tempo di disegnare la libreria
+            # Il tempo di disegnare la libreria: finche' lo schermo cambia,
+            # non di piu'. Era una pausa fissa di 3 secondi.
+            try:
+                _attendi_calma(h, None, 3.0, app)
+            except LettoreError:
+                time.sleep(1.0)      # non ancora davanti: ci pensa chi chiama
             return h
     raise LettoreError(f"{app.nome} non si è aperta: controlla che sia installata e che tu abbia fatto l'accesso")
 
@@ -570,6 +638,76 @@ un'immagine larga {larga} e alta {alta} pixel. Dimmi:
 _FORMA_SCHERMATA = ('{"schermata": "libreria", "descrizione": "...", "titoli": ["..."], "punto": [640, 480], '
                     '"uscita": null, "etichetta": null}')
 
+# Con il libro preciso (config/libri.json) al modello non si chiede piu'
+# "il libro di matematica": si chiede di LEGGERE tutti i libri, e quale
+# cliccare lo decide il codice confrontando i titoli. Due volumi con lo
+# stesso titolo sono proprio il caso in cui "quello di matematica" non
+# vuol dire niente.
+_ELENCO_LIBRI = """- se e' la libreria: 'libri' = TUTTI i libri visibili. Per ognuno 'titolo' e
+  'sottotitolo' copiati ESATTAMENTE come sono scritti sotto la copertina
+  (il sottotitolo e' la riga piu' piccola sotto il titolo, per esempio
+  "Volume 2 con Tutor"; vuoto se non c'e'), e {dove} del SUO pulsante
+  {pulsante};"""
+
+_ISTRUZIONI_LIBRERIA = """Questa e' la finestra dell'app {app} per i libri digitali. Dimmi:
+""" + _DESCRIZIONE_SCHERMATE + "\n" + _ELENCO_LIBRI + """
+- se e' "altro": 'uscita' = il riquadro, [ymin, xmin, ymax, xmax] in
+  millesimi dell'immagine, del pulsante che chiude l'avviso o riporta alla
+  libreria, ed 'etichetta' la scritta su quel pulsante.
+""" + _REGOLA_USCITA
+
+_ISTRUZIONI_LIBRERIA_PUNTO = """Questa e' la finestra dell'app {app} per i libri digitali,
+un'immagine larga {larga} e alta {alta} pixel. Dimmi:
+""" + _DESCRIZIONE_SCHERMATE + "\n" + _ELENCO_LIBRI + """
+- se e' "altro": 'uscita' = [x, y], il centro del pulsante che chiude
+  l'avviso o riporta alla libreria, ed 'etichetta' la scritta su quel
+  pulsante.
+""" + _REGOLA_USCITA
+
+_FORMA_LIBRERIA = ('{"schermata": "libreria", "descrizione": "...", "libri": [{"titolo": "...", "sottotitolo": '
+                   '"...", "punto": [640, 480]}], "uscita": null, "etichetta": null}')
+
+
+def _schema_libreria(gt: Any) -> Any:
+    riquadro = gt.Schema(type=gt.Type.ARRAY, nullable=True, items=gt.Schema(type=gt.Type.INTEGER))
+    return gt.Schema(type=gt.Type.OBJECT, properties={
+        "schermata": gt.Schema(type=gt.Type.STRING, enum=list(SCHERMATE)),
+        "descrizione": gt.Schema(type=gt.Type.STRING),
+        "libri": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
+            "titolo": gt.Schema(type=gt.Type.STRING),
+            "sottotitolo": gt.Schema(type=gt.Type.STRING),
+            "pulsante": riquadro}, required=["titolo", "pulsante"])),
+        "uscita": riquadro,
+        "etichetta": gt.Schema(type=gt.Type.STRING, nullable=True),
+    }, required=["schermata", "descrizione"])
+
+
+# Quanto deve somigliare il titolo letto a quello di libri.json per cliccarlo.
+SOGLIA_TITOLO = 0.9
+
+
+def scegli_nella_libreria(voci: Any, libro: Any) -> tuple[tuple[float, float] | None, str]:
+    """Fra i libri letti sulla libreria, il centro del pulsante di `libro`.
+
+    (centro, titolo letto); centro None se nessuno coincide abbastanza, o
+    se due coincidono uguale (lo stesso titolo due volte: non si sceglie).
+    """
+    from actions.libri import titolo_coincide
+
+    punteggi = []
+    for v in voci if isinstance(voci, list) else []:
+        if not isinstance(v, dict) or v.get("centro") is None:
+            continue
+        letto = f"{v.get('titolo') or ''} {v.get('sottotitolo') or ''}".strip()
+        punteggi.append((titolo_coincide(letto, libro), letto, v["centro"]))
+    punteggi.sort(key=lambda x: x[0], reverse=True)
+    if not punteggi or punteggi[0][0] < SOGLIA_TITOLO:
+        return None, ""
+    if len(punteggi) > 1 and punteggi[1][0] >= punteggi[0][0] - 0.02:
+        return None, ""
+    return punteggi[0][2], punteggi[0][1]
+
+
 # Parole che non si cliccano mai, qualunque cosa dica il modello.
 _MAI = ("esci", "logout", "log out", "disconnett", "elimina", "cancella", "rimuovi", "acquist", "compra",
         "aggiorna", "scarica", "installa", "abbonati", "paga")
@@ -596,7 +734,7 @@ def normalizza_schermata(valore: Any) -> str:
     return "altro"
 
 
-def guarda(img: Any, materia: str, motore: str = "gemini", app: App = LAZ) -> dict[str, Any]:
+def guarda(img: Any, materia: str, motore: str = "gemini", app: App = LAZ, libro: Any = None) -> dict[str, Any]:
     """Cosa mostra l'app. 'centro' = dove cliccare il libro, 'centro_uscita' =
     dove chiudere un avviso; tutti e due in frazioni dell'immagine.
 
@@ -604,14 +742,24 @@ def guarda(img: Any, materia: str, motore: str = "gemini", app: App = LAZ) -> di
     computer, da' un punto in pixel dell'immagine che riceve — e le
     immagini oltre 1568 pixel le rimpicciolisce da se', quindi gliela si
     manda gia' di quella misura, per non sbagliare la scala.
+
+    Con `libro` (un actions.libri.Libro) il modello elenca tutti i libri e
+    'centro' e' il pulsante di quello col titolo giusto, scelto qui;
+    'titolo_scelto' e' il titolo letto sotto quel pulsante.
     """
     from actions.compiti_libro import chiedi_json
 
     ridotta = img.copy()
     if motore == "gemini":
         ridotta.thumbnail((1600, 1600))
-        dati = chiedi_json(motore, [_png(ridotta), _ISTRUZIONI_SCHERMATA.format(
-            materia=materia, app=app.nome, pulsante=app.pulsante)], _schema_schermata, "", 0.0, veloce=True)
+        if libro is not None:
+            istruzioni = _ISTRUZIONI_LIBRERIA.format(
+                app=app.nome, pulsante=app.pulsante,
+                dove="'pulsante' = il riquadro [ymin, xmin, ymax, xmax] in millesimi dell'immagine")
+            dati = chiedi_json(motore, [_png(ridotta), istruzioni], _schema_libreria, "", 0.0, veloce=True)
+        else:
+            dati = chiedi_json(motore, [_png(ridotta), _ISTRUZIONI_SCHERMATA.format(
+                materia=materia, app=app.nome, pulsante=app.pulsante)], _schema_schermata, "", 0.0, veloce=True)
 
         def centro(valore: Any) -> tuple[float, float] | None:
             if isinstance(valore, list) and len(valore) == 4:
@@ -619,23 +767,41 @@ def guarda(img: Any, materia: str, motore: str = "gemini", app: App = LAZ) -> di
                 return (xmin + xmax) / 2000, (ymin + ymax) / 2000
             return None
 
-        dati["centro"], dati["centro_uscita"] = centro(dati.get("pulsante")), centro(dati.get("uscita"))
+        chiave_libro = "pulsante"
     else:
         ridotta.thumbnail((1568, 1568))
-        dati = chiedi_json(motore, [_png(ridotta), _ISTRUZIONI_SCHERMATA_PUNTO.format(
-            materia=materia, larga=ridotta.width, alta=ridotta.height, app=app.nome, pulsante=app.pulsante)],
-            _schema_schermata, _FORMA_SCHERMATA, 0.0, veloce=True)
+        if libro is not None:
+            istruzioni = _ISTRUZIONI_LIBRERIA_PUNTO.format(
+                app=app.nome, pulsante=app.pulsante, larga=ridotta.width, alta=ridotta.height,
+                dove="'punto' = [x, y], il centro in pixel di questa immagine,")
+            dati = chiedi_json(motore, [_png(ridotta), istruzioni], _schema_libreria, _FORMA_LIBRERIA, 0.0,
+                               veloce=True)
+        else:
+            dati = chiedi_json(motore, [_png(ridotta), _ISTRUZIONI_SCHERMATA_PUNTO.format(
+                materia=materia, larga=ridotta.width, alta=ridotta.height, app=app.nome, pulsante=app.pulsante)],
+                _schema_schermata, _FORMA_SCHERMATA, 0.0, veloce=True)
 
         def centro(valore: Any) -> tuple[float, float] | None:
             if isinstance(valore, list) and len(valore) == 2:
                 return float(valore[0]) / ridotta.width, float(valore[1]) / ridotta.height
             return None
 
-        dati["centro"], dati["centro_uscita"] = centro(dati.get("punto")), centro(dati.get("uscita"))
+        chiave_libro = "punto"
+
+    def dentro(c: tuple[float, float] | None) -> tuple[float, float] | None:
+        return c if c is not None and all(0.0 <= v <= 1.0 for v in c) else None
+
     dati["schermata"] = normalizza_schermata(dati.get("schermata"))
-    for chiave in ("centro", "centro_uscita"):
-        if dati[chiave] is not None and not all(0.0 <= v <= 1.0 for v in dati[chiave]):
-            dati[chiave] = None
+    dati["centro_uscita"] = dentro(centro(dati.get("uscita")))
+    if libro is not None:
+        voci = [v for v in dati.get("libri") or [] if isinstance(v, dict)]
+        for v in voci:
+            v["centro"] = dentro(centro(v.get(chiave_libro)))
+        dati["libri"] = voci
+        dati["titoli"] = [f"{v.get('titolo') or ''} {v.get('sottotitolo') or ''}".strip() for v in voci]
+        dati["centro"], dati["titolo_scelto"] = scegli_nella_libreria(voci, libro)
+    else:
+        dati["centro"] = dentro(centro(dati.get(chiave_libro)))
     return dati
 
 
@@ -683,18 +849,108 @@ def pagine_affiancate(img: Any, pagina: int, scala: float = 1.0, app: App = LAZ)
     return {pari: _png(sinistra), pari + 1: _png(destra)}
 
 
+# Il libro lasciato aperto dall'ultimo lavoro, per app: (finestra, id del
+# libro, le pagine com'erano alla fine, la pagina pari mostrata). Serve a non rifare libreria e
+# apertura (circa 10 secondi) quando si torna sullo stesso libro — ma SOLO
+# se lo schermo e' identico a come lo si e' lasciato: se qualcuno ha
+# toccato il lettore, anche solo sfogliato, non ci si fida e si ripassa
+# dalla libreria. Un ricordo non verificato e' proprio lo "stato rimasto
+# dalla richiesta prima" che fa aprire il libro sbagliato.
+_RICORDO: dict[str, tuple[int, str, Any, int]] = {}
+# Quanto possono differire le pagine per dirle "come le ho lasciate".
+UGUALI_SOTTO = 0.01
+# Quanti punti possono differire nel riquadro del numero di pagina per
+# dirlo "lo stesso di prima" (vedi riquadro_uguale).
+PUNTI_DI_TOLLERANZA = 3
+
+
+def dimentica(app: App | None = None) -> None:
+    """Toglie il ricordo del libro aperto (di un'app, o di tutte)."""
+    if app is None:
+        _RICORDO.clear()
+    else:
+        _RICORDO.pop(app.processo, None)
+
+
+def _pari(numero: int) -> int:
+    """La pagina di sinistra della coppia in cui sta `numero`."""
+    return numero if numero % 2 == 0 else numero - 1
+
+
+# Dopo Invio, per quanto il riquadro deve mostrare di nuovo il numero di
+# prima, con le pagine ferme, per dire che il lettore non si muovera'.
+FERMO_DOPO_S = 1.0
+
+
+def aspetta_cambio(pagine: Callable[[], Any], barra: Callable[[], Any], prima_pagine: Any, riquadro: Any,
+                   massimo: float) -> bool:
+    """Vero appena le pagine cominciano a cambiare; falso se il lettore resta dov'e'.
+
+    Il caso "resta dov'e'" e' frequente: laZ Ebook riapre il libro
+    sull'ultima pagina vista, e chiederle la pagina che mostra gia' non
+    cambia niente. Prima lo si capiva aspettando il tetto intero (6 s) che
+    le pagine cambiassero; misurato il 2026-09-19, quasi 10 s di "apertura
+    pagina" su 20 del compito intero. Ma se dopo Invio il riquadro mostra
+    di nuovo il numero di prima e le pagine non si sono mosse per un
+    secondo, il numero e' stato accettato e non c'e' niente da cambiare.
+    """
+    fine = time.monotonic() + massimo
+    fermo_da: float | None = None
+    while time.monotonic() < fine:
+        time.sleep(PASSO_S)
+        if _quanto_diverse(pagine(), prima_pagine) > 0.05:
+            return True
+        if riquadro_uguale(barra(), riquadro):
+            fermo_da = fermo_da or time.monotonic()
+            if time.monotonic() - fermo_da >= FERMO_DOPO_S:
+                return False
+        else:
+            fermo_da = None
+    return False
+
+
+def riquadro_uguale(a: Any, b: Any) -> bool:
+    """Vero se il riquadro del numero di pagina mostra la stessa cosa di prima.
+
+    Lo stesso testo ridisegnato e' identico al pixel; si lascia margine
+    per qualche punto e basta. Una soglia in percentuale NON va: visto il
+    2026-09-19, da "1130-1131" a "1132-1133" cambiano due cifre, meno
+    dell'1% del riquadro, e con la soglia all'1% la pagina cambiata
+    sembrava rifiutata.
+    """
+    import numpy as np
+
+    if a.shape != b.shape:
+        return False
+    diversi = int((np.abs(a.astype(np.int16) - b.astype(np.int16)) > 24).any(axis=2).sum())
+    return diversi <= PUNTI_DI_TOLLERANZA
+
+
 class Lettore:
     """Il lettore portato al libro di una materia, pagina per pagina.
 
     Si ricorda le coppie di pagine gia' fotografate: gli esercizi di una
     consegna stanno quasi sempre su due pagine affiancate, e la seconda
-    non va cercata di nuovo.
+    non va cercata di nuovo. Il ricordo vive quanto il Lettore, cioe' una
+    richiesta: ogni richiesta ne crea uno nuovo.
+
+    Con `libro` (un actions.libri.Libro, da config/libri.json) apre quel
+    libro preciso, riconosciuto dal titolo; senza, come prima, "il libro
+    di `materia`" scelto dal modello (lo usa ancora studio_libro).
     """
 
-    def __init__(self, materia: str, motore: str = "gemini", app: App | None = None) -> None:
+    def __init__(self, materia: str, motore: str = "gemini", app: App | None = None,
+                 tempi: Tempi | None = None, libro: Any = None,
+                 avvisa: Callable[[str], None] | None = None, fermati: Any = None) -> None:
         self.materia = materia
         self.motore = motore
-        self.app = app or app_per_materia(materia)
+        self.libro = libro
+        self.app = app or (APP_PER_NOME.get(libro.app, LAZ) if libro is not None else app_per_materia(materia))
+        self.tempi = tempi
+        self.avvisa = avvisa
+        # Un threading.Event: chi ha smesso di aspettare lo alza, e il
+        # lettore si ferma al passo dopo invece di continuare a cliccare.
+        self.fermati = fermati
         self.h: int | None = None
         self._scatti: dict[int, bytes] = {}
         # Se questo lavoro ha gia' aperto il libro della materia. Non basta
@@ -702,6 +958,19 @@ class Lettore:
         # un avviso. Visto il 2026-09-16: con l'app gia' aperta si saltava
         # la libreria e si scriveva il numero di pagina nel posto sbagliato.
         self._libro_aperto = False
+        # Il titolo letto sotto il pulsante cliccato: e' il libro aperto.
+        self.titolo_aperto = ""
+
+    def _di(self, testo: str) -> None:
+        if self.avvisa is not None:
+            try:
+                self.avvisa(testo)
+            except Exception as e:  # noqa: BLE001 — un avviso perso non ferma il lavoro
+                print(f"[Lettore] avviso non riuscito: {e}")
+
+    def _controlla_fermati(self) -> None:
+        if self.fermati is not None and self.fermati.is_set():
+            raise LettoreError("il lavoro è stato fermato perché ci stava mettendo troppo")
 
     def _apri_libro(self) -> None:
         """Dall'app come la si trova al libro della materia aperto.
@@ -714,22 +983,30 @@ class Lettore:
         import win32gui
 
         app = self.app
-        h = self.h = avvia(app)
-        # La finestra puo' cambiare mentre il libro si apre: chi chiama
-        # fotografa e clicca su self.h, che va tenuto aggiornato.
-        prepara_finestra(h, app)
-        _attendi_calma(h, None, 5.0, app)
+        with misura(self.tempi, "avvio app"):
+            h = self.h = avvia(app)
+            # La finestra puo' cambiare mentre il libro si apre: chi chiama
+            # fotografa e clicca su self.h, che va tenuto aggiornato.
+            prepara_finestra(h, app)
+            _attendi_calma(h, None, 5.0, app)
         fine = time.monotonic() + ATTESA_LIBRERIA_S
         img: Any = None
         stato: dict[str, Any] = {}
+        # Un titolo che non si trova si cerca con un secondo sguardo: il
+        # modello a volte salta una riga. Due volte no: allora non c'e'.
+        sguardi_senza_titolo = 0
         for _ in range(SGUARDI_MASSIMI):
             if time.monotonic() > fine:
                 break
+            self._controlla_fermati()
             self._riaggancia()
             h = self.h or h
             prepara_finestra(h, app)
-            img, inizio = fotografa(h, app)
-            stato = guarda(img, self.materia, self.motore, app)
+            with misura(self.tempi, "ricerca libro (modello guarda)"):
+                img, inizio = fotografa(h, app)
+                # Senza libro, la chiamata di sempre (la usa studio_libro).
+                stato = (guarda(img, self.materia, self.motore, app) if self.libro is None
+                         else guarda(img, self.materia, self.motore, app, self.libro))
             schermata = stato["schermata"]
             print(f"[Lettore] {app.nome}: {schermata} — {str(stato.get('descrizione') or '')[:80]}")
             l, t, _, _ = win32gui.GetWindowRect(h)
@@ -738,21 +1015,35 @@ class Lettore:
                 centro = stato.get("centro")
                 if not centro:
                     titoli = ", ".join(stato.get("titoli") or []) or "nessuno"
+                    if self.libro is not None:
+                        sguardi_senza_titolo += 1
+                        print(f"[Lettore] «{self.libro.nome}» non trovato fra: {titoli}")
+                        if sguardi_senza_titolo < 2:
+                            continue
+                        raise LettoreError(
+                            f"nella libreria di {app.nome} non trovo «{self.libro.nome}» (ci sono: {titoli}): "
+                            "controlla il titolo in config/libri.json")
                     raise LettoreError(
                         f"nella libreria di {app.nome} non vedo un libro di {self.materia} (ci sono: {titoli})")
-                prima = _pagine_ridotte(h, app)
-                _clic_schermo(h, int(l + inizio[0] + centro[0] * img.width),
-                              int(t + inizio[1] + centro[1] * img.height), app)
-                self._riaggancia()
-                _attendi_calma(self.h or h, prima, ATTESA_LIBRO_S, app, pagine=True)
+                with misura(self.tempi, "apertura libro"):
+                    prima = _pagine_ridotte(h, app)
+                    _clic_schermo(h, int(l + inizio[0] + centro[0] * img.width),
+                                  int(t + inizio[1] + centro[1] * img.height), app)
+                    self._riaggancia()
+                    _attendi_calma(self.h or h, prima, ATTESA_LIBRO_S, app, pagine=True)
                 self._libro_aperto = True
+                self.titolo_aperto = str(stato.get("titolo_scelto") or "")
+                if self.libro is not None:
+                    print(f"[Lettore] aperto «{self.titolo_aperto}» (chiesto «{self.libro.nome}»)")
+                    self._di(f"libro aperto: {self.libro.nome}")
                 return
             if schermata == "lettore":
                 # Un libro e' gia' aperto, ma quale non si vede dalla barra:
                 # si torna alla libreria e si apre quello giusto.
-                prima = _pagine_ridotte(h, app)
-                _clic_schermo(h, *punto_sullo_schermo(h, app.torna_alla_libreria), app)
-                _attendi_calma(h, prima, 6.0, app)
+                with misura(self.tempi, "ritorno alla libreria"):
+                    prima = _pagine_ridotte(h, app)
+                    _clic_schermo(h, *punto_sullo_schermo(h, app.torna_alla_libreria), app)
+                    _attendi_calma(h, prima, 6.0, app)
                 continue
             if schermata == "accesso":
                 raise LettoreError(f"{app.nome} chiede di fare l'accesso: aprila, entra col tuo account e poi "
@@ -770,14 +1061,20 @@ class Lettore:
             salva_diagnosi(img, stato, app)
         raise LettoreError(f"{app.nome} non arriva alla libreria dei libri (vedo: {vista})")
 
-    def _scrivi_pagina(self, h: int, numero: int) -> bool:
-        """Porta il lettore a `numero`. Vero se le pagine sono cambiate.
+    def _scrivi_pagina(self, h: int, numero: int) -> str:
+        """Porta il lettore a `numero`: "cambiata", "ferma" o "rifiutata".
 
         Il riquadro, cliccato, diventa un campo vuoto col cursore: si
         controlla che la barra sia davvero cambiata prima di scrivere.
         Senza quel controllo le cifre finivano nella pagina (che e' una
         pagina web dentro l'app) e il Ctrl+A di prima selezionava tutto
         il libro: visto, con la fotografia della 1118 salvata come 1120.
+
+        "rifiutata": il libro non ha quella pagina. laZ Ebook mostra
+        "Si prega di inserire il numero di pagina valido" sopra le pagine
+        (che quindi cambiano) e il riquadro torna al numero di prima. Visto
+        il 2026-09-19 col Volume 1 aperto al posto del 2: prima quel
+        cambio sembrava la pagina chiesta, e si fotografava l'avviso.
         """
         import numpy as np
         import pyautogui
@@ -817,7 +1114,19 @@ class Lettore:
         with _MouseNellAngolo():
             pyautogui.typewrite(str(numero), interval=0.02)
             pyautogui.press("enter")
-        return _attendi_calma(h, prima_pagine, ATTESA_PAGINA_S, app, pagine=True)
+        if not aspetta_cambio(lambda: _pagine_ridotte(h, app), barra, prima_pagine, riquadro, ATTESA_PAGINA_S):
+            return "ferma"
+        if not _attendi_calma(h, prima_pagine, ATTESA_PAGINA_S, app, pagine=True):
+            return "ferma"
+        if riquadro_uguale(barra(), riquadro):
+            # L'avviso ha il pulsante OK gia' selezionato: Invio lo chiude,
+            # come farebbe chi legge. Solo se l'app e' ancora davanti.
+            if nostra(h, app):
+                with _MouseNellAngolo():
+                    pyautogui.press("enter")
+                _attendi_calma(h, None, 2.0, app)
+            return "rifiutata"
+        return "cambiata"
 
     def _riaggancia(self) -> None:
         """Se l'app ha aperto il libro in un'altra finestra, si segue quella."""
@@ -829,22 +1138,98 @@ class Lettore:
         davanti = win32gui.GetForegroundWindow()
         self.h = davanti if davanti in aperte else (aperte[0] if aperte else None)
 
+    def _riusa(self) -> bool:
+        """Vero se il libro giusto e' ancora aperto come l'ultimo lavoro l'ha lasciato."""
+        ricordo = _RICORDO.get(self.app.processo)
+        if self.libro is None or ricordo is None:
+            return False
+        h, libro_id, pagine, _ = ricordo
+        if libro_id != self.libro.id or h not in finestre(self.app):
+            dimentica(self.app)
+            return False
+        prepara_finestra(h, self.app)
+        if _quanto_diverse(_pagine_ridotte(h, self.app), pagine) >= UGUALI_SOTTO:
+            print("[Lettore] il lettore è stato toccato dall'ultima volta: ripasso dalla libreria")
+            dimentica(self.app)
+            return False
+        self.h, self._libro_aperto, self.titolo_aperto = h, True, self.libro.nome
+        print(f"[Lettore] «{self.libro.nome}» è ancora aperto come l'ho lasciato: lo riuso")
+        self._di(f"libro aperto: {self.libro.nome}")
+        return True
+
+    def _scrivi(self, h: int, numero: int) -> str:
+        """_scrivi_pagina, accettando anche il vero/falso di prima (cambiata/ferma)."""
+        esito: Any = self._scrivi_pagina(h, numero)
+        if isinstance(esito, bool):
+            return "cambiata" if esito else "ferma"
+        return str(esito)
+
+    def _vai(self, h: int, numero: int) -> str:
+        """Porta il lettore a `numero`: "cambiata" o "rifiutata"; errore se non si muove."""
+        esito = self._scrivi(h, numero)
+        if esito != "ferma":
+            return esito
+        # Niente e' cambiato: o il lettore era gia' su quella pagina, o
+        # il numero non e' entrato. Per saperlo si va alla pagina dopo
+        # la coppia e si torna: questa volta il cambio si deve vedere.
+        altrove = (numero // 2) * 2 + 2
+        if self._scrivi(h, altrove) == "cambiata":
+            esito = self._scrivi(h, numero)
+            if esito != "ferma":
+                return esito
+        raise LettoreError(f"{self.app.nome} non va a pagina {numero}: forse il libro non ha quella pagina")
+
     def pagina(self, numero: int) -> bytes | None:
         if numero in self._scatti:
             return self._scatti[numero]
+        self._controlla_fermati()
+        try:
+            return self._pagina(numero)
+        except LettoreError:
+            # Dopo un guasto lo schermo non e' piu' quello che si ricorda.
+            dimentica(self.app)
+            raise
+
+    def _pagina(self, numero: int) -> bytes | None:
         self._riaggancia()
+        gia_qui = False
         if self.h is None or not self._libro_aperto:
-            self._apri_libro()
+            ricordo = _RICORDO.get(self.app.processo)
+            if self._riusa():
+                # Lo schermo e' identico a come lo si e' lasciato: se mostra
+                # gia' questa coppia di pagine, non c'e' niente da sfogliare.
+                gia_qui = ricordo is not None and ricordo[3] == _pari(numero)
+            else:
+                self._apri_libro()
         h = self.h
+        for tentativo in (1, 2):
+            if gia_qui:
+                print(f"[Lettore] pagina {numero} è già sullo schermo")
+                break
+            h = self.h
+            assert h is not None
+            with misura(self.tempi, "apertura pagina"):
+                prepara_finestra(h, self.app)
+                esito = self._vai(h, numero)
+            if esito == "cambiata":
+                break
+            # Pagina rifiutata: o si e' aperto il libro sbagliato, o la
+            # pagina non e' in questo libro. Si riapre il libro dalla
+            # libreria UNA volta; se la pagina resta rifiutata, ci si ferma
+            # e lo si dice, invece di fotografare l'avviso.
+            nome = self.titolo_aperto or (self.libro.nome if self.libro is not None else self.app.nome)
+            print(f"[Lettore] «{nome}» rifiuta pagina {numero} (tentativo {tentativo})")
+            dimentica(self.app)
+            if tentativo == 2:
+                raise LettoreError(
+                    f"ho aperto «{nome}», ma il libro dice che la pagina {numero} non esiste: forse quella "
+                    "pagina è in un altro libro (o in un altro volume). Mi fermo")
+            self._libro_aperto = False
+            self._apri_libro()
         assert h is not None
-        prepara_finestra(h, self.app)
-        if not self._scrivi_pagina(h, numero):
-            # Niente e' cambiato: o il lettore era gia' su quella pagina, o
-            # il numero non e' entrato. Per saperlo si va alla pagina dopo
-            # la coppia e si torna: questa volta il cambio si deve vedere.
-            altrove = (numero // 2) * 2 + 2
-            if not (self._scrivi_pagina(h, altrove) and self._scrivi_pagina(h, numero)):
-                raise LettoreError(f"{self.app.nome} non va a pagina {numero}: forse il libro non ha quella pagina")
-        img, _ = fotografa(h, self.app)
-        self._scatti.update(pagine_affiancate(img, numero, _scala(h), self.app))
+        with misura(self.tempi, "fotografia pagine"):
+            img, _ = fotografa(h, self.app)
+            self._scatti.update(pagine_affiancate(img, numero, _scala(h), self.app))
+        if self.libro is not None:
+            _RICORDO[self.app.processo] = (h, self.libro.id, _pagine_ridotte(h, self.app), _pari(numero))
         return self._scatti.get(numero)

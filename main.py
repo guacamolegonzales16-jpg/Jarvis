@@ -1015,6 +1015,13 @@ TOOL_DECLARATIONS = [
                     "enum": ["gemini", "claude_sonnet", "claude_opus"],
                     "description": "Il modello scelto dall'utente. Mai sceglierlo tu: se non l'ha detto, lascialo vuoto.",
                 },
+                "libro": {
+                    "type": "STRING",
+                    "description": (
+                        "Solo se l'utente nomina il libro ('matematica 1', 'il volume 2', 'biologia'), "
+                        "come lo dice; oppure l'id che il tool ti ha proposto quando ha chiesto quale "
+                        "libro. Vuoto = il libro della materia."),
+                },
             },
             "required": ["materia"]
         }
@@ -2256,6 +2263,11 @@ class VoidLive:
     # a fondo, sfoglia un libro) ha un limite piu' largo.
     ATTESA_TOOL_S = 60.0
     ATTESA_TOOL_LUNGO_S = 300.0
+    # I compiti rispondono subito e lavorano in sottofondo, quindi i limiti
+    # qui sopra non li coprono: questo e' il loro. Un compito vero dura un
+    # minuto o due; dieci sono un guasto (Gemini pieno a lungo, un'app che
+    # non risponde), e si dice invece di aspettare per sempre.
+    ATTESA_COMPITI_S = 600.0
     _TOOL_LUNGHI = frozenset({
         "deep_reasoning", "deep_investigation", "code_helper", "dev_agent",
         "game_updater", "flight_finder", "file_processor", "file_controller",
@@ -2506,11 +2518,66 @@ class VoidLive:
                     result = preparato
                 else:
                     self.ui.write_log(f"[Compiti] {preparato.materia}: {preparato.consegna[:60]}")
+                    libro_detto = f" dal libro «{preparato.libro.nome}»" if preparato.libro else ""
 
                     async def _compiti(preparato=preparato):
-                        testo = await loop.run_in_executor(
-                            None, lambda: compiti_esegui(
-                                preparato, avanzamento=lambda s: self.ui.write_log(f"[Compiti] {s}")))
+                        # Il task e' fuori dal TaskGroup della sessione
+                        # (in_sottofondo), e qui dentro nessun errore esce:
+                        # un guasto dei compiti diventa una frase detta
+                        # all'utente, mai una sessione Live che cade.
+                        fermati = threading.Event()
+                        # Mentre sfoglia il libro, i compiti tengono lo
+                        # schermo come ogni altro tool che guida mouse e
+                        # tastiera (_RISORSE_TOOL): prima lo lasciavano
+                        # libero, e un open_app chiesto nel frattempo
+                        # cliccava in mezzo al libro. Lo lasciano appena le
+                        # pagine sono fotografate: il resto e' attesa del
+                        # modello, e non tocca lo schermo.
+                        schermo = self._corsia("schermo")
+                        await schermo.acquire()
+                        libero = False
+
+                        def libera_schermo():
+                            nonlocal libero
+                            if not libero:
+                                libero = True
+                                schermo.release()
+
+                        async def _di_a_voce(testo: str):
+                            if self.session:
+                                try:
+                                    await self.session.send_realtime_input(text=(
+                                        f"[COMPITI-AVANZAMENTO] {testo}. (Aggiornamento sui compiti in "
+                                        "corso, non è l'utente che parla: dillo in poche parole, "
+                                        "senza aggiungere altro. Il risultato arriva dopo, in [COMPITI].)"))
+                                except Exception as e:
+                                    print(f"[Compiti] aggiornamento non inviato: {e}")
+
+                        def a_voce(testo: str):
+                            # Chiamato dal thread dei compiti: la voce e'
+                            # del ciclo asyncio.
+                            self.ui.write_log(f"[Compiti] {testo}")
+                            asyncio.run_coroutine_threadsafe(_di_a_voce(testo), loop)
+
+                        try:
+                            testo = await asyncio.wait_for(loop.run_in_executor(
+                                None, lambda: compiti_esegui(
+                                    preparato, avanzamento=lambda s: self.ui.write_log(f"[Compiti] {s}"),
+                                    a_voce=a_voce, fermati=fermati,
+                                    fine_schermo=lambda: loop.call_soon_threadsafe(libera_schermo))),
+                                timeout=self.ATTESA_COMPITI_S)
+                        except TimeoutError:
+                            # Il thread non si ferma da fuori: si alza la
+                            # bandiera, e si ferma al passo dopo.
+                            fermati.set()
+                            testo = (f"Non ho finito i compiti di {preparato.materia}: dopo "
+                                     f"{self.ATTESA_COMPITI_S // 60:.0f} minuti mi sono fermato.")
+                        except Exception as e:
+                            print(f"[Compiti] errore imprevisto: {type(e).__name__}: {e}")
+                            testo = (f"Non sono riuscito a fare i compiti di {preparato.materia}: "
+                                     f"errore imprevisto ({type(e).__name__}).")
+                        finally:
+                            libera_schermo()
                         self.ui.show_content(f"COMPITI — {preparato.materia}", testo)
                         if self.session:
                             try:
@@ -2521,7 +2588,7 @@ class VoidLive:
                     in_sottofondo(_compiti(), "compiti-libro")
                     result = (
                         f"Comincio con {C_MOTORI.get(preparato.motore, preparato.motore)}: "
-                        f"{preparato.esercizi} esercizi di {preparato.materia} "
+                        f"{preparato.esercizi} esercizi di {preparato.materia}{libro_detto} "
                         f"({preparato.consegna[:120]}). Di' subito UNA frase breve nella lingua "
                         "dell'utente: che li stai facendo, e che per circa un minuto non usi "
                         "mouse e tastiera mentre sfogli il libro. Il risultato arriva nel "
