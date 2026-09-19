@@ -1620,6 +1620,7 @@ class VoidLive:
         self._interrupted          = False   # True while draining audio after user interrupt
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
+        self.ui.on_remote_disconnect = self._scollega_remoto
         self.ui.on_interrupt      = self._interrupt_da_ui
         self.ui.on_human_mode     = self._modalita_umana_da_ui
 
@@ -1662,6 +1663,13 @@ class VoidLive:
         # restituisce piu'. Misurato con il gruppo saturo: il primo blocco
         # di voce partiva dopo 6 secondi (bench/ciclo.py pool_saturo).
         self._uscita_audio = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voce-uscita")
+        # Tailscale acceso solo col controllo remoto collegato (vedi
+        # dashboard/tailscale.py). Accenderlo e spegnerlo sono comandi
+        # esterni: in fila su un thread loro, cosi' l'ordine resta quello dei
+        # clic e ne' Qt ne' il ciclo asyncio aspettano mai. L'indirizzo
+        # .ts.net si legge una volta, e poi il QR punta li'.
+        self._tailscale = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tailscale")
+        self._indirizzo_ts: str | None = None
 
         # Richiamo vocale: finche' _armed_until e' nel passato il microfono
         # non arriva a Gemini, quindi V.O.I.D. non puo' reagire a nulla di
@@ -1738,9 +1746,75 @@ class VoidLive:
             )
             return None
         key    = self._dashboard.new_key()
+        # Il controllo remoto passa da Tailscale, che si accende adesso
+        # (mezzo secondo, prima che il telefono abbia inquadrato il QR).
+        self._tailscale.submit(self._accendi_tailscale)
+        ts = self._indirizzo_ts
+        if ts:
+            # Il QR porta all'indirizzo .ts.net, quello dell'app installata:
+            # il telefono si abbina li', e poi rientra da solo.
+            return ts, key, f"{ts}/auto-login?key={key}", ts.removeprefix("https://")
         url    = self._dashboard.get_url()
         manual = self._dashboard.get_manual_url()
         return url, key, f"{url}/auto-login?key={key}", manual
+
+    # ── Tailscale col controllo remoto ─────────────────────────────────
+
+    def _leggi_indirizzo_ts(self) -> None:
+        from dashboard.server import PORT
+        from dashboard.tailscale import indirizzo
+
+        self._indirizzo_ts = indirizzo(PORT)
+
+    def _accendi_tailscale(self) -> None:
+        from dashboard.tailscale import accendi, eseguibile
+
+        if eseguibile() is None:
+            return          # senza Tailscale resta il controllo remoto di casa
+        errore = accendi()
+        if errore:
+            self.ui.write_log(f"SYS: Controllo remoto: {errore}.")
+            return
+        if self._indirizzo_ts is None:
+            self._leggi_indirizzo_ts()
+        self.ui.write_log("SYS: Controllo remoto collegato (Tailscale acceso).")
+
+    def _spegni_tailscale(self, dire: bool = True) -> None:
+        from dashboard.tailscale import acceso, eseguibile, spegni
+
+        if eseguibile() is None or not acceso():
+            return
+        errore = spegni()
+        if dire:
+            self.ui.write_log(f"SYS: Controllo remoto: {errore}." if errore
+                              else "SYS: Controllo remoto scollegato (Tailscale spento).")
+
+    def _scollega_remoto(self) -> None:
+        """Dal thread di Qt: il tasto, quando dice SCOLLEGA REMOTO."""
+        self._tailscale.submit(self._spegni_tailscale)
+
+    def tailscale_all_avvio(self) -> None:
+        """Solo dall'avvio vero (main), non da chi crea VoidLive per una prova:
+        V.O.I.D. parte col controllo remoto scollegato, quindi Tailscale spento.
+        Prima si legge l'indirizzo .ts.net, che poi serve al QR."""
+        from dashboard.tailscale import eseguibile
+
+        def _all_avvio() -> None:
+            if eseguibile() is None:
+                return
+            self._leggi_indirizzo_ts()
+            self._spegni_tailscale(dire=False)
+            print(f"[VOID] Tailscale spento finche' non si collega il controllo remoto"
+                  f" ({self._indirizzo_ts or 'nessun indirizzo .ts.net configurato'})")
+
+        self._tailscale.submit(_all_avvio)
+
+    def tailscale_alla_chiusura(self) -> None:
+        """V.O.I.D. si chiude: il controllo remoto si scollega con lui."""
+        try:
+            self._tailscale.submit(self._spegni_tailscale, False).result(timeout=30)
+        except Exception as e:
+            print(f"[VOID] Tailscale non spento alla chiusura: {e}")
 
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
@@ -3773,10 +3847,13 @@ def main():
     except Exception as e:
         print(f"[VOID] ⚠️  Segreti non spostati in .env ({e}): restano dove sono e funzionano lo stesso")
     ui = VoidUI("face.png")
+    vivo: list[VoidLive] = []
 
     def runner():
         ui.wait_for_api_key()
         void = VoidLive(ui)
+        vivo.append(void)
+        void.tailscale_all_avvio()
         try:
             asyncio.run(void.run())
         except KeyboardInterrupt:
@@ -3784,6 +3861,9 @@ def main():
 
     threading.Thread(target=runner, daemon=True).start()
     ui.root.mainloop()
+    # Finestra chiusa: il controllo remoto non resta collegato senza V.O.I.D.
+    if vivo:
+        vivo[0].tailscale_alla_chiusura()
 
 if __name__ == "__main__":
     main()

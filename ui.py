@@ -1216,6 +1216,21 @@ class MainWindow(QMainWindow):
     LARGA_BASE = 1180
     ALTA_BASE  = 820
 
+    # La scritta del tasto in basso a destra: scollegato, collegato.
+    TASTO_REMOTO = {False: "CONTROLLO REMOTO", True: "SCOLLEGA REMOTO"}
+
+    @staticmethod
+    def _stile_tasto_remoto(collegato: bool) -> str:
+        """Spento come le altre scritte di servizio; acceso piu' chiaro, cosi'
+        si vede a colpo d'occhio che il telefono puo' entrare."""
+        testo, filo = ("200", "90") if collegato else ("97", "38")
+        return ("QPushButton { background: transparent;"
+                f" border: 1px solid rgba(255,255,255,{filo});"
+                f" color: rgba(255,255,255,{testo}); padding: 0; }}"
+                "QPushButton:hover { border-color: rgba(255,255,255,120);"
+                " color: #ffffff; }"
+                "QPushButton:pressed { background: rgba(255,255,255,20); }")
+
     def __init__(self, face_path: str = ""):
         super().__init__()
         self._k = 1.0
@@ -1228,6 +1243,8 @@ class MainWindow(QMainWindow):
         # --- callback verso VoidLive -------------------------------
         self.on_text_command = None
         self.on_remote_clicked = None
+        # Scollegare il controllo remoto: VoidLive spegne Tailscale.
+        self.on_remote_disconnect = None
         self.on_interrupt = None
         # Chi accende e spegne la modalità umana: il tasto F3 e il comando
         # scritto passano da qui, la voce passa dal tool human_mode.
@@ -1292,18 +1309,14 @@ class MainWindow(QMainWindow):
         # Costruito prima dei riquadri: quello dei contenuti, in basso a
         # destra anche lui, quando si apre gli sta sopra e lo copre.
         # Niente fuoco: cliccarlo non deve togliere il cursore al prompt.
-        self._remote_btn = QPushButton("CONTROLLO REMOTO", root)
+        # E' un interruttore: collega il controllo remoto (e Tailscale con
+        # lui), e lo stesso tasto, che allora dice SCOLLEGA, lo scollega.
+        self._remoto_collegato = False
+        self._remote_btn = QPushButton(self.TASTO_REMOTO[False], root)
         self._remote_btn.setFont(mono(8, QFont.Weight.Normal, 2.2))
         self._remote_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._remote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._remote_btn.setStyleSheet(
-            "QPushButton { background: transparent;"
-            " border: 1px solid rgba(255,255,255,38);"
-            " color: rgba(255,255,255,97); padding: 0; }"
-            "QPushButton:hover { border-color: rgba(255,255,255,120);"
-            " color: #ffffff; }"
-            "QPushButton:pressed { background: rgba(255,255,255,20); }"
-        )
+        self._remote_btn.setStyleSheet(self._stile_tasto_remoto(False))
         self._remote_btn.clicked.connect(self._toggle_remote)
 
         # --- strati effimeri ------------------------------------------
@@ -1431,14 +1444,8 @@ class MainWindow(QMainWindow):
             # comunque: il volto deve sapere dove tornare, chiudendo.
             self._volto.aggiorna_sfera(*self._sfera_mesh())
 
-        # Nell'angolo, con lo stesso margine del riquadro dei contenuti.
         # Prima della colonna in basso, che si misura sulla sua larghezza.
-        margine = int(22 * k)
-        bw = (QFontMetrics(self._remote_btn.font())
-              .horizontalAdvance(self._remote_btn.text()) + int(28 * k))
-        bh = int(26 * k)
-        self._remote_btn.setGeometry(w - bw - margine, h - bh - margine, bw, bh)
-
+        self._metti_tasto_remoto(w, h)
         self._layout_bottom(w, h)
 
         # Anteprima camera spostata a sinistra: l'angolo in basso a destra
@@ -1448,11 +1455,25 @@ class MainWindow(QMainWindow):
 
         # Riquadro dei contenuti: in basso a destra, di dimensioni normali,
         # non più un pannello centrale che copre la massa.
-        vw =max(int(320 * k), min(int(470 * k), int(w * 0.34)))
+        margine = int(22 * k)
+        vw = max(int(320 * k), min(int(470 * k), int(w * 0.34)))
         vh = max(int(240 * k), min(int(430 * k), int(h * 0.46)))
         self._content_veil.setGeometry(w - vw - margine, h - vh - margine, vw, vh)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
         self._setup_veil.setGeometry((w - 430) // 2, (h - 320) // 2, 430, 320)
+
+    def _metti_tasto_remoto(self, w: int, h: int) -> None:
+        """Nell'angolo, con lo stesso margine del riquadro dei contenuti.
+
+        Largo quanto la sua scritta: si rifa' anche quando cambia fra
+        CONTROLLO REMOTO e SCOLLEGA REMOTO, non solo al ridimensionamento.
+        """
+        k = self._k
+        margine = int(22 * k)
+        bw = (QFontMetrics(self._remote_btn.font())
+              .horizontalAdvance(self._remote_btn.text()) + int(28 * k))
+        bh = int(26 * k)
+        self._remote_btn.setGeometry(w - bw - margine, h - bh - margine, bw, bh)
 
     def _build_left_panel(self, parent: QWidget) -> QWidget:
         """La colonna in alto a sinistra: cinque misure e nient'altro.
@@ -1700,20 +1721,35 @@ class MainWindow(QMainWindow):
         auto = result[2] if len(result) >= 3 else url
         manual = result[3] if len(result) >= 4 else url
         self._remote_veil.show_key(url, key, auto, manual)
+        # on_remote_clicked ha anche acceso Tailscale: da qui il telefono
+        # puo' entrare, e il tasto lo dice.
+        self._segna_remoto(True)
 
     def _toggle_remote(self) -> None:
-        """Il tasto in basso a destra: apre la chiave, o la richiude.
+        """Il tasto in basso a destra: collega il controllo remoto, o lo scollega.
 
-        Il riquadro sta al centro e non copre il tasto, quindi il secondo
-        clic arriva: chiuderlo e' quello che ci si aspetta. Rifare la
-        chiave a ogni clic invece cambierebbe il QR mentre lo si inquadra,
-        e lascerebbe in giro una chiave valida in piu' per dieci minuti.
+        Collegare vuol dire chiave, QR e Tailscale acceso; scollegare,
+        Tailscale spento (l'utente lo vuole acceso solo mentre usa il
+        telefono). Esc invece chiude solo il riquadro: il telefono resta
+        collegato. F2 e /remote riaprono il QR senza mai scollegare.
         """
-        if self._remote_veil.isVisible():
-            self._remote_veil.hide()
-            self._prompt.setFocus()
+        if not self._remoto_collegato:
+            self._show_remote()
             return
-        self._show_remote()
+        self._remote_veil.hide()
+        self._prompt.setFocus()
+        if callable(self.on_remote_disconnect):
+            self.on_remote_disconnect()
+        self._segna_remoto(False)
+
+    def _segna_remoto(self, collegato: bool) -> None:
+        self._remoto_collegato = collegato
+        self._remote_btn.setText(self.TASTO_REMOTO[collegato])
+        self._remote_btn.setStyleSheet(self._stile_tasto_remoto(collegato))
+        cw = self.centralWidget()
+        if cw is not None:
+            self._metti_tasto_remoto(cw.width(), cw.height())
+            self._layout_bottom()
 
     def notify_phone_connected(self) -> None:
         self._phone_sig.emit()
@@ -1887,6 +1923,14 @@ class VoidUI:
     @on_remote_clicked.setter
     def on_remote_clicked(self, cb):
         self._win.on_remote_clicked = cb
+
+    @property
+    def on_remote_disconnect(self):
+        return self._win.on_remote_disconnect
+
+    @on_remote_disconnect.setter
+    def on_remote_disconnect(self, cb):
+        self._win.on_remote_disconnect = cb
 
     @property
     def on_interrupt(self):
