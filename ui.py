@@ -8,7 +8,8 @@ Composizione:
   - in alto un orologio testuale e il marchio;
   - in basso un prompt senza bordo (`>` + testo + cursore a blocco) e una
     riga di stato; nell'angolo in basso a destra il tasto del controllo
-    remoto;
+    remoto, che si apre nel riquadro con chiave e QR e ci rientra
+    (EspansioneRemota);
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
@@ -29,18 +30,29 @@ import threading
 import time
 from collections import deque
 from typing import Any, cast
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QRect,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QColor,
+    QCursor,
     QDragEnterEvent,
     QDropEvent,
     QFont,
     QFontDatabase,
     QFontMetrics,
+    QFontMetricsF,
     QImage,
     QKeyEvent,
     QKeySequence,
@@ -230,6 +242,8 @@ class FlowMesh(QWidget):
         self._floor = 0.0        # energia minima imposta dallo stato
         self._gain = 1.0         # luminosità complessiva (SLEEPING la abbassa)
         self._buffer: QImage | None = None
+        # Lo stato dell'ultimo fotogramma messo nel buffer: vedi paintEvent.
+        self._disegnato: tuple[float, ...] | None = None
 
         # deque è thread-safe per append/popleft: l'inviluppo arriva dal
         # thread audio, viene consumato da quello Qt, senza lock.
@@ -352,16 +366,26 @@ class FlowMesh(QWidget):
         else:
             buf = self._buffer
         assert buf is not None
-        bp = QPainter(buf)
-        bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Scia: il nero semitrasparente lascia un residuo di ~250 ms.
-        # Con meno fotogrammi al secondo ne servono di piu' opachi, o la
-        # scia durerebbe il doppio e si vedrebbe la differenza.
-        bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, self._velo_scia()))
+        # Un fotogramma nuovo solo se e' cambiato qualcosa da disegnare. Si
+        # ridipinge anche quando un widget che le passa sopra si sposta (il
+        # riquadro del controllo remoto che si apre, sessanta volte al
+        # secondo): ridisegnarla ogni volta costava una sfera intera per
+        # evento, e ogni passata in piu' del velo accorciava la scia proprio
+        # mentre l'animazione andava.
+        chiave = (self._t, self._rot_x, self._rot_y, self._energy, self._voice, self._gain)
+        if need or chiave != self._disegnato:
+            self._disegnato = chiave
+            bp = QPainter(buf)
+            bp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        self._draw_mesh(bp, w, h)
-        bp.end()
+            # Scia: il nero semitrasparente lascia un residuo di ~250 ms.
+            # Con meno fotogrammi al secondo ne servono di piu' opachi, o la
+            # scia durerebbe il doppio e si vedrebbe la differenza.
+            bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, self._velo_scia()))
+
+            self._draw_mesh(bp, w, h)
+            bp.end()
 
         p = QPainter(self)
         p.drawImage(0, 0, buf)
@@ -1078,11 +1102,31 @@ class RemoteVeil(Veil):
         for wdg in (self._head, self._qr, self._info, hint):
             lay.addWidget(wdg)
 
-    def show_key(self, url: str, key: str, auto_url: str, manual_url: str) -> None:
+    # Come li disegna il foglio di stile: il filo di Veil e il titolo qui
+    # sopra. L'espansione dal tasto li ridisegna uguali.
+    FILO_ALFA = 38 / 255
+    TITOLO_ALFA = 97 / 255
+
+    def prepara(self, key: str, auto_url: str, manual_url: str) -> None:
+        """Chiave e QR al loro posto, senza mostrare niente.
+
+        Lo mostra EspansioneRemota, che lo fa uscire dal tasto. Se e' gia'
+        aperto (F2 col riquadro davanti) si aggiorna li' dov'e'.
+        """
         self._info.setText(f"{manual_url}\n\nCHIAVE   {key}")
         self._qr.setPixmap(self._make_qr(auto_url))
-        self.show()
-        self.raise_()
+        lay = self.layout()
+        if lay is not None:
+            lay.activate()          # le posizioni servono anche da nascosto
+
+    def titolo(self) -> tuple[str, QFont, QPointF]:
+        """Il titolo: testo, carattere, e centro nelle coordinate del genitore."""
+        centro = QRectF(self._head.geometry()).center() + QPointF(self.pos())
+        return self._head.text(), self._head.font(), centro
+
+    def inizio_contenuto(self) -> int:
+        """Dove finisce il titolo e comincia il resto (QR, chiave), in pixel dall'alto."""
+        return self._head.geometry().bottom() + 1
 
     @staticmethod
     def _make_qr(data: str) -> QPixmap:
@@ -1108,6 +1152,375 @@ class RemoteVeil(Veil):
         except Exception as e:
             print(f"[UI] QR non disponibile: {e}")
             return QPixmap()
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Il tasto che diventa il riquadro
+# ══════════════════════════════════════════════════════════════════════
+
+# Il tasto del controllo remoto: alpha (su 255) di scritta e filo, da
+# scollegato e da collegato, e sotto il mouse. Li usa il foglio di stile del
+# tasto, e l'espansione li ridisegna uguali.
+TASTO_REMOTO_ALFA = {False: (97, 38), True: (200, 90)}
+TASTO_REMOTO_SOPRA = (255, 120)
+
+
+def _curva(x1: float, y1: float, x2: float, y2: float) -> QEasingCurve:
+    """Una cubic-bezier, come quelle dei CSS."""
+    c = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    c.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1.0, 1.0))
+    return c
+
+
+def _tra(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def _morbido(da: float, a: float, x: float) -> float:
+    """0 prima di `da`, 1 dopo `a`, e in mezzo una S senza scatti."""
+    t = max(0.0, min(1.0, (x - da) / (a - da)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _bianco(alfa: float) -> QColor:
+    # Arrotondato, non troncato come C.white: 97/255 deve tornare 97, o
+    # nello scambio col widget vero la scritta cambierebbe di un gradino.
+    return QColor(255, 255, 255, max(0, min(255, round(alfa * 255))))
+
+
+def _scritta(p: QPainter, testo: str, font: QFont, centro: QPointF,
+             largo: float, alfa: float) -> None:
+    """`testo` centrato su `centro`, ingrandito o rimpicciolito fino a `largo`.
+
+    Scalato col pennello invece di cambiare corpo al carattere: i corpi
+    frazionari scattano da un fotogramma all'altro, la scala no.
+    """
+    if alfa <= 0.004 or not testo:
+        return
+    fm = QFontMetricsF(font)
+    naturale = fm.horizontalAdvance(testo)
+    if naturale <= 0:
+        return
+    alto = fm.height()
+    p.save()
+    p.translate(centro)
+    p.scale(largo / naturale, largo / naturale)
+    p.setFont(font)
+    p.setPen(_bianco(alfa))
+    p.drawText(QRectF(-naturale / 2 - 2, -alto / 2, naturale + 4, alto),
+               Qt.AlignmentFlag.AlignCenter, testo)
+    p.restore()
+
+
+def _filo(p: QPainter, r: QRectF, alfa: float) -> None:
+    """Il filo di un pixel sul bordo di `r`, come lo disegna il foglio di
+    stile: senza antialiasing, un pixel pieno per lato, e gli angoli due
+    volte. Il foglio di stile ci passa sopra con due lati, e col bianco
+    trasparente si sommano (38 diventa 70): rifatto uguale, tasto e
+    riquadro si scambiano con lo strato senza cambiare un pixel.
+    """
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    colore = _bianco(alfa)
+    x, y, w, h = int(r.x()), int(r.y()), int(r.width()), int(r.height())
+    p.fillRect(x, y, w, 1, colore)
+    p.fillRect(x, y + h - 1, w, 1, colore)
+    p.fillRect(x, y + 1, 1, h - 2, colore)
+    p.fillRect(x + w - 1, y + 1, 1, h - 2, colore)
+    for ax, ay in ((x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)):
+        p.fillRect(ax, ay, 1, 1, colore)
+    p.restore()
+
+
+class EspansioneRemota(QWidget):
+    """Il tasto CONTROLLO REMOTO che si apre nel suo riquadro, e ci ritorna.
+
+    Aprendo, la cornice del tasto cresce e vola fino al riquadro, la sua
+    scritta sale e diventa il titolo, e alla fine si accendono QR e chiave;
+    intanto al posto del tasto riappare il tasto nuovo, SCOLLEGA REMOTO.
+    Chiudendo, tutto al contrario: il riquadro torna a essere il tasto.
+
+    Ne' il tasto ne' il riquadro veri si muovono. Il riquadro ha un layout,
+    che non lo lascerebbe stringere fino al tasto e ridisporrebbe QR e
+    scritte a ogni fotogramma. Disegna tutto questo strato trasparente,
+    grande quanto il tragitto e non di piu', che ridipinge solo la zona che
+    cambia: cornice e scritte a mano, il contenuto da una foto del riquadro
+    fatta una volta. Alla fine la foto copre il riquadro pixel per pixel, e
+    lo scambio con quello vero non si vede.
+
+    Il tempo lo tengono due QVariantAnimation, la cornice e il contenuto:
+    ogni fotogramma chiede dove si e' arrivati in base al tempo passato,
+    quindi un fotogramma perso non rallenta niente. Un'inversione a meta'
+    (Esc mentre si apre) riparte dal punto in cui si e', senza salti.
+    """
+
+    # Aprendo la cornice parte svelta e si posa piano (l'"emphasized
+    # decelerate" di Material): risponde subito al clic, e arriva morbida.
+    # Chiudendo la curva standard, che rallenta anche lei all'arrivo: il
+    # riquadro si posa sul tasto, non ci sbatte contro.
+    APRI_MS = 460
+    CHIUDI_MS = 360
+    ACCENDI_MS = 240          # il contenuto che compare
+    SPEGNI_MS = 110           # e che se ne va, prima che la cornice riparta
+    # Il contenuto comincia ad accendersi quando la cornice ha fatto questa
+    # parte del suo tempo: con quella curva ha gia' fatto il 97% della
+    # strada, e il QR si posa al suo posto invece di comparire di colpo.
+    ATTACCO = 0.55
+    DECELERA = _curva(0.05, 0.7, 0.1, 1.0)
+    STANDARD = _curva(0.2, 0.0, 0.0, 1.0)
+
+    def __init__(self, tasto: QPushButton, velo: RemoteVeil,
+                 collegato: Callable[[], bool], parent: QWidget | None = None):
+        super().__init__(parent)
+        # Solo un disegno: i clic passano a quello che c'e' sotto.
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._tasto = tasto
+        self._velo = velo
+        self._collegato = collegato
+        self._m = 0.0             # cornice: 0 sul tasto, 1 sul riquadro
+        self._q = 0.0             # contenuto: 0 spento, 1 acceso
+        self._apre = False
+        self._foto = QPixmap()
+        # Il tasto com'era al clic: si apre da li', anche se intanto e'
+        # diventato SCOLLEGA REMOTO (e piu' stretto).
+        self._partenza: tuple[QRectF, str, QFont, float, float] | None = None
+        self._zona = QRect()      # dove si e' disegnato l'ultima volta
+
+        self._cornice = QVariantAnimation(self)
+        self._cornice.valueChanged.connect(self._su_cornice)
+        self._cornice.finished.connect(self._forse_finito)
+        self._contenuto = QVariantAnimation(self)
+        self._contenuto.valueChanged.connect(self._su_contenuto)
+        self._contenuto.finished.connect(self._forse_finito)
+        # La seconda animazione di ogni verso parte in ritardo sulla prima.
+        self._attesa = QTimer(self)
+        self._attesa.setSingleShot(True)
+        self._attesa.timeout.connect(self._secondo_tempo)
+        self._poi: Callable[[], None] | None = None
+        self.hide()
+
+    # ---------------------------------------------------------------- API
+
+    @property
+    def in_vista(self) -> bool:
+        """Il riquadro e' aperto, o si sta aprendo."""
+        return self._velo.isVisible() or (self.isVisible() and self._apre)
+
+    def apri(self) -> None:
+        """Dal tasto al riquadro. Il riquadro dev'essere gia' preparato."""
+        if self._velo.isVisible():
+            return                # gia' aperto: la chiave nuova e' gia' li'
+        self._foto = self._velo.grab()
+        if self.isVisible() and self._apre:
+            self._aggiorna()      # si sta gia' aprendo: basta la foto nuova
+            return
+        self._partenza = self._aspetto_tasto()
+        if not self.isVisible():
+            self._m = self._q = 0.0
+            self._entra()
+        self._apre = True
+        self._ferma()
+        self._anima(self._cornice, 1.0, self.APRI_MS * max(0.3, 1.0 - self._m), self.DECELERA)
+        self._dopo(self.APRI_MS * self.ATTACCO * (1.0 - self._m),
+                   lambda: self._anima(self._contenuto, 1.0, self.ACCENDI_MS * max(0.3, 1.0 - self._q),
+                                       QEasingCurve(QEasingCurve.Type.OutCubic)))
+
+    def chiudi(self) -> None:
+        """Dal riquadro al tasto: a quello di adesso, che se il remoto e'
+        stato scollegato e' tornato CONTROLLO REMOTO."""
+        if self._velo.isVisible():
+            self._foto = self._velo.grab()
+            self._m = self._q = 1.0
+            self._entra()         # prima lo strato, poi via il riquadro: nessun buco
+            self._velo.hide()
+        elif not (self.isVisible() and self._apre):
+            return                # gia' chiuso, o si sta gia' chiudendo
+        self._apre = False
+        self._partenza = None
+        self._ferma()
+        self._anima(self._contenuto, 0.0, self.SPEGNI_MS * max(0.3, self._q),
+                    QEasingCurve(QEasingCurve.Type.InQuad))
+        self._dopo(self.SPEGNI_MS * 0.5 * self._q,
+                   lambda: self._anima(self._cornice, 0.0, self.CHIUDI_MS * max(0.3, self._m), self.STANDARD))
+
+    # ------------------------------------------------------------- tempo
+
+    def _anima(self, anim: QVariantAnimation, verso: float, ms: float, curva: QEasingCurve) -> None:
+        da = self._m if anim is self._cornice else self._q
+        anim.stop()
+        if abs(verso - da) < 1e-6:
+            self._forse_finito()
+            return
+        anim.setStartValue(float(da))
+        anim.setEndValue(float(verso))
+        anim.setDuration(max(1, int(ms)))
+        anim.setEasingCurve(curva)
+        anim.start()
+
+    def _dopo(self, ms: float, cosa: Callable[[], None]) -> None:
+        self._poi = cosa
+        self._attesa.start(max(0, int(ms)))
+
+    def _secondo_tempo(self) -> None:
+        cosa, self._poi = self._poi, None
+        if cosa is not None:
+            cosa()
+
+    def _ferma(self) -> None:
+        # stop() non emette finished: nessuna fine a meta' strada.
+        self._cornice.stop()
+        self._contenuto.stop()
+        self._attesa.stop()
+        self._poi = None
+
+    def _su_cornice(self, valore: Any) -> None:
+        self._m = float(valore)
+        self._aggiorna()
+
+    def _su_contenuto(self, valore: Any) -> None:
+        self._q = float(valore)
+        self._aggiorna()
+
+    def _forse_finito(self) -> None:
+        in_corso = QVariantAnimation.State.Running
+        if (self._cornice.state() == in_corso or self._contenuto.state() == in_corso
+                or self._attesa.isActive()):
+            return
+        if self._apre and self._m >= 1.0 and self._q >= 1.0:
+            # La foto copre gia' il riquadro: mostrarlo non cambia un pixel.
+            self._velo.show()
+            self._velo.raise_()
+            self._esci()
+        elif not self._apre and self._m <= 0.0 and self._q <= 0.0:
+            self._esci()
+
+    def _entra(self) -> None:
+        self._zona = QRect()
+        self._aggiorna()
+        self.show()
+        self.raise_()
+        # Il tasto lo disegna lo strato finche' dura: la cornice che parte
+        # e' lui, e quello nuovo compare da se' mentre lei se ne va.
+        self._tasto.hide()
+
+    def _esci(self) -> None:
+        self._tasto.show()
+        self.hide()
+        self._partenza = None
+        self._foto = QPixmap()
+
+    # ----------------------------------------------------------- disegno
+
+    def _aspetto_tasto(self) -> tuple[QRectF, str, QFont, float, float]:
+        """Il tasto di adesso: posto, scritta, carattere, alpha di scritta e filo."""
+        t = self._tasto
+        # Nascosto non sa se il mouse gli sta sopra, ma quando riappare lo
+        # sapra' subito (Qt gli manda l'ingresso): si guarda il cursore.
+        sopra = t.rect().contains(t.mapFromGlobal(QCursor.pos()))
+        testo, filo = TASTO_REMOTO_SOPRA if sopra else TASTO_REMOTO_ALFA[bool(self._collegato())]
+        return QRectF(t.geometry()), t.text(), t.font(), testo / 255, filo / 255
+
+    def _cornice_a(self, m: float, da: QRectF) -> QRectF:
+        """La cornice a questo punto della strada: sempre su pixel interi,
+        perche' il filo di un pixel resti netto invece di sfocarsi su due."""
+        a = QRectF(self._velo.geometry())
+        return QRectF(round(_tra(da.x(), a.x(), m)), round(_tra(da.y(), a.y(), m)),
+                      round(_tra(da.width(), a.width(), m)), round(_tra(da.height(), a.height(), m)))
+
+    def _aggiorna(self) -> None:
+        """Ridipinge solo cio' che cambia: la cornice di prima e quella di adesso."""
+        via = self._partenza or self._aspetto_tasto()
+        tasto = self._tasto.geometry()
+        tragitto = (via[0].toAlignedRect().united(tasto).united(self._velo.geometry())
+                    .adjusted(-2, -2, 2, 2))
+        if tragitto != self.geometry():
+            self.setGeometry(tragitto)      # la finestra ha cambiato misura
+            self._zona = QRect()
+            self.update()
+            return
+        zona = (self._cornice_a(self._m, via[0]).toAlignedRect()
+                .united(via[0].toAlignedRect()).united(tasto).adjusted(-2, -2, 2, 2))
+        self.update(zona.united(self._zona).translated(-self.pos()))
+        self._zona = zona
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.translate(-QPointF(self.pos()))   # coordinate della finestra
+        m, q = self._m, self._q
+        ora = self._aspetto_tasto()
+        via = self._partenza or ora
+        r_tasto, testo_tasto, font_tasto, alfa_testo, alfa_filo = via
+        titolo, font_titolo, centro_titolo = self._velo.titolo()
+        r = self._cornice_a(m, r_tasto)
+
+        # 1. Il tasto di adesso, al suo posto, mentre la cornice se ne va (e
+        #    che sparisce mentre torna, prima che ci si posi sopra).
+        g = _morbido(0.35, 0.95, m)
+        if g > 0.0:
+            rt, testo, font, a_testo, a_filo = ora
+            _filo(p, rt, a_filo * g)
+            p.setFont(font)
+            p.setPen(_bianco(a_testo * g))
+            p.drawText(rt, Qt.AlignmentFlag.AlignCenter, testo)
+
+        # 2. La cornice: nero pieno e il filo, dal filo del tasto a quello
+        #    del riquadro.
+        p.fillRect(r, C.VOID)
+        _filo(p, r, _tra(alfa_filo, RemoteVeil.FILO_ALFA, m))
+
+        # 3. La scritta del tasto che sale e diventa il titolo: viaggiano
+        #    insieme, larghe uguali, e per strada l'una sfuma nell'altra.
+        #    Anche quando e' la stessa parola (CONTROLLO REMOTO): tasto e
+        #    titolo hanno corpi diversi, e cosi' ai due capi la scritta e'
+        #    proprio quella del widget vero, e lo scambio non si vede.
+        p.save()
+        p.setClipRect(r.adjusted(1, 1, -1, -1))
+        largo = _tra(QFontMetricsF(font_tasto).horizontalAdvance(testo_tasto),
+                     QFontMetricsF(font_titolo).horizontalAdvance(titolo), m)
+        centro = r_tasto.center() + (centro_titolo - r_tasto.center()) * m
+        f = _morbido(0.1, 0.8, m)
+        _scritta(p, testo_tasto, font_tasto, centro, largo, alfa_testo * (1.0 - f))
+        _scritta(p, titolo, font_titolo, centro, largo, RemoteVeil.TITOLO_ALFA * f)
+        p.restore()
+
+        # 4. QR e chiave, dalla foto del riquadro: solo quello che sta sotto
+        #    il titolo e dentro il filo. Filo e titolo li ha gia' disegnati lo
+        #    strato: con quelli della foto sopra, durante la dissolvenza si
+        #    vedeva il titolo doppio, quello che vola e quello gia' fermo.
+        if q > 0.0 and not self._foto.isNull():
+            dpr = self._foto.devicePixelRatio() or 1.0
+            fw, fh = self._foto.width() / dpr, self._foto.height() / dpr
+            sotto = self._velo.inizio_contenuto()
+            x0 = round(r.center().x() - fw / 2)     # dove sarebbe la foto intera,
+            y0 = round(r.center().y() - fh / 2)     # centrata nella cornice
+            pezzo = QRectF(1, sotto, fw - 2, fh - 1 - sotto)
+            p.save()
+            p.setClipRect(r.adjusted(1, 1, -1, -1))
+            p.setOpacity(q)
+            p.drawPixmap(pezzo.translated(x0, y0), self._foto,
+                         QRectF(pezzo.x() * dpr, pezzo.y() * dpr, pezzo.width() * dpr, pezzo.height() * dpr))
+            p.restore()
+        p.end()
+
+
+def _scalda_qr() -> None:
+    """Un QR fatto e buttato, senza Qt (e' un thread): carica qrcode e il
+    PNG di Pillow, che al primo clic sul controllo remoto sono gia' pronti."""
+    try:
+        import io
+
+        import qrcode
+
+        qr = qrcode.QRCode(box_size=5, border=2)
+        qr.add_data("void")
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="white", back_color="black")
+        img.save(io.BytesIO(), format="PNG")  # pyright: ignore[reportCallIssue]
+    except Exception:
+        pass                     # al clic lo dira' _make_qr, se non va
 
 
 class SetupVeil(Veil):
@@ -1223,12 +1636,13 @@ class MainWindow(QMainWindow):
     def _stile_tasto_remoto(collegato: bool) -> str:
         """Spento come le altre scritte di servizio; acceso piu' chiaro, cosi'
         si vede a colpo d'occhio che il telefono puo' entrare."""
-        testo, filo = ("200", "90") if collegato else ("97", "38")
+        testo, filo = TASTO_REMOTO_ALFA[collegato]
+        testo_sopra, filo_sopra = TASTO_REMOTO_SOPRA
         return ("QPushButton { background: transparent;"
                 f" border: 1px solid rgba(255,255,255,{filo});"
                 f" color: rgba(255,255,255,{testo}); padding: 0; }}"
-                "QPushButton:hover { border-color: rgba(255,255,255,120);"
-                " color: #ffffff; }"
+                f"QPushButton:hover {{ border-color: rgba(255,255,255,{filo_sopra});"
+                f" color: rgba(255,255,255,{testo_sopra}); }}"
                 "QPushButton:pressed { background: rgba(255,255,255,20); }")
 
     def __init__(self, face_path: str = ""):
@@ -1325,6 +1739,14 @@ class MainWindow(QMainWindow):
         self._remote_veil = RemoteVeil(root)
         self._setup_veil = SetupVeil(root)
         self._setup_veil.done.connect(self._on_setup_done)
+        # Il riquadro del controllo remoto esce dal tasto e ci rientra.
+        # Costruito per ultimo: mentre si muove sta sopra a tutto.
+        self._espansione = EspansioneRemota(self._remote_btn, self._remote_veil,
+                                            lambda: self._remoto_collegato, root)
+        # Il primo QR costava 57 ms, quasi tutti per importare qrcode e
+        # Pillow: fermi sul clic, prima che l'animazione parta. Si importano
+        # adesso, in un thread, e al clic ne restano 5.
+        threading.Thread(target=_scalda_qr, name="scalda-qr", daemon=True).start()
 
         # --- segnali --------------------------------------------------
         self._state_sig.connect(self._apply_state)
@@ -1693,11 +2115,15 @@ class MainWindow(QMainWindow):
 
     def _on_escape(self) -> None:
         # Prima chiude ciò che è aperto; se non c'è nulla, interrompe V.O.I.D..
-        for veil in (self._content_veil, self._remote_veil):
-            if veil.isVisible():
-                veil.hide()
-                self._prompt.setFocus()
-                return
+        if self._content_veil.isVisible():
+            self._content_veil.hide()
+            self._prompt.setFocus()
+            return
+        # Anche mentre si sta ancora aprendo: torna nel tasto da dov'e'.
+        if self._espansione.in_vista:
+            self._espansione.chiudi()
+            self._prompt.setFocus()
+            return
         if callable(self.on_interrupt):
             self.on_interrupt()
 
@@ -1720,7 +2146,10 @@ class MainWindow(QMainWindow):
         key = result[1]
         auto = result[2] if len(result) >= 3 else url
         manual = result[3] if len(result) >= 4 else url
-        self._remote_veil.show_key(url, key, auto, manual)
+        self._remote_veil.prepara(key, auto, manual)
+        # Prima di cambiare la scritta del tasto: il riquadro esce dal tasto
+        # che e' stato premuto, non da quello che diventa.
+        self._espansione.apri()
         # on_remote_clicked ha anche acceso Tailscale: da qui il telefono
         # puo' entrare, e il tasto lo dice.
         self._segna_remoto(True)
@@ -1736,7 +2165,8 @@ class MainWindow(QMainWindow):
         if not self._remoto_collegato:
             self._show_remote()
             return
-        self._remote_veil.hide()
+        # Il riquadro rientra nel tasto, che intanto torna CONTROLLO REMOTO.
+        self._espansione.chiudi()
         self._prompt.setFocus()
         if callable(self.on_remote_disconnect):
             self.on_remote_disconnect()

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from typing import Any
 
 from core.console import assicura_utf8
@@ -236,28 +237,64 @@ def entra(testo: str) -> bool:
     return tasto.text() == testo and tasto.width() - larghezza >= 18
 
 
+esp = win._espansione
+
+
+def fine_animazione(entro: float = 3.0) -> bool:
+    """Il riquadro esce dal tasto (o ci rientra) in meno di mezzo secondo."""
+    limite = time.monotonic() + entro
+    while esp.isVisible() and time.monotonic() < limite:
+        QTest.qWait(10)  # pyright: ignore[reportCallIssue]
+    return not esp.isVisible()
+
+
 check("all'inizio dice CONTROLLO REMOTO", entra("CONTROLLO REMOTO"))
 QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
 app.processEvents()
-check("il primo clic collega e mostra il QR", chiamate == ["collega"] and win._remote_veil.isVisible())
-check("e il tasto dice SCOLLEGA REMOTO, e ci sta", entra("SCOLLEGA REMOTO"), f"({tasto.text()}, {tasto.width()})")
+check("il clic collega subito", chiamate == ["collega"] and win._remoto_collegato)
+check("e il riquadro esce dal tasto: prima l'animazione, poi il riquadro vero",
+      esp.isVisible() and not win._remote_veil.isVisible() and not tasto.isVisible())
+t0 = time.monotonic()
+check("l'animazione finisce da sola", fine_animazione(), f"({(time.monotonic() - t0) * 1000:.0f} ms)")
+check("e resta il QR, col tasto al suo posto", win._remote_veil.isVisible() and tasto.isVisible())
+check("il tasto dice SCOLLEGA REMOTO, e ci sta", entra("SCOLLEGA REMOTO"), f"({tasto.text()}, {tasto.width()})")
 cw = win.centralWidget()
 assert cw is not None
 check("sempre nell'angolo", tasto.geometry().right() < cw.width() and tasto.geometry().bottom() < cw.height())
 QTest.keyClick(win, Qt.Key.Key_Escape)  # pyright: ignore[reportCallIssue]
 app.processEvents()
-check("Esc chiude il riquadro ma resta collegato", not win._remote_veil.isVisible() and win._remoto_collegato
+check("Esc fa rientrare il riquadro nel tasto", esp.isVisible() and not win._remote_veil.isVisible())
+check("e alla fine resta solo il tasto, ancora collegato",
+      fine_animazione() and not win._remote_veil.isVisible() and tasto.isVisible() and win._remoto_collegato
       and chiamate == ["collega"])
 QTest.keyClick(win, Qt.Key.Key_F2)  # pyright: ignore[reportCallIssue]
 app.processEvents()
-check("F2 riapre il QR senza scollegare", win._remote_veil.isVisible() and win._remoto_collegato
-      and chiamate == ["collega", "collega"])
+check("F2 riapre il QR senza scollegare", fine_animazione() and win._remote_veil.isVisible()
+      and win._remoto_collegato and chiamate == ["collega", "collega"])
 QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
 app.processEvents()
 check("il clic sul tasto collegato scollega e chiude il riquadro",
-      chiamate[-1] == "scollega" and not win._remote_veil.isVisible() and not win._remoto_collegato)
+      chiamate[-1] == "scollega" and fine_animazione() and not win._remote_veil.isVisible()
+      and not win._remoto_collegato and tasto.isVisible())
 check("e il tasto torna CONTROLLO REMOTO", entra("CONTROLLO REMOTO"))
 check("il fuoco resta al prompt", win.focusWidget() is win._prompt)
+
+# Esc mentre si sta ancora aprendo: torna indietro da dov'e', senza
+# aspettare la fine e senza interrompere V.O.I.D..
+interrotto: list[bool] = []
+win.on_interrupt = lambda: interrotto.append(True)
+QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.qWait(120)  # pyright: ignore[reportCallIssue]
+a_meta = esp._m
+QTest.keyClick(win, Qt.Key.Key_Escape)  # pyright: ignore[reportCallIssue]
+QTest.qWait(30)  # pyright: ignore[reportCallIssue]
+check("Esc a meta' apertura la fa tornare indietro da li'", 0.0 < a_meta < 1.0 and esp._m <= a_meta + 0.05
+      and not interrotto, f"(cornice {a_meta:.2f} -> {esp._m:.2f})")
+check("e finisce chiusa, col tasto al suo posto", fine_animazione() and not win._remote_veil.isVisible()
+      and tasto.isVisible())
+QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+fine_animazione()
+chiamate.clear()
 
 win.on_remote_clicked = lambda: None               # dashboard non disponibile
 QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]

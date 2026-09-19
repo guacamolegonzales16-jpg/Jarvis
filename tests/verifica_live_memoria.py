@@ -78,7 +78,7 @@ async def main() -> int:
     live._vocab_cache = ""            # niente Spotify: qui conta solo il config
     live._handle_ripresa = None
     config = M.VoidLive._build_config(live)
-    nomi = {d.name for t in (config.tools or []) for d in (t.function_declarations or [])}
+    nomi = {d.name for t in (config.tools or []) for d in (getattr(t, "function_declarations", None) or [])}
     memoria = sorted(n for n in nomi if n and n.startswith("memory_"))
     print(f"config: {len(nomi)} tool, di memoria {memoria}")
     if len(memoria) != 4:
