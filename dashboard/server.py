@@ -593,6 +593,9 @@ class DashboardServer:
         @app.get("/auto-login")
         async def auto_login(req: Request, key: str = ""):
             """QR code target — validates one-time key, creates session, redirects phone."""
+            # Come /login: la chiave si scrive anche a mano nella barra
+            # dell'indirizzo, dove la tastiera del telefono mette le minuscole.
+            key = key.strip().upper()
             now = time.time()
             ip = self._indirizzo(req)
             troppi = self._troppi_tentativi(ip)

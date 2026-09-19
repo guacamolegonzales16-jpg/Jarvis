@@ -111,6 +111,10 @@ try:
 except Exception:
     check("un token scaduto non apre il WebSocket", True)
 
+srv2, web2 = nuovo()
+r = web2.get(f"/auto-login?key={srv2.new_key().lower()}")
+check("il link del QR vale anche scritto a mano, in minuscolo", "Connecting to V.O.I.D." in r.text)
+
 r = web.post("/api/device-login", json={"device_token": dev})
 check("il telefono associato rientra da solo", r.status_code == 200 and r.json().get("ok") is True)
 srv._device_sessions[dev]["scade"] = S.time.time() - 1
