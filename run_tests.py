@@ -7,7 +7,7 @@ Lancia tutte le suite di verifica di V.O.I.D. e riassume com'è andata.
     python run_tests.py wake      solo quelle il cui nome contiene "wake"
     python run_tests.py -v        mostra anche l'uscita di quelle che passano
 
-Le suite si trovano da sole: ogni file test_*.py di questa cartella.
+Le suite si trovano da sole: ogni file test_*.py di questa cartella e di tests/.
 Chi passa non stampa nulla, chi fallisce stampa tutto — così un guasto si
 vede subito senza dover scorrere quattrocento righe di righe verdi.
 
@@ -28,7 +28,8 @@ assicura_utf8()
 
 
 def suite() -> list[str]:
-    return sorted(glob.glob("test_*.py"))
+    # Anche quelle in tests/: stesse regole, lanciate da qui come le altre.
+    return sorted(glob.glob("test_*.py")) + sorted(glob.glob("tests/test_*.py"))
 
 
 def main() -> int:

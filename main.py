@@ -2085,29 +2085,42 @@ class VoidLive:
         except Exception as e:
             print(f"[VOID] ⚠️  Diario non disponibile: {e}")
 
+        function_declarations = [
+            types.FunctionDeclaration(**declaration) for declaration in TOOL_DECLARATIONS
+        ]
+
         # Tool di memoria persistente esposti via MCP. Scrivono nello stesso
         # database di save_memory: dal 2026-09-08 la memoria e' una sola.
-        mcp_declarations = self._memory_bridge.declarations
+        # Si aggiungono a quelli nativi, mai al loro posto: un nome gia'
+        # preso resta al tool nativo.
+        nativi = {d.name for d in function_declarations}
+        mcp_declarations = []
+        for d in self._memory_bridge.declarations:
+            if d.name in nativi:
+                print(f"[Memory MCP] ⚠️  '{d.name}' e' gia' un tool nativo: quello di memoria resta fuori")
+            else:
+                mcp_declarations.append(d)
         if mcp_declarations:
             parts.append(
                 "[MEMORIA PERSISTENTE]\n"
                 "Hai una memoria a lungo termine che sopravvive al riavvio, accessibile con i tool "
-                f"{', '.join(sorted(self._memory_bridge.tool_names))} e con save_memory.\n"
+                f"{', '.join(sorted(str(d.name) for d in mcp_declarations))} e con save_memory.\n"
+                "- Salva i fatti stabili che l'utente dichiara su di se': nome, gusti, persone della "
+                "sua vita, progetti, abitudini, decisioni prese.\n"
+                "- Non salvare le chiacchiere passeggere: il meteo, un comando appena eseguito, "
+                "l'umore di oggi, una frase detta di passaggio.\n"
+                "- Prima di dire \"non lo so\" o \"non me lo ricordo\" su qualcosa di personale "
+                "dell'utente, cerca con memory_search, usando le parole che userebbe l'utente.\n"
                 "save_memory e memory_set scrivono nello stesso identico posto: usa save_memory "
                 "quando la categoria e' una di quelle note (identity, preferences, projects, "
                 "relationships, wishes, notes), memory_set quando te ne serve una tua. Non salvare "
-                "la stessa cosa con tutti e due.\n"
+                "la stessa cosa con tutti e due. Salva in silenzio, senza annunciarlo.\n"
                 "Quello che salvi adesso te lo ritrovi scritto qui sopra, in "
-                "[WHAT YOU KNOW ABOUT THIS PERSON], alla prossima connessione.\n"
-                "Usa memory_search quando ti serve un dettaglio del passato e non ricordi la chiave "
-                "esatta. Salva in silenzio, senza annunciarlo ogni volta.\n\n"
+                "[WHAT YOU KNOW ABOUT THIS PERSON], alla prossima connessione.\n\n"
             )
 
         parts.append(sys_prompt)
 
-        function_declarations = [
-            types.FunctionDeclaration(**declaration) for declaration in TOOL_DECLARATIONS
-        ]
         function_declarations.extend(mcp_declarations)
 
         return types.LiveConnectConfig(
@@ -2344,8 +2357,14 @@ class VoidLive:
 
         try:
             if self._memory_bridge.handles(name):
-                # memory_set / memory_get / memory_search / memory_delete
-                result = await self._memory_bridge.call(name, args)
+                # memory_set / memory_get / memory_search / memory_delete.
+                # Il bridge risponde gia' nella forma della FunctionResponse,
+                # {"result": ...} o {"error": ...}, non solleva mai e scrive
+                # da se' la riga [MEMORY] nel log.
+                risposta = await self._memory_bridge.call(name, args)
+                if not self.ui.muted and not getattr(self, "_scanning_active", False):
+                    self.ui.set_state("LISTENING")
+                return types.FunctionResponse(id=fc.id, name=name, response=risposta)
 
             elif name == "open_app":
                 r = await loop.run_in_executor(None, lambda: open_app(parameters=args, response=None, player=self.ui))
@@ -3716,7 +3735,10 @@ class VoidLive:
             print(f"[discord] disattivato: {e}")
 
         # Il bridge va aperto PRIMA di _build_config(): le sue declaration
-        # devono finire nel config della sessione Live.
+        # devono finire nel config della sessione Live. Apre il client MCP
+        # una volta sola, nel suo thread, e lo tiene aperto: le
+        # riconnessioni qui sotto non lo toccano. Non solleva mai: senza
+        # memoria V.O.I.D. parte lo stesso.
         await self._memory_bridge.start()
 
         while True:

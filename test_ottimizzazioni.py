@@ -451,7 +451,7 @@ finally:
 
 
 # ══════════════════════════════════════════════════════════════════════
-print("\nMemoria: dichiarazioni in cache, client al primo uso")
+print("\nMemoria: dichiarazioni in cache, client aperto in sottofondo")
 # ══════════════════════════════════════════════════════════════════════
 import json as _json  # noqa: E402
 
@@ -467,20 +467,22 @@ try:
         await b1.stop()
 
         b2 = B.MemoryMCPBridge()
-        check("dalla cache start() riesce", await b2.start() is True)
+        t0 = time.perf_counter()
+        ok = await b2.start()
+        durata = time.perf_counter() - t0
+        check("dalla cache start() riesce subito, senza aspettare il client", ok is True and durata < 0.5,
+              f"({durata * 1000:.0f} ms)")
         check("con gli stessi tool", b2.tool_names == {"memory_set", "memory_get", "memory_search", "memory_delete"})
-        check("senza aprire il client", b2._client is None)
         r = await b2.call("memory_search", {"query": "zzz-nessun-ricordo-cosi"})
-        check("la prima chiamata apre il client e risponde", b2._client is not None and "non disponibile" not in r,
-              r[:60])
+        check("il client si apre da solo e la chiamata risponde", "result" in r, str(r)[:60])
         await b2.stop()
 
         dati = _json.loads(B._CACHE.read_text(encoding="utf-8"))
         dati["impronta"] = "vecchia"
         B._CACHE.write_text(_json.dumps(dati), encoding="utf-8")
-        check("una cache di un'altra versione non vale", B._leggi_cache() == [])
+        check("una cache di un'altra versione non vale", B._leggi_cache() == ([], {}))
         B._CACHE.write_text("{rotto", encoding="utf-8")
-        check("una cache rovinata non vale, e non rompe niente", B._leggi_cache() == [])
+        check("una cache rovinata non vale, e non rompe niente", B._leggi_cache() == ([], {}))
 
     asyncio.run(_freddo_poi_cache())
 finally:

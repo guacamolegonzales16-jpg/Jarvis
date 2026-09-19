@@ -846,7 +846,7 @@ def main() -> int:
             M.conversazioni = lambda parameters=None, player=None, **_k: "Nessuna conversazione trovata."  # type: ignore[assignment]
 
             async def _niente(self, name, args):  # type: ignore[no-untyped-def]
-                return "ok"
+                return {"result": "ok"}
             import memory_bridge
             memory_bridge.MemoryMCPBridge.call = _niente  # type: ignore[method-assign]
         if args.tool_lento:

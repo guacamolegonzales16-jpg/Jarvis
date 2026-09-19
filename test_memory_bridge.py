@@ -5,12 +5,18 @@ Smoke test del bridge fra il server MCP di memoria e la sessione Gemini Live.
 
 Verifica, senza toccare la rete e senza aprire una sessione Live vera:
   1. che il config della sessione si costruisca sia con che senza bridge;
-  2. che i 4 tool MCP finiscano nelle function declaration del config
-     accanto a quelli nativi, senza duplicati e senza perderne;
-  3. che gli schema passati all'API non contengano chiavi non supportate;
-  4. che _execute_tool() instradi davvero le tool_call al server MCP;
-  5. che gli errori (argomenti mancanti, tool sconosciuto, bridge spento)
-     tornino come stringa e non come eccezione.
+  2. che il client MCP si apra da solo all'avvio, nel suo thread, e resti
+     lo stesso attraverso le riconnessioni;
+  3. che i 4 tool MCP finiscano nelle function declaration del config
+     accanto a quelli nativi, senza duplicati e senza perderne, e che il
+     prompt dica quando salvare e quando cercare;
+  4. che gli schema passati all'API non contengano chiavi non supportate;
+  5. che _execute_tool() instradi davvero le tool_call al server MCP;
+  6. che gli errori (argomenti mancanti, argomenti storti, timeout) tornino
+     come {"error": ...} e non come eccezione, e che dopo un timeout la
+     memoria funzioni ancora;
+  7. che con il server che non parte V.O.I.D. si avvii lo stesso, senza
+     memoria.
 
 Uso:
     python test_memory_bridge.py
@@ -22,11 +28,17 @@ dal test stesso: i ricordi reali non vengono toccati.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
+import re
 import sys
+import threading
+import time
 import types as _pytypes
 from typing import Any
 
 import main as M
+import memory_bridge as B
 from core.console import assicura_utf8
 
 # Prima di qualunque print: i messaggi hanno emoji.
@@ -35,10 +47,12 @@ assicura_utf8()
 MCP_TOOLS = {"memory_set", "memory_get", "memory_search", "memory_delete"}
 TEST_CATEGORY = "smoke_test"
 
-# Chiavi ammesse dall'API Live in uno schema di parametri.
+# Parole di JSON Schema che la documentazione dell'API ammette in
+# parameters_json_schema; con `parameters` (types.Schema) sono ancora meno.
 ALLOWED_SCHEMA_KEYS = {
-    "type", "description", "properties", "required",
-    "items", "enum", "format", "nullable",
+    "$id", "$defs", "$ref", "$anchor", "type", "format", "title", "description",
+    "enum", "items", "prefixItems", "minItems", "maxItems", "minimum", "maximum",
+    "anyOf", "oneOf", "properties", "additionalProperties", "required", "nullable",
 }
 
 
@@ -70,9 +84,14 @@ def _prompt(cfg: Any) -> str:
     return str(cfg.system_instruction or "")
 
 
+def _risposta(response: Any) -> dict[str, Any]:
+    """Il dizionario dentro una FunctionResponse."""
+    return dict(response.response or {})
+
+
 def _result(response: Any) -> str:
-    """Il testo dentro una FunctionResponse."""
-    return str((response.response or {}).get("result", ""))
+    """Il testo dentro una FunctionResponse andata a buon fine."""
+    return str(_risposta(response).get("result", ""))
 
 
 def _schema_keywords(node: Any, found: set[str] | None = None) -> set[str]:
@@ -81,7 +100,7 @@ def _schema_keywords(node: Any, found: set[str] | None = None) -> set[str]:
     if isinstance(node, dict):
         for key, value in node.items():
             found.add(key)
-            if key == "properties" and isinstance(value, dict):
+            if key in ("properties", "$defs") and isinstance(value, dict):
                 for sub in value.values():
                     _schema_keywords(sub, found)
             else:
@@ -90,6 +109,26 @@ def _schema_keywords(node: Any, found: set[str] | None = None) -> set[str]:
         for item in node:
             _schema_keywords(item, found)
     return found
+
+
+def _nuovo_live(ponte: Any) -> Any:
+    live: Any = M.VoidLive.__new__(M.VoidLive)
+    live.ui = _FakeUI()
+    live._memory_bridge = ponte
+    # Vocabolario gia' pronto: il test non deve chiamare la rete.
+    live._vocab_cache = ""
+    live._autonomous_context = False
+    live._auto_step_count = 0
+    return live
+
+
+async def _aspetta(condizione: Any, entro: float = 10.0) -> bool:
+    fine = time.monotonic() + entro
+    while time.monotonic() < fine:
+        if condizione():
+            return True
+        await asyncio.sleep(0.02)
+    return bool(condizione())
 
 
 async def main() -> int:
@@ -104,15 +143,10 @@ async def main() -> int:
             failed += 1
             print(f"  FAIL {label} {extra}".rstrip())
 
-    live: Any = M.VoidLive.__new__(M.VoidLive)
-    live.ui = _FakeUI()
-    live._memory_bridge = M.MemoryMCPBridge()
-    # Vocabolario gia' pronto: il test non deve chiamare la rete.
-    live._vocab_cache = ""
-    live._autonomous_context = False
-    live._auto_step_count = 0
+    ponte = B.MemoryMCPBridge()
+    live = _nuovo_live(ponte)
 
-    def call_tool(name: str, args: dict):
+    def call_tool(name: str, args: Any):
         fc = _pytypes.SimpleNamespace(id="fc-test", name=name, args=args)
         return M.VoidLive._execute_tool(live, fc)
 
@@ -124,9 +158,15 @@ async def main() -> int:
     check("prompt senza sezione memoria", "[MEMORIA PERSISTENTE]" not in _prompt(cfg_before))
 
     print("--- 2. avvio del bridge ---")
-    check("start() riuscito", await live._memory_bridge.start() is True)
-    check("i 4 tool sono stati recuperati", live._memory_bridge.tool_names == MCP_TOOLS,
-          str(sorted(live._memory_bridge.tool_names)))
+    check("start() riuscito", await ponte.start() is True)
+    check("i 4 tool sono stati recuperati", ponte.tool_names == MCP_TOOLS, str(sorted(ponte.tool_names)))
+    check("il client si apre da solo, senza aspettare una chiamata",
+          await _aspetta(lambda: ponte._vita is not None and ponte._vita.client is not None))
+    vita = ponte._vita
+    assert vita is not None
+    check("e vive in un thread suo, non in quello della voce",
+          vita.thread.name == "memoria-mcp" and vita.thread is not threading.current_thread())
+    client_iniziale = vita.client
 
     print("--- 3. config con bridge ---")
     cfg = M.VoidLive._build_config(live)
@@ -135,19 +175,31 @@ async def main() -> int:
     check("i tool MCP sono nel config", names >= MCP_TOOLS)
     check("i tool nativi non sono andati persi", native <= names, f"({len(native)} -> {len(names)})")
     check("nessun nome duplicato", len(names) == len(decls))
-    check("il prompt annuncia la memoria", "[MEMORIA PERSISTENTE]" in _prompt(cfg))
+    prompt = _prompt(cfg)
+    check("il prompt annuncia la memoria", "[MEMORIA PERSISTENTE]" in prompt)
+    check("e dice di salvare i fatti stabili", "fatti stabili" in prompt)
+    check("di non salvare le chiacchiere passeggere", "chiacchiere passeggere" in prompt)
+    check("e di cercare prima di dire 'non lo so'", "non lo so" in prompt and "memory_search" in prompt)
     check("il config e' serializzabile", isinstance(cfg.model_dump(exclude_none=True, mode="json"), dict))
 
     print("--- 4. schema compatibili con l'API Live ---")
     offenders = []
     for decl in decls:
-        if decl.name not in MCP_TOOLS or decl.parameters is None:
+        if decl.name not in MCP_TOOLS:
             continue
-        dumped = decl.parameters.model_dump(exclude_none=True, mode="json")
+        if decl.parameters_json_schema is not None:
+            dumped = decl.parameters_json_schema
+        elif decl.parameters is not None:
+            dumped = decl.parameters.model_dump(exclude_none=True, mode="json")
+        else:
+            offenders.append((decl.name, "nessuno schema"))
+            continue
         extra = _schema_keywords(dumped) - ALLOWED_SCHEMA_KEYS
         if extra:
             offenders.append((decl.name, sorted(extra)))
     check("nessuna keyword di schema non supportata", not offenders, str(offenders))
+    check("schema come JSON Schema, se la libreria lo sa passare",
+          not B._USA_JSON_SCHEMA or all(d.parameters_json_schema for d in decls if d.name in MCP_TOOLS))
 
     print("--- 5. instradamento delle tool_call ---")
     r = await call_tool("memory_set", {"key": "bridge_smoke", "value": "attivo", "category": TEST_CATEGORY})
@@ -168,18 +220,107 @@ async def main() -> int:
 
     print("--- 6. robustezza ---")
     r = await call_tool("memory_set", {})
-    check("argomenti mancanti -> stringa, non eccezione", "fallito" in _result(r))
+    check("argomenti mancanti -> {'error': ...}, non eccezione",
+          "error" in _risposta(r) and "result" not in _risposta(r), str(_risposta(r))[:70])
 
     r = await call_tool("tool_inesistente_xyz", {})
     check("tool sconosciuto gestito", "Unknown tool" in _result(r))
 
     live._auto_step_count = 0
     results = await asyncio.gather(*[call_tool("memory_search", {"query": f"q{i}"}) for i in range(6)])
-    check("6 tool_call concorrenti", len(results) == 6 and all(x.response for x in results))
+    check("6 tool_call concorrenti", len(results) == 6 and all("result" in _risposta(x) for x in results))
 
-    print("--- 7. spegnimento ---")
-    await live._memory_bridge.stop()
-    await live._memory_bridge.stop()   # idempotente
+    for args in (None, ["non", "un", "dizionario"], 42):
+        r2 = await ponte.call("memory_search", args)
+        check(f"call() con argomenti {type(args).__name__} non solleva", "error" in r2 or "result" in r2, str(r2)[:60])
+    r2 = await ponte.call("memory_boh", {})
+    check("nome di memoria che non esiste -> errore", "error" in r2, str(r2)[:60])
+
+    uscita = io.StringIO()
+    with contextlib.redirect_stdout(uscita):
+        await ponte.call("memory_get", {"key": "bridge_smoke", "category": TEST_CATEGORY})
+    riga = uscita.getvalue().strip()
+    check("riga di log [MEMORY] nome | argomenti | durata | esito",
+          re.fullmatch(r'\[MEMORY\] memory_get \| \{"key": "bridge_smoke", "category": "smoke_test"\} '
+                       r'\| \d+ ms \| ok', riga) is not None, riga)
+
+    import memory_mcp_server
+    db = memory_mcp_server.db
+    thread_del_tool: list[str] = []
+    cerca_vero = db.search
+
+    def cerca_spia(query: str, limit: int = 5) -> Any:
+        thread_del_tool.append(threading.current_thread().name)
+        return cerca_vero(query, limit)
+
+    db.search = cerca_spia  # type: ignore[method-assign]
+    await ponte.call("memory_search", {"query": "spia"})
+    check("SQLite non lavora nel thread della voce",
+          len(thread_del_tool) == 1 and thread_del_tool[0] != threading.current_thread().name,
+          str(thread_del_tool))
+
+    def cerca_lenta(query: str, limit: int = 5) -> Any:
+        time.sleep(0.8)
+        return cerca_vero(query, limit)
+
+    limite_vero = B._CALL_TIMEOUT_S
+    B._CALL_TIMEOUT_S = 0.3
+    db.search = cerca_lenta  # type: ignore[method-assign]
+    try:
+        t0 = time.perf_counter()
+        r2 = await ponte.call("memory_search", {"query": "lenta"})
+        durata = time.perf_counter() - t0
+    finally:
+        B._CALL_TIMEOUT_S = limite_vero
+        del db.search           # torna il metodo della classe
+    check("timeout -> {'error': ...} dopo il limite, non un'attesa senza fine",
+          "error" in r2 and durata < 0.6, f"({durata * 1000:.0f} ms) {r2}")
+    await asyncio.sleep(0.7)    # la ricerca lenta finisce nel suo thread
+    r2 = await ponte.call("memory_search", {"query": "dopo"})
+    check("dopo un timeout la memoria risponde ancora", "result" in r2, str(r2)[:60])
+
+    print("--- 7. riconnessioni ---")
+    for _ in range(2):
+        M.VoidLive._build_config(live)
+    r = await call_tool("memory_search", {"query": "attivo"})
+    check("dopo due config nuovi il client e' lo stesso di prima",
+          ponte._vita is vita and vita.client is client_iniziale and "result" in _risposta(r))
+
+    print("--- 8. server che non parte ---")
+    modulo_vero = sys.modules["memory_mcp_server"]
+    cache_vera = B._leggi_cache
+    sys.modules["memory_mcp_server"] = None  # type: ignore[assignment]  # import impossibile
+    try:
+        B._leggi_cache = lambda: ([], {})    # primo avvio: niente cache
+        rotto = B.MemoryMCPBridge()
+        uscita = io.StringIO()
+        with contextlib.redirect_stdout(uscita):
+            ok = await rotto.start()
+        check("senza cache: start() dice False, non solleva", ok is False)
+        check("con un avviso nel log", "memoria persistente disattivata" in uscita.getvalue())
+        cfg_rotto = M.VoidLive._build_config(_nuovo_live(rotto))
+        check("e V.O.I.D. parte con i soli tool nativi", _names(cfg_rotto) == native)
+        check("senza promettere la memoria nel prompt", "[MEMORIA PERSISTENTE]" not in _prompt(cfg_rotto))
+        await rotto.stop()
+
+        B._leggi_cache = cache_vera          # la cache c'e': start() si fida
+        rotto = B.MemoryMCPBridge()
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = await rotto.start()
+            guasto = await _aspetta(lambda: rotto._vita is not None and rotto._vita.guasto)
+            r2 = await rotto.call("memory_search", {"query": "x"})
+        check("con la cache: start() riesce, poi il client non si apre", ok is True and guasto)
+        check("la chiamata risponde 'non disponibile' come errore", "non disponibile" in r2.get("error", ""), str(r2))
+        check("e alla connessione dopo la memoria non si offre piu'", not rotto.declarations)
+        await rotto.stop()
+    finally:
+        sys.modules["memory_mcp_server"] = modulo_vero
+        B._leggi_cache = cache_vera
+
+    print("--- 9. spegnimento ---")
+    await ponte.stop()
+    await ponte.stop()   # idempotente
+    check("il thread della memoria e' finito", not vita.thread.is_alive())
     r = await call_tool("memory_set", {"key": "a", "value": "b"})
     check("dopo stop() il tool non e' piu instradato", "Unknown tool" in _result(r))
     check("il config torna ai soli tool nativi",
