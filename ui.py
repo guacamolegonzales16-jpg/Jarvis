@@ -7,7 +7,8 @@ Composizione:
     pulsa di continuo, e accelera quando l'utente scrive;
   - in alto un orologio testuale e il marchio;
   - in basso un prompt senza bordo (`>` + testo + cursore a blocco) e una
-    riga di stato;
+    riga di stato; nell'angolo in basso a destra il tasto del controllo
+    remoto;
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
@@ -1285,6 +1286,26 @@ class MainWindow(QMainWindow):
         self._cam.hide()
         self._cam_stop = threading.Event()
 
+        # --- controllo remoto -----------------------------------------
+        # La prima interfaccia aveva un tasto; la riscrittura aveva
+        # lasciato solo F2 e /remote, che chi non li conosce non trova.
+        # Costruito prima dei riquadri: quello dei contenuti, in basso a
+        # destra anche lui, quando si apre gli sta sopra e lo copre.
+        # Niente fuoco: cliccarlo non deve togliere il cursore al prompt.
+        self._remote_btn = QPushButton("CONTROLLO REMOTO", root)
+        self._remote_btn.setFont(mono(8, QFont.Weight.Normal, 2.2))
+        self._remote_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._remote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._remote_btn.setStyleSheet(
+            "QPushButton { background: transparent;"
+            " border: 1px solid rgba(255,255,255,38);"
+            " color: rgba(255,255,255,97); padding: 0; }"
+            "QPushButton:hover { border-color: rgba(255,255,255,120);"
+            " color: #ffffff; }"
+            "QPushButton:pressed { background: rgba(255,255,255,20); }"
+        )
+        self._remote_btn.clicked.connect(self._toggle_remote)
+
         # --- strati effimeri ------------------------------------------
         self._content_veil = ContentVeil(root)
         self._content_veil.on_visibility = self._layout_bottom
@@ -1361,6 +1382,8 @@ class MainWindow(QMainWindow):
                                   QFont.Weight.Normal, 3.4 * k))
         self._log.riscala(k)
         self._file_hint.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
+        self._remote_btn.setFont(mono(max(7, int(8 * k)),
+                                      QFont.Weight.Normal, 2.2 * k))
         self._prompt.riscala(k)
         self._riscala_pannello(k)
         return k
@@ -1408,6 +1431,14 @@ class MainWindow(QMainWindow):
             # comunque: il volto deve sapere dove tornare, chiudendo.
             self._volto.aggiorna_sfera(*self._sfera_mesh())
 
+        # Nell'angolo, con lo stesso margine del riquadro dei contenuti.
+        # Prima della colonna in basso, che si misura sulla sua larghezza.
+        margine = int(22 * k)
+        bw = (QFontMetrics(self._remote_btn.font())
+              .horizontalAdvance(self._remote_btn.text()) + int(28 * k))
+        bh = int(26 * k)
+        self._remote_btn.setGeometry(w - bw - margine, h - bh - margine, bw, bh)
+
         self._layout_bottom(w, h)
 
         # Anteprima camera spostata a sinistra: l'angolo in basso a destra
@@ -1417,8 +1448,7 @@ class MainWindow(QMainWindow):
 
         # Riquadro dei contenuti: in basso a destra, di dimensioni normali,
         # non più un pannello centrale che copre la massa.
-        margine = int(22 * k)
-        vw = max(int(320 * k), min(int(470 * k), int(w * 0.34)))
+        vw =max(int(320 * k), min(int(470 * k), int(w * 0.34)))
         vh = max(int(240 * k), min(int(430 * k), int(h * 0.46)))
         self._content_veil.setGeometry(w - vw - margine, h - vh - margine, vw, vh)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
@@ -1495,18 +1525,26 @@ class MainWindow(QMainWindow):
         w = cw.width() if w is None else w
         h = cw.height() if h is None else h
 
+        k = self._k
         libero = w
+        # Il tasto del controllo remoto sta nell'angolo, all'altezza delle
+        # ultime righe della chat: la chat si stringe della sua larghezza da
+        # tutti e due i lati, cosi' resta centrata e non gli passa sotto.
+        # Sulla finestra di riferimento la colonna quasi non cambia; conta
+        # nelle finestre strette. Col riquadro aperto il tasto e' coperto.
+        riserva = self._remote_btn.width() + int(22 * k)
         if self._content_veil.isVisible():
             libero = max(280, self._content_veil.x() - 30)
+            riserva = 0
 
-        k = self._k
         self._file_hint.setGeometry(0, int(h * 0.685), libero, int(16 * k))
         self._prompt.setGeometry(0, int(h * 0.72), libero, int(30 * k))
         self._status.setGeometry(0, int(h * 0.78), libero, int(14 * k))
         # Fino in fondo alla finestra, non quattro righe: e' lo spazio in
         # cui si scorre, e piu' ne ha piu' risposta si legge per volta.
         cima_log = int(h * 0.83)
-        self._log.setGeometry(0, cima_log, libero,
+        self._log.setGeometry(riserva, cima_log,
+                              max(int(160 * k), libero - 2 * riserva),
                               max(int(40 * k), h - cima_log - int(14 * k)))
 
     # ------------------------------------------------------------- stato
@@ -1662,6 +1700,20 @@ class MainWindow(QMainWindow):
         auto = result[2] if len(result) >= 3 else url
         manual = result[3] if len(result) >= 4 else url
         self._remote_veil.show_key(url, key, auto, manual)
+
+    def _toggle_remote(self) -> None:
+        """Il tasto in basso a destra: apre la chiave, o la richiude.
+
+        Il riquadro sta al centro e non copre il tasto, quindi il secondo
+        clic arriva: chiuderlo e' quello che ci si aspetta. Rifare la
+        chiave a ogni clic invece cambierebbe il QR mentre lo si inquadra,
+        e lascerebbe in giro una chiave valida in piu' per dieci minuti.
+        """
+        if self._remote_veil.isVisible():
+            self._remote_veil.hide()
+            self._prompt.setFocus()
+            return
+        self._show_remote()
 
     def notify_phone_connected(self) -> None:
         self._phone_sig.emit()
