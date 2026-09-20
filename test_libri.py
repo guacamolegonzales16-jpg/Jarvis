@@ -426,6 +426,47 @@ if sys.platform == "win32":
         png = stessa.pagina(1133)
         check("e la pagina chiesta è già sullo schermo (1132-1133): nessuna navigazione",
               scritte == [] and clic == [] and png is not None, f"({scritte})")
+
+        # Un avviso rimasto aperto dalla richiesta prima ("numero di pagina
+        # non valido"): le pagine sotto sono quelle di sempre, solo velate.
+        # Va chiuso e si riparte puliti, senza ripassare dalla libreria —
+        # con l'avviso aperto il riquadro del numero non si attiva nemmeno.
+        import pyautogui as _pa
+
+        PULITO = np.random.default_rng(5).integers(0, 255, (40, 60, 3)).astype(np.int16)
+        VELATO = (PULITO * 0.7).astype(np.int16)
+        VELATO[18:22, 24:36] = 240
+        vera_press = _pa.press
+        try:
+            L.dimentica()
+            pagine_ora["img"] = PULITO
+            in_fila(LIBRERIA)
+            lettore_con(["cambiata"]).pagina(1130)          # il ricordo: pagine pulite
+            pagine_ora["img"] = VELATO                      # l'avviso è rimasto lì
+            premuti: list[str] = []
+
+            def chiude(tasto: str) -> None:
+                premuti.append(tasto)
+                pagine_ora["img"] = PULITO
+
+            _pa.press = chiude  # type: ignore[assignment]
+            in_fila(LIBRERIA)
+            clic.clear()
+            guardati.clear()
+            png = lettore_con(["cambiata"]).pagina(1131)
+            check("avviso rimasto aperto dalla richiesta prima: lo chiude e riusa il libro",
+                  premuti[:1] == ["enter"] and clic == [] and guardati == [] and png is not None,
+                  f"(tasti {premuti}, clic {clic})")
+            # E se non si chiude, il libro non si riusa: si ripassa dalla libreria.
+            pagine_ora["img"] = VELATO
+            _pa.press = lambda tasto: premuti.append(tasto)  # type: ignore[assignment]
+            in_fila({"schermata": "lettore", "descrizione": "un libro"}, LIBRERIA)
+            lettore_con(["cambiata"]).pagina(1131)
+            check("avviso che non si chiude: niente riuso, si ripassa dalla libreria",
+                  clic == [(30, 54), (600, 100)], f"({clic})")
+        finally:
+            _pa.press = vera_press  # type: ignore[assignment]
+            L.dimentica()
         # Qualcuno sfoglia il lettore fra un lavoro e l'altro.
         pagine_ora["img"] = np.full((40, 60, 3), 200, dtype=np.int16)
         in_fila({"schermata": "lettore", "descrizione": "un libro"}, LIBRERIA)

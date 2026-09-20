@@ -1350,7 +1350,21 @@ class Lettore:
             dimentica(self.app)
             return False
         prepara_finestra(h, self.app)
-        if _quanto_diverse(_pagine_ridotte(h, self.app), pagine) >= UGUALI_SOTTO:
+        ora = _pagine_ridotte(h, self.app)
+        if solo_un_avviso(ora, pagine):
+            # Un avviso rimasto aperto dalla richiesta prima (per esempio
+            # "numero di pagina non valido"): le pagine sotto sono ancora
+            # quelle che si ricorda, solo velate. Si chiude e si riparte
+            # pulito, invece di ripassare dalla libreria — o peggio, di
+            # trovarsi il riquadro del numero bloccato dall'avviso.
+            print(f"[Lettore] in {self.app.nome} era rimasto aperto un avviso: lo chiudo")
+            try:
+                self._chiudi_avviso(h, pagine)
+            except LettoreError:
+                dimentica(self.app)
+                return False
+            ora = _pagine_ridotte(h, self.app)
+        if _quanto_diverse(ora, pagine) >= UGUALI_SOTTO:
             print("[Lettore] il lettore è stato toccato dall'ultima volta: ripasso dalla libreria")
             dimentica(self.app)
             return False
