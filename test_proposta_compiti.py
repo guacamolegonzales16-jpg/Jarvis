@@ -1,0 +1,167 @@
+"""
+test_proposta_compiti.py
+------------------------
+Un esercizio costa una richiesta a Gemini invece di due — ma solo quando
+il calcolo è d'accordo.
+
+Prima ogni esercizio ne costava due: una per leggerlo dalla fotografia,
+una per scriverne lo svolgimento. Il modello che sta già guardando la
+pagina però può risolverlo mentre lo trascrive: se la sua risposta
+coincide con quella del calcolatore simbolico, la seconda richiesta non
+serve.
+
+La verifica non si perde, anzi conta di più di prima: prima il modello
+scriveva i passaggi **attorno** al risultato esatto che gli veniva dato,
+quindi coincidere era scontato; adesso risolve senza sapere cosa dirà
+SymPy, e il confronto è fra due risposte indipendenti.
+
+Si prova che:
+- proposta giusta + calcolo verificato → si tiene, niente seconda
+  richiesta;
+- proposta SBAGLIATA → si butta, anche se il modello l'ha scritta bene;
+- senza calcolo verificato non si tiene niente (non c'è con cosa
+  confrontare): si passa dalla richiesta dedicata, che pensa a fondo;
+- il risultato nel file resta sempre quello del calcolatore, mai la
+  ricopiatura del modello;
+- due modi diversi di scrivere la stessa soluzione contano come uguali;
+- chi tiene la proposta non finisce nei gruppi da riscrivere.
+
+Nessuna richiesta a Gemini: le risposte del modello sono scritte qui.
+
+Uso:
+    python test_proposta_compiti.py
+"""
+
+from __future__ import annotations
+
+import sys
+
+import actions.compiti_libro as C
+from core.console import assicura_utf8
+
+assicura_utf8()
+
+ok = fail = 0
+
+
+def check(label: str, cond: bool, extra: str = "") -> None:
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+def esercizio(espressione: str, risultato_proposto: str, passi: list[str] | None = None,
+              azione: str = "disequazione") -> C.Esercizio:
+    es = C.Esercizio("1131", "491", testo=f"Risolvi {espressione}", trovato=True,
+                     conti=[{"azione": azione, "espressione": espressione}],
+                     proposta=passi if passi is not None else ["tutto a primo membro", "studio del segno"],
+                     risultato_proposto=risultato_proposto)
+    C.calcola_esercizio(es)
+    return es
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 1. il calcolo conferma: si tiene la proposta ---")
+es = esercizio("x^2-5x+6>0", "x < 2 ∨ x > 3")
+check("il calcolo è riuscito", es.verificato, es.calcolo[:60])
+check("la proposta è accettata", C.accetta_proposta(es))
+check("lo svolgimento è quello proposto", es.svolgimento == ["tutto a primo membro", "studio del segno"])
+check("il risultato è quello del calcolatore, non la copia del modello",
+      es.risultato == ";  ".join(es.esatte) and bool(es.esatte), f"({es.risultato})")
+
+print("--- 2. la stessa soluzione scritta in un altro modo va bene lo stesso ---")
+for scritta in ("x < 2 oppure x > 3", "x<2 ∨ x>3", "x<2∨x>3"):
+    es = esercizio("x^2-5x+6>0", scritta)
+    check(f"«{scritta}» accettata", C.accetta_proposta(es))
+# Il confronto lo fa SymPy (matematica.confronta_soluzione), e la «o»
+# scritta da sola non la riconosce come disgiunzione: la proposta viene
+# rifiutata e si paga una richiesta in piu'. E' il verso giusto in cui
+# sbagliare — nel dubbio si riscrive — ma va saputo, perche' e' tempo che
+# si potrebbe risparmiare insegnando la «o» a confronta_soluzione.
+es = esercizio("x^2-5x+6>0", "x<2 o x>3")
+check("«o» da sola non è riconosciuta: si riscrive (prudenza, non errore)",
+      not C.accetta_proposta(es))
+
+print("--- 3. la proposta sbagliata si butta ---")
+for sbagliata in ("x < 3 ∨ x > 2", "2 < x < 3", "x > 3", "nessuna soluzione", "x ∈ R"):
+    es = esercizio("x^2-5x+6>0", sbagliata)
+    rifiutata = not C.accetta_proposta(es)
+    check(f"«{sbagliata}» rifiutata", rifiutata)
+    if rifiutata:
+        check("  e non lascia svolgimento dietro di sé", es.svolgimento == [], str(es.svolgimento))
+
+print("--- 4. senza calcolo verificato non si tiene niente ---")
+# Un esercizio che il calcolatore non sa fare (teoria, problema a parole).
+es = C.Esercizio("1131", "492", testo="Dimostra il teorema di Rolle", trovato=True, conti=[],
+                 proposta=["per ipotesi f è continua", "quindi esiste c"], risultato_proposto="c.v.d.")
+C.calcola_esercizio(es)
+check("il calcolo non ha verificato niente", not es.verificato)
+check("la proposta NON si tiene: va alla richiesta dedicata", not C.accetta_proposta(es))
+check("e lo svolgimento resta vuoto", es.svolgimento == [])
+
+es = esercizio("x^2-5x+6>0", "x < 2 ∨ x > 3")
+es.verificato = False
+check("verificato=False basta a rifiutare", not C.accetta_proposta(es))
+
+print("--- 5. una proposta a metà non vale ---")
+es = esercizio("x^2-5x+6>0", "")
+check("senza risultato: no", not C.accetta_proposta(es))
+es = esercizio("x^2-5x+6>0", "x < 2 ∨ x > 3", passi=[])
+check("senza passaggi: no", not C.accetta_proposta(es))
+
+print("--- 6. senza una riga «Soluzione» dal calcolatore non si tiene niente ---")
+# matematica scrive "Soluzione: ..." per le disequazioni, ma per «risolvi»
+# scrive "Soluzioni di ... in x:" con i valori nelle righe sotto: es.esatte
+# resta vuoto, e senza quello non c'è il risultato esatto da mettere nel
+# file. Allora la proposta si scarta e si passa dalla strada di sempre.
+# Vuol dire che il risparmio vale per le disequazioni — che sono il grosso
+# dei compiti veri — e non ancora per le equazioni.
+es = C.Esercizio("1131", "493", testo="a) e b)", trovato=True,
+                 conti=[{"punto": "a", "azione": "risolvi", "espressione": "x^2-4=0"},
+                        {"punto": "b", "azione": "risolvi", "espressione": "x^2-9=0"}],
+                 proposta=["a) x=±2", "b) x=±3"], risultato_proposto="Punto a: x=±2;  Punto b: x=±3")
+C.calcola_esercizio(es)
+check("il calcolo è riuscito", es.verificato)
+check("ma non lascia una riga «Soluzione»", es.esatte == [], str(es.esatte))
+check("quindi la proposta si scarta", not C.accetta_proposta(es))
+check("e l'esercizio va alla richiesta dedicata", es.svolgimento == [])
+
+print("--- 7. il confronto non si fa sugli spazi e sui simboli ---")
+n = C._normalizza_risultato
+check("≤ e <= sono la stessa cosa", n("x ≤ 3") == n("x<=3"))
+check("∨ e «o» pure", n("x<2 ∨ x>3") == n("x<2 o x>3"))
+check("il meno tipografico è un meno", n("x = −2") == n("x = -2"))
+check("ma due risultati diversi restano diversi", n("x<2") != n("x<3"))
+
+print("--- 8. chi tiene la proposta non viene richiesto a Gemini ---")
+sorgente = (__import__("pathlib").Path(C.__file__)).read_text(encoding="utf-8")
+corpo = sorgente.split("def svolgi(", 1)[1]
+check("i gruppi si fanno solo su chi non ha svolgimento",
+      "da_scrivere = [e for e in nuovi if not e.svolgimento]" in corpo)
+check("e _gruppi riceve quelli", "_gruppi(da_scrivere)" in corpo)
+lettura = sorgente.split("def _leggi_e_calcola", 1)[1].split("\ndef ", 1)[0]
+check("la proposta si valuta dopo il calcolo",
+      lettura.index("calcola_esercizio") < lettura.index("accetta_proposta"))
+
+print("--- 9. la lettura chiede davvero anche lo svolgimento ---")
+check("le istruzioni lo chiedono", "'svolgimento' e 'risultato': risolvilo anche" in sorgente)
+check("lo schema lo prevede", '"svolgimento": gt.Schema(type=gt.Type.ARRAY, items=testo)' in sorgente)
+check("ma non è obbligatorio (se non sa, lascia vuoto)",
+      'required=["numero", "testo", "completo", "conti"]' in sorgente)
+check("e leggi_esercizi lo raccoglie", "proposta=[str(r).strip() for r in e.get(\"svolgimento\")" in sorgente)
+
+print("--- 10. la vecchia strada esiste ancora, per chi ne ha bisogno ---")
+check("scrivi_soluzioni c'è ancora", callable(C.scrivi_soluzioni))
+check("e risolvi_esercizio pure", callable(C.risolvi_esercizio))
+check("il risultato esatto continua a vincere sulla copia del modello",
+      "es.risultato = \";  \".join(es.esatte)" in sorgente)
+
+# ══════════════════════════════════════════════════════════════════════
+print()
+print(f"Totale: {ok} OK, {fail} FAIL")
+if fail:
+    sys.exit(1)

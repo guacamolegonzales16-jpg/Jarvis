@@ -297,7 +297,15 @@ Per ognuno trascrivi il testo ESATTAMENTE com'e' scritto:
   copiala senza parentesi, in notazione lineare ma lasciando ∨ ∧ ≠; vuota
   se non c'e'.
 - 'immagine' e' il numero dell'immagine in cui l'esercizio comincia.
-- 'conti' sono i conti per risolverlo, senza risolverli tu: {regole_conti}
+- 'conti' sono i conti per risolverlo: {regole_conti}
+- 'svolgimento' e 'risultato': risolvilo anche, gia' che lo stai leggendo.
+  Lo svolgimento e' un elenco di passaggi, ognuno una riga o due, col metodo
+  che si usa a scuola (per le disequazioni: tutto a primo membro,
+  scomposizione, zeri, studio del segno, soluzione); matematica leggibile e
+  non codice: x², √x, ≤, ≥, ∪, frazioni come (x+1)/(x−2); niente markdown.
+  In 'risultato' la sola soluzione finale. Se non sai risolverlo o il testo
+  e' incompleto, lascia vuoti tutti e due invece di inventare: verranno
+  richiesti a parte.
 'pagina_visibile' e' il numero di pagina stampato sulla prima immagine, se si
 legge; 'pagina_visibile_2' quello della seconda, se c'e'."""
 
@@ -322,7 +330,9 @@ def _schema_lettura(gt: Any) -> Any:
                 type=gt.Type.OBJECT,
                 properties={"numero": testo, "testo": testo, "consegna_gruppo": testo,
                             "risultato_libro": testo, "completo": gt.Schema(type=gt.Type.BOOLEAN),
-                            "immagine": gt.Schema(type=gt.Type.INTEGER), "conti": _schema_conti(gt)},
+                            "immagine": gt.Schema(type=gt.Type.INTEGER), "conti": _schema_conti(gt),
+                            "svolgimento": gt.Schema(type=gt.Type.ARRAY, items=testo),
+                            "risultato": testo},
                 required=["numero", "testo", "completo", "conti"])),
             "non_trovati": gt.Schema(type=gt.Type.ARRAY, items=testo),
         },
@@ -351,6 +361,11 @@ class Esercizio:
     # righe "Soluzione" esatte che il calcolo ne ha ricavato.
     conti: list[dict[str, str]] | None = None
     esatte: list[str] = field(default_factory=list)
+    # Lo svolgimento che il modello ha proposto GIA' nella lettura, prima
+    # che il calcolatore dicesse la sua. Si tiene da parte finche' non e'
+    # stato confrontato col calcolo: vedi accetta_proposta().
+    proposta: list[str] = field(default_factory=list)
+    risultato_proposto: str = ""
 
 
 def _conti_validi(grezzi: Any) -> list[dict[str, str]]:
@@ -415,11 +430,14 @@ def leggi_esercizi(png: bytes, pagina: str, numeri: list[str],
         numero = str(e.get("numero", "")).strip().lower().rstrip(".")
         if numero in numeri and str(e.get("testo", "")).strip():
             dove = accanto[0] if accanto is not None and e.get("immagine") == 2 else pagina
-            trovati[numero] = Esercizio(dove, numero, str(e["testo"]).strip(),
-                                        str(e.get("consegna_gruppo") or "").strip(),
-                                        bool(e.get("completo", True)), True,
-                                        risultato_libro=str(e.get("risultato_libro") or "").strip(),
-                                        conti=_conti_validi(e["conti"]) if "conti" in e else None)
+            trovati[numero] = Esercizio(
+                dove, numero, str(e["testo"]).strip(),
+                str(e.get("consegna_gruppo") or "").strip(),
+                bool(e.get("completo", True)), True,
+                risultato_libro=str(e.get("risultato_libro") or "").strip(),
+                conti=_conti_validi(e["conti"]) if "conti" in e else None,
+                proposta=[str(r).strip() for r in e.get("svolgimento") or [] if str(r).strip()],
+                risultato_proposto=str(e.get("risultato") or "").strip())
     return trovati
 
 
@@ -592,6 +610,70 @@ def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str =
         if es.esatte:
             es.risultato = ";  ".join(es.esatte)
     return mancanti
+
+
+def accetta_proposta(es: Esercizio) -> bool:
+    """Lo svolgimento proposto nella lettura regge al calcolo? Se sì lo tiene.
+
+    PERCHE' ESISTE
+    Prima ogni esercizio costava due richieste a Gemini: una per leggerlo
+    dalla fotografia, una per scriverne lo svolgimento. Ma il modello che
+    sta gia' guardando la pagina puo' risolverlo mentre lo trascrive, e
+    quasi sempre la sua risposta e' la stessa a cui arriva il calcolatore.
+    Quando coincidono, la seconda richiesta non serve: e' la meta' delle
+    chiamate di rete in meno sul percorso piu' battuto.
+
+    QUELLO CHE NON SI PERDE
+    La verifica resta intera, e anzi conta di piu' di prima: prima il
+    modello scriveva i passaggi ATTORNO al risultato esatto che gli veniva
+    dato, quindi coincidere era scontato. Adesso risolve per conto suo,
+    senza sapere cosa dira' SymPy, e il confronto e' fra due risposte
+    indipendenti. Se non combaciano non si sceglie a caso: si butta la
+    proposta e si passa dalla strada di prima, dove il risultato esatto
+    viene dato al modello e lui ci scrive attorno lo svolgimento.
+
+    Senza un calcolo riuscito non c'e' niente con cui confrontare: la
+    proposta si scarta e l'esercizio va alla richiesta dedicata, che ha il
+    ragionamento lungo acceso apposta per chi deve risolvere da solo.
+    """
+    if not es.proposta or not es.risultato_proposto:
+        return False
+    if not es.verificato or not es.esatte:
+        # Niente calcolo verificato = niente confronto possibile.
+        return False
+
+    from actions.matematica import confronta_soluzione
+
+    conti = es.conti or []
+    confrontabili = [c for c in conti if c["azione"] in ("disequazione", "risolvi")]
+    if len(conti) == 1 and len(confrontabili) == 1:
+        # Il confronto vero: la risposta del modello e' equivalente alla
+        # soluzione esatta dell'espressione? Lo decide SymPy, non il testo.
+        if confronta_soluzione(confrontabili[0]["espressione"], es.risultato_proposto) is not True:
+            return False
+    elif _normalizza_risultato(";  ".join(es.esatte)) != _normalizza_risultato(es.risultato_proposto):
+        # Piu' conti (o conti non confrontabili): resta il confronto sul
+        # testo, che e' piu' severo — al minimo dubbio si riscrive.
+        return False
+
+    es.svolgimento = list(es.proposta)
+    # Il risultato del file resta quello del calcolatore, come sempre: le
+    # istruzioni al modello non sono una garanzia, e un segno sbagliato in
+    # un risultato che porta la spunta verde e' il danno peggiore.
+    es.risultato = ";  ".join(es.esatte)
+    return True
+
+
+def _normalizza_risultato(testo: str) -> str:
+    """Un risultato ridotto all'osso, per confrontarne due scritti diversi."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", str(testo or "")).lower()
+    sinonimi = {"≤": "<=", "≥": ">=", "∨": "o", "∧": "e", "∪": "o", "−": "-", "–": "-",
+                "⁄": "/", "·": "*", "×": "*", "≠": "!="}
+    for da, a in sinonimi.items():
+        t = t.replace(da, a)
+    return "".join(c for c in t if not c.isspace() and (c.isalnum() or c in "<>=!+-*/^().,;o"))
 
 
 def risolvi_esercizio(es: Esercizio, materia: str,
@@ -909,6 +991,13 @@ def _leggi_e_calcola(png: bytes, pagina: str, numeri: list[str], accanto: tuple[
                 es.conti = []
         with misura(tempi, "calcolo simbolico (matematica)"):
             calcola_esercizio(es)
+        # Se lo svolgimento che il modello ha gia' proposto leggendo la
+        # pagina regge al calcolo, l'esercizio e' finito qui: niente
+        # seconda richiesta. Vedi accetta_proposta().
+        with misura(tempi, f"confronto proposta es. {es.numero}"):
+            if accetta_proposta(es):
+                print(f"[Compiti] es. {es.numero}: svolgimento gia' buono dalla lettura, "
+                      "non serve una seconda richiesta")
     return trovati
 
 
@@ -1008,7 +1097,10 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                     elif (rif_pagina, numero) not in letti:
                         letti[(rif_pagina, numero)] = es
                         nuovi.append(es)
-                for gruppo in _gruppi(nuovi):
+                # Chi ha gia' lo svolgimento — proposto nella lettura e
+                # confermato dal calcolo — non va richiesto un'altra volta.
+                da_scrivere = [e for e in nuovi if not e.svolgimento]
+                for gruppo in _gruppi(da_scrivere):
                     controlla()
                     di(f"scrivo lo svolgimento di {', '.join(e.numero for e in gruppo)}")
                     scritture.append(pool.submit(_scrivi_gruppo, gruppo, materia, consegna, motore, tempi))
