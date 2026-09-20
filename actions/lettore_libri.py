@@ -448,6 +448,51 @@ def _porta_davanti(h: int, app: App = LAZ) -> None:
         print(f"[Lettore] {app.nome} è davanti ma lo schermo non si è ridisegnato")
 
 
+# Quante volte si prova a riprendersi il primo piano prima di arrendersi.
+RIPRESE_PRIMO_PIANO = 2
+
+
+def _assicura_primo_piano(h: int, app: App = LAZ, tentativi: int = RIPRESE_PRIMO_PIANO) -> None:
+    """Prima di premere un tasto: il primo piano dev'essere dell'app. Se non lo e', se lo riprende.
+
+    I tasti vanno alla finestra in primo piano, qualunque sia. Prima qui
+    ci si fermava e basta — "non e' piu' in primo piano, non scrivo
+    nell'altra finestra" — e una finestra passata davanti per un attimo
+    (un aggiornamento, una notifica, un terminale lasciato aperto)
+    buttava via tutti i compiti fatti fino a quel momento.
+
+    Fermarsi pero' era giusto per una ragione che resta: se davanti c'e'
+    un **terminale** o la finestra Esegui, scrivere "1131" e Invio non
+    scrive un numero di pagina, esegue un comando. E' lo stesso pericolo
+    che `actions/input_sicuro` presidia per i tool di tastiera, e qui si
+    usa la sua stessa definizione di "finestra pericolosa" per non avere
+    due idee diverse della stessa cosa.
+
+    La via d'uscita non e' chiedere conferma all'utente (i compiti girano
+    in sottofondo, e una domanda a meta' lavoro sarebbe un lavoro perso):
+    e' **riportare davanti il lettore** e ricontrollare. Si scrive solo
+    quando il primo piano e' tornato suo; se dopo i tentativi non lo e',
+    allora ci si ferma davvero, dicendo chi c'e'.
+    """
+    if nostra(h, app):
+        return
+    from actions.input_sicuro import finestra_pericolosa
+
+    for _ in range(max(1, tentativi)):
+        pericolosa = finestra_pericolosa()
+        chi = _chi_davanti()
+        if pericolosa:
+            print(f"[Lettore] davanti c'è {pericolosa}: lì un tasto è un comando, "
+                  f"riporto {app.nome} davanti prima di scrivere")
+        else:
+            print(f"[Lettore] davanti c'è {chi}: riporto {app.nome} davanti")
+        _porta_davanti(h, app)
+        if nostra(h, app):
+            return
+    raise LettoreError(f"{app.nome} non riesce a tornare in primo piano (davanti c'è {_chi_davanti()}): "
+                       "non scrivo nell'altra finestra")
+
+
 def _si_sovrappongono(a: int, b: int) -> bool:
     """Vero se le due finestre occupano un pezzo di schermo in comune."""
     import win32gui
@@ -1284,10 +1329,10 @@ class Lettore:
             # Ctrl+A che selezioni il libro.
             print(f"[Lettore] il riquadro di {app.nome} non cambia al clic: forse è già in modifica, scrivo")
         # I tasti vanno alla finestra in primo piano, qualunque sia: se nel
-        # frattempo e' passata davanti un'altra, non si scrive niente.
-        if not nostra(h, app):
-            raise LettoreError(f"{app.nome} non è più in primo piano (davanti c'è {_chi_davanti()}): non "
-                               "scrivo nell'altra finestra")
+        # frattempo e' passata davanti un'altra (un terminale, un avviso di
+        # Windows), la si rimanda dietro e si va avanti invece di buttare
+        # via i compiti a meta'.
+        _assicura_primo_piano(h, app)
         from actions.libri import etichetta
 
         with _MouseNellAngolo():
@@ -1316,8 +1361,10 @@ class Lettore:
 
         app = self.app
         for tasto in ("enter", "esc", "enter"):
-            if not nostra(h, app):
-                return
+            # Prima si tornava indietro in silenzio se il primo piano non
+            # era nostro: l'avviso restava aperto e a rompersi era la
+            # richiesta DOPO, con un messaggio che parlava d'altro.
+            _assicura_primo_piano(h, app)
             with _MouseNellAngolo():
                 pyautogui.press(tasto)
             _attendi_calma(h, None, 1.5, app)
