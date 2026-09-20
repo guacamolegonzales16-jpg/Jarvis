@@ -354,6 +354,48 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
     return None
 
+# ══════════════════════════════════════════════════════════════════════
+#  La guardia su tastiera e appunti
+# ══════════════════════════════════════════════════════════════════════
+#
+# Qui dentro si preme la tastiera vera, e a dire cosa premere è il
+# modello — che legge pagine web, schermate, PDF e messaggi altrui. Le
+# azioni che scrivono o premono tasti passano quindi da
+# `actions/input_sicuro`, che ferma le tre situazioni in cui un tasto
+# equivale a un comando (terminale in primo piano, scorciatoie di
+# sistema, testo che contiene comandi) e fa chiedere conferma all'utente.
+# La conferma può arrivare solo dalla sua voce o dalla dashboard: vedi
+# core/conferma.py.
+#
+# Mouse e scorrimento NON sono guardati apposta: un clic non esegue un
+# comando, e una domanda a ogni clic non verrebbe più letta da nessuno.
+
+# azione → (nome con cui si ricorda la conferma, che parametro guardare)
+_AZIONI_TASTIERA = {
+    "type":        ("text",  "testo"),
+    "smart_type":  ("text",  "testo"),
+    "paste":       ("text",  "testo"),
+    "hotkey":      ("keys",  "tasti"),
+    "press":       ("key",   "tasti"),
+    "clear_field": (None,    "tasti"),
+}
+
+
+def _guardia(action: str, params: dict) -> str | None:
+    """None se si può procedere, altrimenti la frase da dare al modello."""
+    voce = _AZIONI_TASTIERA.get(action)
+    if voce is None:
+        return None
+    from actions.input_sicuro import guardia_tasti, guardia_testo
+
+    campo, genere = voce
+    nome = f"computer_control:{action}"
+    if genere == "testo":
+        return guardia_testo(nome, params.get(campo, ""))
+    grezzo = params.get(campo, "") if campo else "ctrl+a delete"
+    return guardia_tasti(nome, grezzo)
+
+
 def computer_control(
     parameters: dict,
     response=None,
@@ -412,6 +454,11 @@ def computer_control(
         player.write_log(f"[Computer] {action}")
 
     print(f"[ComputerControl] ▶ {action}  {params}")
+
+    fermati = _guardia(action, params)
+    if fermati:
+        print(f"[ComputerControl] ⛔ {action}: serve la conferma dell'utente")
+        return fermati
 
     try:
 

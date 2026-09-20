@@ -7,14 +7,26 @@ import webbrowser
 
 import pyperclip
 
+from actions.input_sicuro import guardia_testo
+
 def digita_testo(testo: str):
     """
     Questa funzione fa sì che V.O.I.D. digiti del testo sulla tastiera
     e prema 'Invio' subito dopo.
+
+    Il testo lo propone il modello, che però legge anche pagine web e
+    schermate: prima di premere un tasto passa dalla guardia di
+    `input_sicuro` (comandi di sistema, terminale in primo piano). Da
+    notare che qui l'Invio è automatico — in un terminale la riga non
+    resta scritta, parte.
     """
+    fermati = guardia_testo("digita_testo", testo)
+    if fermati:
+        return fermati
+
     # Diamo un secondo di tempo prima di iniziare a digitare
-    time.sleep(1) 
-    
+    time.sleep(1)
+
     # Scrive il testo simulando la tastiera
     pyautogui.write(testo, interval=0.05) # L'intervallo simula la velocità di scrittura umana
     
@@ -167,8 +179,15 @@ def leggi_appunti():
 def scrivi_appunti(testo: str):
     """
     Scrive o copia un testo specifico all'interno degli appunti.
+
+    Anche gli appunti passano dalla guardia: un comando messo lì dentro
+    aspetta solo un Ctrl+V — che può darlo il modello con un altro tool,
+    o l'utente senza sapere cosa ci ha trovato.
     """
     if not testo:
         return "Nessun testo fornito da inserire negli appunti."
+    fermati = guardia_testo("scrivi_appunti", testo, dove="mettere negli appunti")
+    if fermati:
+        return fermati
     pyperclip.copy(testo)
     return f"Ho copiato negli appunti: '{testo}'"
