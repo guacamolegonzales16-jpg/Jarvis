@@ -1835,12 +1835,93 @@ class VoidLive:
 
         self._tailscale.submit(_all_avvio)
 
-    def tailscale_alla_chiusura(self) -> None:
+    def tailscale_alla_chiusura(self, attesa: float = 30.0) -> None:
         """V.O.I.D. si chiude: il controllo remoto si scollega con lui."""
         try:
-            self._tailscale.submit(self._spegni_tailscale, False).result(timeout=30)
+            self._tailscale.submit(self._spegni_tailscale, False).result(timeout=attesa)
         except Exception as e:
             print(f"[VOID] Tailscale non spento alla chiusura: {e}")
+
+    # Quanto dura al massimo lo spegnimento, dal "spegniti" all'uscita.
+    ATTESA_SPEGNIMENTO_S = 10.0
+    # Il tempo lasciato a Gemini per dire il suo saluto prima di chiudere.
+    SALUTO_S = 2.5
+
+    def spegni_ordinato(self) -> None:
+        """Spegne V.O.I.D. per bene, e comunque entro ATTESA_SPEGNIMENTO_S.
+
+        Prima c'era os._exit(0) dopo un secondo: usciva senza passare da
+        nessuna delle chiusure, e la piu' grave e' il controllo remoto.
+        Tailscale restava acceso, cioe' il computer restava raggiungibile
+        da fuori mentre l'utente pensava di aver spento tutto. Anche il
+        client MCP della memoria e la sessione Live restavano aperti.
+
+        Le chiusure vanno in ordine, dalla piu' importante alla meno, e
+        ognuna ha il tempo che resta: se una si impunta, le altre si fanno
+        lo stesso e alla fine si esce comunque.
+        """
+        scadenza = time.monotonic() + self.ATTESA_SPEGNIMENTO_S
+
+        def rimasto() -> float:
+            return max(0.2, scadenza - time.monotonic())
+
+        print("[VOID] 🔴 Spegnimento…")
+        time.sleep(min(self.SALUTO_S, rimasto()))      # il tempo di salutare
+
+        for cosa, chiudi in (("controllo remoto", lambda: self.tailscale_alla_chiusura(min(4.0, rimasto()))),
+                             ("memoria", self._chiudi_memoria),
+                             ("sessione Live", self._chiudi_sessione),
+                             ("finestra", self._chiudi_finestra)):
+            if time.monotonic() >= scadenza:
+                print(f"[VOID] ⏱️  tempo scaduto: {cosa} non chiuso")
+                continue
+            try:
+                chiudi()
+                print(f"[VOID] ✔️  {cosa} chiuso")
+            except Exception as e:  # noqa: BLE001 — in chiusura nessun guasto ferma gli altri
+                print(f"[VOID] ⚠️  {cosa} non chiuso ({type(e).__name__}: {e})")
+
+        import os
+
+        print("[VOID] 👋 Arrivederci.")
+        sys.stdout.flush()
+        # L'ultima parola: qualunque thread sia rimasto appeso, si esce.
+        os._exit(0)
+
+    def _nel_ciclo(self, coro, attesa: float) -> None:
+        """Esegue una coroutine nel ciclo asyncio di V.O.I.D., e aspetta."""
+        if not self._loop or self._loop.is_closed():
+            return
+        asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=attesa)
+
+    def _chiudi_memoria(self) -> None:
+        """Il client MCP della memoria, col suo thread."""
+        self._nel_ciclo(self._memory_bridge.stop(), 4.0)
+
+    def _chiudi_sessione(self) -> None:
+        """La sessione Live: si dice a Gemini che si chiude, non la si lascia cadere."""
+        sessione = self.session
+        if sessione is None:
+            return
+
+        async def _chiudi() -> None:
+            await sessione.close()
+
+        self._nel_ciclo(_chiudi(), 3.0)
+        self.session = None
+
+    def _chiudi_finestra(self) -> None:
+        """Chiude il ciclo di Qt, dal thread dello spegnimento.
+
+        quit() va chiamato dal thread della UI: invokeMethod lo mette in
+        coda a quel thread, che e' il modo di Qt per farlo da fuori.
+        """
+        from PyQt6.QtCore import QMetaObject, Qt
+        from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is not None:
+            QMetaObject.invokeMethod(app, "quit", Qt.ConnectionType.QueuedConnection)
 
     def _on_text_command(self, text: str):
         if not self._loop or not self.session:
@@ -2937,14 +3018,13 @@ class VoidLive:
                 result = self._modalita_umana(args.get("attiva", True))
 
             elif name == "shutdown_void":
-                self.ui.write_log("SYS: Shutdown requested.")
-                self.speak("Goodbye, sir.")
-                def _shutdown():
-                    import os
-                    import time
-                    time.sleep(1)
-                    os._exit(0)
-                threading.Thread(target=_shutdown, daemon=True).start()
+                self.ui.write_log("SYS: spegnimento richiesto.")
+                # Lo spegnimento vero gira in un thread suo: qui si risponde
+                # subito, così Gemini fa in tempo a salutare prima che la
+                # sessione si chiuda.
+                threading.Thread(target=self.spegni_ordinato, name="spegnimento", daemon=True).start()
+                result = ("Mi sto spegnendo. Saluta l'utente in italiano, UNA frase breve, "
+                          "e non chiamare altri strumenti.")
 
             else:
                 result = f"Unknown tool: {name}"
