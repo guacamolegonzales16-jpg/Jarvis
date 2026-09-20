@@ -69,7 +69,7 @@ import sounddevice as sd
 from google import genai
 from google.genai import types
 from config import VOICE_NAME
-from core import conferma
+from core import conferma, registro_tool
 from core.background import in_sottofondo
 from core.console import assicura_utf8
 from core.diario import diario
@@ -1889,6 +1889,11 @@ class VoidLive:
         for cosa, chiudi in (("controllo remoto", lambda: self.tailscale_alla_chiusura(min(4.0, rimasto()))),
                              ("memoria", self._chiudi_memoria),
                              ("sessione Live", self._chiudi_sessione),
+                             # Ultimo dei lavori veri: le righe ancora in coda
+                             # sono di questa sessione, e sono quelle che
+                             # dicono come e' finita.
+                             ("registro degli strumenti",
+                              lambda: registro_tool.registro().chiudi(min(2.0, rimasto()))),
                              ("finestra", self._chiudi_finestra)):
             if time.monotonic() >= scadenza:
                 print(f"[VOID] ⏱️  tempo scaduto: {cosa} non chiuso")
@@ -2404,9 +2409,25 @@ class VoidLive:
         anche quando non risponde affatto (vedi ATTESA_TOOL_S).
         """
         limite = self.ATTESA_TOOL_LUNGO_S if fc.name in self._TOOL_LUNGHI else self.ATTESA_TOOL_S
+        # Il registro delle chiamate passa da qui perche' e' l'unico punto
+        # da cui ogni tool esce: bene, male o non uscendo affatto. Scrivere
+        # non costa niente al ciclo (una riga in coda, vedi
+        # core/registro_tool.py) e non registra nessun parametro.
+        _inizio = time.monotonic()
+
+        def _registra_esito(risposta: types.FunctionResponse | None, esito: str | None = None) -> None:
+            durata = (time.monotonic() - _inizio) * 1000.0
+            if esito is None:
+                contenuto = (risposta.response or {}).get("result") if risposta else ""
+                esito = registro_tool.esito_di(contenuto)
+            registro_tool.registra(fc.name, esito, durata, dict(fc.args or {}))
+
         try:
-            return await asyncio.wait_for(self._execute_tool(fc), timeout=limite)
+            risposta = await asyncio.wait_for(self._execute_tool(fc), timeout=limite)
+            _registra_esito(risposta)
+            return risposta
         except TimeoutError:
+            _registra_esito(None, registro_tool.ERRORE)
             print(f"[VOID] ⏱️  {fc.name} non ha risposto in {limite:.0f}s: smetto di aspettarlo")
             self.ui.write_log(f"SYS: {fc.name} non ha risposto in {limite:.0f}s.")
             if fc.name in ("screen_process", "homework_help"):
@@ -2428,6 +2449,7 @@ class VoidLive:
                 )},
             )
         except Exception as e:
+            _registra_esito(None, registro_tool.ERRORE)
             traceback.print_exc()
             return types.FunctionResponse(
                 id=fc.id, name=fc.name,
