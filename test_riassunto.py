@@ -202,9 +202,16 @@ class FintoModelli:
 
 def con_modelli(esiti: dict[str, Any]) -> FintoModelli:
     finto = FintoModelli(esiti)
-    R._client = lambda: SimpleNamespace(models=finto)  # type: ignore[assignment]
+    # _client prende il tetto di tempo del tentativo: i primi della catena
+    # ne hanno uno corto, l'ultimo quello pieno (vedi TIMEOUT_PRIMI_MS in
+    # actions/riassunto.py e test_catena_modelli.py).
+    R._client = lambda timeout_ms=R.TIMEOUT_GEMINI_MS: SimpleNamespace(models=finto)  # type: ignore[assignment]
     R._PAUSE.clear()
     R._FINITI_OGGI.clear()
+    # L'ordine della catena lo decidono i log: qui si vuole quello scritto
+    # a mano, perche' le prove parlano di "il primo", "il secondo".
+    R.dimentica_ordine()
+    R._ordine_deciso = time.monotonic()
     return finto
 
 
@@ -305,7 +312,7 @@ class ModelliSchizzinosi:
 from google.genai import types as gt  # noqa: E402
 
 schizzinosi = ModelliSchizzinosi()
-R._client = lambda: SimpleNamespace(models=schizzinosi)  # type: ignore[assignment]
+R._client = lambda timeout_ms=R.TIMEOUT_GEMINI_MS: SimpleNamespace(models=schizzinosi)  # type: ignore[assignment]
 R._PAUSE.clear()
 cfg = gt.GenerateContentConfig(temperature=0.0, thinking_config=gt.ThinkingConfig(thinking_level=gt.ThinkingLevel.LOW))
 check("un modello che non conosce il livello di ragionamento: si riprova senza",
@@ -319,8 +326,11 @@ testo_lungo = "<html><head><title>T</title></head><body><article>" + "<p>Frase v
 richieste: list[Any] = []
 
 
-def finto_genera(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
-    richieste.append((contenuto, config, controllo))
+def finto_genera(contenuto: Any, config: Any = None, controllo: Any = None,
+                 lungo: bool = False) -> str:
+    # `lungo` dice che il lavoro e' lento per natura (video, PDF intero) e
+    # quindi non prende il tetto corto dei primi tentativi.
+    richieste.append((contenuto, config, controllo, lungo))
     return "RIASSUNTO FINTO"
 
 

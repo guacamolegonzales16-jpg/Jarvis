@@ -73,6 +73,15 @@ RIFIUTATO = "rifiutato"
 # Un'azione è il nome di una voce di un elenco chiuso, scritto da noi.
 _AZIONE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
+# Le due tabelle e come ci si scrive: il thread che svuota la coda non
+# deve sapere niente d'altro.
+_INSERIMENTI = {
+    "chiamate": ("INSERT INTO chiamate (quando, nome, azione, esito, durata_ms) "
+                 "VALUES (?, ?, ?, ?, ?)"),
+    "modelli": ("INSERT INTO modelli (quando, modello, esito, durata_ms) "
+                "VALUES (?, ?, ?, ?)"),
+}
+
 # Le frasi con cui i tool dicono di essersi rifiutati. Stanno qui tutte
 # insieme apposta: se domani un tool cambia il suo "no", si aggiorna in
 # un punto solo invece di scoprire fra un mese che i rifiuti non si
@@ -160,6 +169,21 @@ class RegistroTool:
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS i_quando ON chiamate(quando)")
         conn.execute("CREATE INDEX IF NOT EXISTS i_nome ON chiamate(nome)")
+        # Le richieste ai modelli di Gemini: quale ha risposto, come e in
+        # quanto. Serve a mettere per primo, nella catena di
+        # actions/riassunto.py, quello che nei fatti risponde piu' spesso
+        # e piu' in fretta — invece di quello che sembrava il migliore il
+        # giorno in cui e' stata scritta la lista.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS modelli (
+                id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                quando   TEXT    NOT NULL,
+                modello  TEXT    NOT NULL,
+                esito    TEXT    NOT NULL,
+                durata_ms INTEGER NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS i_m_quando ON modelli(quando)")
         conn.commit()
         return conn
 
@@ -182,26 +206,30 @@ class RegistroTool:
             righe = [riga]
             # Se ne sono arrivate altre nel frattempo, si scrivono
             # insieme: una transazione invece di dieci.
+            chiudere = False
             while len(righe) < 200:
                 try:
                     altra = self._coda.get_nowait()
                 except queue.Empty:
                     break
                 if altra is None:
-                    righe.append(None)  # type: ignore[arg-type]
+                    chiudere = True
                     break
                 righe.append(altra)
-            chiudere = righe and righe[-1] is None
-            if chiudere:
-                righe.pop()
-            if righe:
+            # Le righe portano il nome della tabella: le chiamate ai tool e
+            # le richieste ai modelli finiscono in due registri diversi.
+            per_tabella: dict[str, list[tuple]] = {}
+            for tabella, valori in righe:
+                per_tabella.setdefault(tabella, []).append(valori)
+            for tabella, valori in per_tabella.items():
                 try:
-                    self._conn.executemany(
-                        "INSERT INTO chiamate (quando, nome, azione, esito, durata_ms) "
-                        "VALUES (?, ?, ?, ?, ?)", righe)
-                    self._conn.commit()
-                except sqlite3.Error as e:
-                    print(f"[Registro] ⚠️ scrittura fallita: {e}")
+                    self._conn.executemany(_INSERIMENTI[tabella], valori)
+                except (sqlite3.Error, KeyError) as e:
+                    print(f"[Registro] ⚠️ scrittura fallita ({tabella}): {e}")
+            try:
+                self._conn.commit()
+            except sqlite3.Error as e:
+                print(f"[Registro] ⚠️ commit fallito: {e}")
             if chiudere:
                 break
 
@@ -216,24 +244,37 @@ class RegistroTool:
             return
         limite = (datetime.now() - timedelta(days=GIORNI_DA_TENERE)).isoformat(timespec="seconds")
         self._conn.execute("DELETE FROM chiamate WHERE quando < ?", (limite,))
+        self._conn.execute("DELETE FROM modelli WHERE quando < ?", (limite,))
         self._conn.commit()
 
     # ── l'unica cosa che chiama il ciclo della voce ───────────────────
-    def registra(self, nome: str, esito: str, durata_ms: float, azione: str = "") -> None:
-        """Mette una riga in coda e torna subito. Non solleva mai."""
+    def _in_coda(self, tabella: str, valori: tuple) -> None:
         try:
-            self._coda.put_nowait((
-                datetime.now().isoformat(timespec="seconds"),
-                str(nome or "?")[:64],
-                str(azione or "")[:32],
-                str(esito or OK)[:16],
-                int(max(0.0, durata_ms)),
-            ))
+            self._coda.put_nowait((tabella, valori))
         except queue.Full:
             # Il disco non sta dietro: si perde la riga, non il tempo.
             self.perse += 1
         except Exception:
             self.perse += 1
+
+    def registra(self, nome: str, esito: str, durata_ms: float, azione: str = "") -> None:
+        """Mette una riga in coda e torna subito. Non solleva mai."""
+        self._in_coda("chiamate", (
+            datetime.now().isoformat(timespec="seconds"),
+            str(nome or "?")[:64],
+            str(azione or "")[:32],
+            str(esito or OK)[:16],
+            int(max(0.0, durata_ms)),
+        ))
+
+    def registra_modello(self, modello: str, esito: str, durata_ms: float) -> None:
+        """Una richiesta a un modello di Gemini: quale, com'è finita, quanto."""
+        self._in_coda("modelli", (
+            datetime.now().isoformat(timespec="seconds"),
+            str(modello or "?")[:64],
+            str(esito or OK)[:16],
+            int(max(0.0, durata_ms)),
+        ))
 
     def chiudi(self, attesa: float = 2.0) -> None:
         """Svuota la coda e chiude. Si chiama allo spegnimento."""
@@ -293,6 +334,84 @@ class RegistroTool:
         return fuori
 
 
+    # Sotto questo numero di tentativi, un modello non ha ancora detto
+    # niente di statistico: tre "pieno" di fila possono essere sfortuna.
+    TENTATIVI_MINIMI = 4
+
+    def statistiche_modelli(self, giorni: int = 14) -> dict[str, dict]:
+        """Per ogni modello: quante volte, quante hanno risposto, e in quanto.
+
+        `attesa_ms` è il numero che conta per decidere l'ordine della
+        catena: la mediana di chi risponde **divisa per** la quota di
+        volte che risponde. Un modello velocissimo che però risponde una
+        volta su tre, in media costa tre tentativi: quel costo è già
+        dentro questo numero, e non si deve bilanciare a mano.
+        """
+        da = (datetime.now() - timedelta(days=giorni)).isoformat(timespec="seconds")
+        try:
+            conn = sqlite3.connect(f"file:{self.percorso}?mode=ro", uri=True)
+        except sqlite3.Error:
+            return {}
+        try:
+            conn.row_factory = sqlite3.Row
+            righe = conn.execute(
+                "SELECT modello, esito, durata_ms FROM modelli WHERE quando >= ?", (da,)
+            ).fetchall()
+        except sqlite3.Error:
+            return {}
+        finally:
+            conn.close()
+
+        grezzi: dict[str, dict] = {}
+        for r in righe:
+            v = grezzi.setdefault(r["modello"], {"tentativi": 0, "risposte": 0, "durate": []})
+            v["tentativi"] += 1
+            if r["esito"] == OK:
+                v["risposte"] += 1
+                v["durate"].append(r["durata_ms"])
+
+        fuori: dict[str, dict] = {}
+        for nome, v in grezzi.items():
+            durate = sorted(v["durate"])
+            if durate:
+                meta = len(durate) // 2
+                mediana = durate[meta] if len(durate) % 2 else (durate[meta - 1] + durate[meta]) // 2
+            else:
+                mediana = 0
+            tasso = v["risposte"] / v["tentativi"] if v["tentativi"] else 0.0
+            fuori[nome] = {
+                "modello": nome,
+                "tentativi": v["tentativi"],
+                "risposte": v["risposte"],
+                "tasso": tasso,
+                "mediana_ms": mediana,
+                # Chi non risponde mai non ha una mediana: va in fondo.
+                "attesa_ms": (mediana / tasso) if (tasso > 0 and mediana) else float("inf"),
+                "abbastanza": v["tentativi"] >= self.TENTATIVI_MINIMI,
+            }
+        return fuori
+
+    def ordina_modelli(self, predefiniti: tuple[str, ...], giorni: int = 14) -> tuple[str, ...]:
+        """La catena riordinata: davanti chi nei log risponde più spesso e prima.
+
+        Chi non ha abbastanza tentativi resta dov'era: un modello nuovo
+        non si giudica da due richieste. L'ordine scritto a mano non
+        sparisce, fa da spareggio.
+        """
+        stat = self.statistiche_modelli(giorni)
+        posizione = {m: i for i, m in enumerate(predefiniti)}
+        misurati = [m for m in predefiniti if (v := stat.get(m)) and v["abbastanza"]]
+        senza_dati = [m for m in predefiniti if m not in misurati]
+        misurati.sort(key=lambda m: (stat[m]["attesa_ms"], posizione[m]))
+        # Chi risponde va davanti; chi non ha dati lo segue nell'ordine
+        # scritto a mano; chi è misurato e non risponde mai finisce in
+        # fondo (attesa_ms infinita) — ma resta nella catena, perché
+        # domani la quota torna.
+        buoni = [m for m in misurati if stat[m]["attesa_ms"] != float("inf")]
+        mai = [m for m in misurati if stat[m]["attesa_ms"] == float("inf")]
+        return tuple(buoni + senza_dati + mai)
+
+
 _registro: RegistroTool | None = None
 _lock = threading.Lock()
 
@@ -312,6 +431,14 @@ def registra(nome: str, esito: str, durata_ms: float, args: object = None) -> No
         registro().registra(nome, esito, durata_ms, _azione_sicura(args))
     except Exception:
         # Il registro non deve poter rompere una chiamata a un tool.
+        pass
+
+
+def registra_modello(modello: str, esito: str, durata_ms: float) -> None:
+    """Scorciatoia: una richiesta a un modello di Gemini. Non solleva mai."""
+    try:
+        registro().registra_modello(modello, esito, durata_ms)
+    except Exception:
         pass
 
 

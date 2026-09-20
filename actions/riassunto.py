@@ -36,6 +36,25 @@ Sul piano gratuito "troppa richiesta" (503) e' la risposta piu'
 frequente: provando quattro modelli per un video, tre l'hanno data. Si
 scende quindi lungo una catena, e un modello appena rifiutato si salta
 per un po' invece di riaspettarlo a ogni richiesta.
+
+Due cose rendono la catena piu' veloce, e tutte e due partono dallo
+stesso fatto: il tempo peggiore non e' quello del modello che dice di
+no — quello lo dice in un secondo — ma quello del modello che accetta la
+richiesta e poi non finisce piu'.
+
+1. TETTO CORTO SUI PRIMI. I tentativi che hanno un seguito durano al
+   massimo TIMEOUT_PRIMI_MS: scaduto quello si passa al prossimo invece
+   di restare fermi ad aspettarlo. L'ultimo della catena tiene il tetto
+   pieno, perche' se sono pieni tutti conviene dare a uno il tempo di
+   finire piuttosto che scendere per cinque e tornare a mani vuote. I
+   lavori lunghi per natura (un video, un PDF intero) chiedono
+   `lungo=True` e saltano il tetto corto.
+2. L'ORDINE LO DECIDONO I LOG. Ogni richiesta lascia nel registro
+   (core/registro_tool.py) modello, esito e durata; `catena()` mette
+   davanti chi ha l'attesa attesa piu' bassa — la mediana di chi
+   risponde divisa per quante volte risponde, cosi' un modello
+   velocissimo che pero' e' pieno due volte su tre non sembra il
+   migliore. Senza registro resta l'ordine scritto a mano in MODELLI.
 """
 
 from __future__ import annotations
@@ -68,11 +87,39 @@ MODELLI = (
 )
 # Quanto saltare un modello che ha appena detto "pieno" o "quota finita".
 PAUSA_MODELLO_S = 120.0
+# Chi ha solo sforato il tetto di tempo non ha rifiutato niente: si salta
+# per poco, perche' fra mezzo minuto puo' essersi liberato.
+PAUSA_MODELLO_LENTO_S = 45.0
 # Chi ha finito la quota del giorno non la ritrova prima di qualche ora.
 PAUSA_QUOTA_GIORNO_S = 3600.0
 # Un video lungo si fa aspettare: sotto questo, anche la risposta buona
 # verrebbe troncata.
 TIMEOUT_GEMINI_MS = 150_000
+
+# IL TEMPO CHE SI PERDE A INSISTERE COL PRIMO
+# Un modello saturo di solito lo dice subito (503 in un secondo), ma non
+# sempre: capita che accetti la richiesta e poi ci metta un'eternita', e
+# con un solo tetto da 150 s tutta la catena resta ferma ad aspettare
+# **lui**. Chi viene dopo sarebbe stato libero.
+#
+# Quindi i primi tentativi hanno un tetto corto: se entro quello non ha
+# risposto, si passa al successivo invece di aspettare. L'ULTIMO della
+# catena invece ha il tetto pieno — se sono pieni tutti, tanto vale dare
+# a uno il tempo di finire davvero, altrimenti si scende per cinque
+# modelli e non si porta a casa niente.
+TIMEOUT_PRIMI_MS = 30_000
+# Lavori che sono lunghi per natura (un video da guardare) non hanno un
+# "veloce": li' il tetto corto taglierebbe le risposte buone.
+TIMEOUT_LUNGO_MS = TIMEOUT_GEMINI_MS
+
+# Ogni quanto rileggere dai log l'ordine della catena. Riordinare a ogni
+# richiesta vorrebbe dire una query SQLite per riassunto: inutile, visto
+# che l'ordine cambia nel giro di ore, non di secondi.
+RIORDINO_OGNI_S = 900.0
+# Su quanti giorni di registro si decide l'ordine. Poco: quale modello sia
+# libero cambia di settimana in settimana, e un mese fa non dice piu'
+# niente su stasera.
+GIORNI_CLASSIFICA = 14
 
 # ── Pagine ────────────────────────────────────────────────────────────
 TIMEOUT_PAGINA = 20
@@ -446,10 +493,52 @@ def istruzioni(dettaglio: str, domanda: str, titolo: str, video: bool) -> str:
     )
 
 
-def _client() -> Any:
+def _client(timeout_ms: int = TIMEOUT_GEMINI_MS) -> Any:
     from core.client_ia import client_genai
 
-    return client_genai(TIMEOUT_GEMINI_MS)
+    return client_genai(timeout_ms)
+
+
+# L'ordine della catena, com'e' adesso, e quando e' stato deciso.
+_ordine: tuple[str, ...] = MODELLI
+_ordine_deciso: float = 0.0
+
+
+def catena(adesso: float | None = None) -> tuple[str, ...]:
+    """I modelli da provare, nell'ordine che i log dicono essere il migliore.
+
+    Davanti va chi risponde piu' spesso e piu' in fretta — cioe' chi ha
+    l'attesa attesa piu' bassa (vedi `statistiche_modelli`): la mediana di
+    chi risponde divisa per quante volte risponde. Un modello velocissimo
+    che pero' dice "pieno" due volte su tre costa in media tre tentativi,
+    e quel costo va contato.
+
+    Senza registro, o senza abbastanza richieste, resta l'ordine scritto
+    in MODELLI: era una misura anche quello, fatta a mano il 2026-09-14.
+    """
+    global _ordine, _ordine_deciso
+    ora = time.monotonic() if adesso is None else adesso
+    if _ordine_deciso and (ora - _ordine_deciso) < RIORDINO_OGNI_S:
+        return _ordine
+    try:
+        from core.registro_tool import registro
+
+        nuovo = registro().ordina_modelli(MODELLI, GIORNI_CLASSIFICA)
+    except Exception as e:  # noqa: BLE001 — senza registro si va avanti lo stesso
+        print(f"[Riassunto] ordine dei modelli dai log non disponibile: {e}")
+        nuovo = MODELLI
+    if nuovo and set(nuovo) == set(MODELLI):
+        if nuovo != _ordine:
+            print(f"[Riassunto] catena: {' → '.join(nuovo)}")
+        _ordine = nuovo
+    _ordine_deciso = ora
+    return _ordine
+
+
+def dimentica_ordine() -> None:
+    """Rilegge l'ordine alla prossima richiesta (test, e cambi di giornata)."""
+    global _ordine, _ordine_deciso
+    _ordine, _ordine_deciso = MODELLI, 0.0
 
 
 def _motivo(e: Exception) -> str:
@@ -462,13 +551,22 @@ def _motivo(e: Exception) -> str:
     if ("503" in testo or "UNAVAILABLE" in testo or "overloaded" in testo.lower()
             or "504" in testo or "DEADLINE_EXCEEDED" in testo):
         return "pieno"
+    # Il tetto di tempo scaduto (TIMEOUT_PRIMI_MS). Non e' un errore del
+    # contenuto: e' questo modello che adesso non ce la fa, e il prossimo
+    # della catena puo' farcela. Senza questo ramo finiva in "altro" e la
+    # catena si fermava al primo lento — cioe' il tetto corto avrebbe
+    # peggiorato le cose invece di migliorarle.
+    if ("timeout" in testo.lower() or "timed out" in testo.lower()
+            or isinstance(e, (TimeoutError, httpx.TimeoutException))):
+        return "lento"
     if "404" in testo or "not found" in testo.lower():
         return "inesistente"
     return "altro"
 
 
 def genera(contenuto: Any, config: Any = None,
-           controllo: Callable[[Any], None] | None = None) -> str:
+           controllo: Callable[[Any], None] | None = None,
+           lungo: bool = False) -> str:
     """Il testo generato dal primo modello della catena che risponde.
 
     Si scende di modello quando uno e' pieno, ha finito la quota o non
@@ -476,30 +574,54 @@ def genera(contenuto: Any, config: Any = None,
     troppo lungo) e cambiare modello non lo risolverebbe: si ferma li'.
     `controllo` guarda la risposta intera e solleva RiassuntoError se non
     va bene anche quando c'e' del testo.
+
+    `lungo` per i lavori che sono lenti per natura (guardare un video):
+    li' il tetto corto sui primi tentativi taglierebbe le risposte buone,
+    quindi non si applica.
+
+    Ogni richiesta lascia una riga nel registro (modello, esito, durata):
+    e' da quelle che `catena()` decide chi provare per primo la volta
+    dopo.
     """
-    client = _client()
+    from core.registro_tool import ERRORE, OK, registra_modello
+
     adesso = time.monotonic()
-    disponibili = [m for m in MODELLI if _PAUSE.get(m, 0.0) <= adesso] or list(MODELLI)
+    ordine = catena()
+    disponibili = [m for m in ordine if _PAUSE.get(m, 0.0) <= adesso] or list(ordine)
     ultimo: Exception | None = None
-    for modello in disponibili:
+    for posto, modello in enumerate(disponibili):
+        # L'ultimo della catena ha il tetto pieno: se sono pieni tutti,
+        # meglio aspettarne uno che scendere per cinque e tornare a mani
+        # vuote.
+        ultimo_tentativo = posto == len(disponibili) - 1
+        tetto = TIMEOUT_LUNGO_MS if (lungo or ultimo_tentativo) else TIMEOUT_PRIMI_MS
+        partito = time.monotonic()
         try:
-            r = _chiedi(client, modello, contenuto, config)
+            r = _chiedi(_client(tetto), modello, contenuto, config)
         except Exception as e:  # noqa: BLE001 — l'SDK non ha una gerarchia utile
+            durata = (time.monotonic() - partito) * 1000.0
             motivo = _motivo(e)
-            print(f"[Riassunto] {modello}: {motivo} — {str(e)[:120]}")
+            registra_modello(modello, ERRORE if motivo == "altro" else motivo, durata)
+            print(f"[Riassunto] {modello}: {motivo} in {durata / 1000:.1f}s — {str(e)[:120]}")
             if motivo == "altro":
                 raise RiassuntoError(_spiega_errore(e)) from None
+            # Un tetto scaduto non e' colpa del modello in eterno: la
+            # pausa la merita lo stesso (adesso e' lento), ma corta.
             _PAUSE[modello] = time.monotonic() + _pausa(e)
             if _quota_del_giorno(e):
                 _FINITI_OGGI[modello] = _PAUSE[modello]
             ultimo = e
             continue
+        durata = (time.monotonic() - partito) * 1000.0
         if controllo is not None:
             controllo(r)
         testo = (r.text or "").strip()
         if testo:
+            registra_modello(modello, OK, durata)
+            print(f"[Riassunto] {modello}: risposto in {durata / 1000:.1f}s")
             _FINITI_OGGI.pop(modello, None)
             return testo
+        registra_modello(modello, ERRORE, durata)
         raise RiassuntoError("Gemini ha risposto senza dire niente.")
     finita = quota_finita_per_oggi()
     if finita:
@@ -599,6 +721,11 @@ def _pausa(e: Exception) -> float:
         dopo = re.search(r"retry in (\d+(?:\.\d+)?)s", str(e))
         if dopo:
             return min(max(float(dopo.group(1)), 5.0), PAUSA_MODELLO_S)
+    if _motivo(e) == "lento":
+        # Non ha rifiutato: ci ha messo troppo. Fra mezzo minuto puo'
+        # essersi liberato, e metterlo in castigo due minuti come un
+        # "pieno" toglierebbe dalla catena un modello che funziona.
+        return PAUSA_MODELLO_LENTO_S
     return PAUSA_MODELLO_S
 
 
@@ -624,7 +751,9 @@ def riassumi_video(cosa: Da_riassumere, dettaglio: str, domanda: str) -> str:
         types.Part(text=istruzioni(dettaglio, domanda, cosa.titolo, video=True)),
     ])
     config = types.GenerateContentConfig(media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW)
-    return genera(parti, config)
+    # Guardare un video e' lento per natura: qui il tetto corto dei primi
+    # tentativi taglierebbe le risposte buone, non i modelli saturi.
+    return genera(parti, config, lungo=True)
 
 
 def riassumi_pagina(cosa: Da_riassumere, dettaglio: str, domanda: str) -> str:
@@ -641,7 +770,8 @@ def riassumi_pagina(cosa: Da_riassumere, dettaglio: str, domanda: str) -> str:
             types.Part.from_bytes(data=dati, mime_type="application/pdf"),
             types.Part(text=istruzioni(dettaglio, domanda, cosa.titolo, video=False)),
         ])
-        return genera(parti)
+        # Un PDF intero e' come un video: si lascia il tempo di leggerlo.
+        return genera(parti, lungo=True)
 
     titolo, testo = testo_pagina(dati) if dati else ("", "")
     cosa.titolo = cosa.titolo or titolo
