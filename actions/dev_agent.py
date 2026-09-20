@@ -272,26 +272,81 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
     except Exception as e:
         return f"Install error (non-fatal): {e}"
 
-def _open_vscode(project_dir: Path) -> bool:
-    vscode_candidates = [
-        "code",
-        rf"C:\Users\{Path.home().name}\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd",
-        r"C:\Program Files\Microsoft VS Code\bin\code.cmd",
+# I nomi di progetto ammessi: lettere, numeri, - e _. Niente spazi,
+# niente separatori di percorso, niente "..".
+_NOME_PROGETTO = re.compile(r"^[A-Za-z0-9_-]{1,60}$")
+NOME_PREDEFINITO = "progetto_void"
+
+
+def nome_progetto(grezzo: str) -> str:
+    """Il nome della cartella del progetto, ripulito e controllato.
+
+    Il nome lo propone il modello (o l'utente a voce), e finisce in un
+    percorso e in una riga di comando: qui si tiene solo quello che e'
+    innocuo. Prima bastava una sostituzione, e un nome con & o | poteva
+    arrivare a cmd.exe attraverso shell=True.
+    """
+    pulito = re.sub(r"[^A-Za-z0-9_-]", "_", str(grezzo or "").strip())
+    pulito = re.sub(r"_{2,}", "_", pulito).strip("_-")[:60]
+    return pulito if _NOME_PROGETTO.match(pulito) else NOME_PREDEFINITO
+
+
+def cartella_progetto(nome: str) -> Path:
+    """La cartella del progetto, sempre dentro PROJECTS_DIR."""
+    cartella = (PROJECTS_DIR / nome_progetto(nome)).resolve()
+    radice = PROJECTS_DIR.resolve()
+    if not cartella.is_relative_to(radice) or cartella == radice:
+        cartella = radice / NOME_PREDEFINITO
+    return cartella
+
+
+def _vscode_eseguibile() -> list[str] | None:
+    """Come si lancia VS Code, senza passare da una shell.
+
+    Code.exe e' un eseguibile e si lancia diretto; code.cmd invece e' un
+    file batch, che Windows sa eseguire solo attraverso cmd.exe: in quel
+    caso lo si chiama con /c, ma con gli argomenti come lista — non e'
+    piu' una riga di comando da comporre, quindi non c'e' niente da
+    iniettarci.
+    """
+    import os
+    import shutil
+
+    esatti = [
+        Path.home() / "AppData" / "Local" / "Programs" / "Microsoft VS Code" / "Code.exe",
+        Path(r"C:\Program Files\Microsoft VS Code\Code.exe"),
     ]
-    for cmd in vscode_candidates:
-        try:
-            subprocess.Popen(
-                [cmd, str(project_dir)],
-                shell=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
-            time.sleep(1.5)
-            print(f"[DevAgent] 💻 VSCode opened: {project_dir}")
-            return True
-        except Exception:
-            continue
-    return False
+    for exe in esatti:
+        if exe.exists():
+            return [str(exe)]
+    trovato = shutil.which("code") or shutil.which("code.cmd")
+    if trovato:
+        if trovato.lower().endswith((".cmd", ".bat")):
+            return [os.environ.get("COMSPEC", "cmd.exe"), "/c", trovato]
+        return [trovato]
+    return None
+
+
+def _open_vscode(project_dir: Path) -> bool:
+    comando = _vscode_eseguibile()
+    if comando is None:
+        print("[DevAgent] VS Code non trovato: il progetto resta nella sua cartella")
+        return False
+    try:
+        # shell=False: gli argomenti restano argomenti, e il nome del
+        # progetto non puo' diventare un altro comando.
+        subprocess.Popen(
+            [*comando, str(project_dir)],
+            shell=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(1.5)
+        print(f"[DevAgent] 💻 VSCode opened: {project_dir}")
+        return True
+    except OSError as e:
+        print(f"[DevAgent] VS Code non si apre ({e})")
+        return False
 
 def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
     print(f"[DevAgent] 🚀 Running: {run_command}")
@@ -463,9 +518,8 @@ def _build_project(
         if speak: speak(msg)
         return msg
 
-    proj_name    = project_name or plan.get("project_name", "void_project")
-    proj_name    = re.sub(r"[^\w\-]", "_", proj_name)
-    project_dir  = PROJECTS_DIR / proj_name
+    proj_name    = nome_progetto(project_name or plan.get("project_name", "void_project"))
+    project_dir  = cartella_progetto(proj_name)
     project_dir.mkdir(parents=True, exist_ok=True)
 
     files        = plan.get("files", [])
