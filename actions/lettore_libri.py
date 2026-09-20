@@ -46,6 +46,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from actions import copertine
+
 # ══════════════════════════════════════════════════════════════════════
 #  Le app
 # ══════════════════════════════════════════════════════════════════════
@@ -1217,11 +1219,28 @@ class Lettore:
             self._riaggancia()
             h = self.h or h
             prepara_finestra(h, app)
-            with misura(self.tempi, "ricerca libro (modello guarda)"):
+            # Prima si guarda in casa: se la copertina di QUESTO libro e'
+            # gia' stata imparata, trovarla e' template matching in locale
+            # (decine di millisecondi) invece di una richiesta a Gemini con
+            # un'immagine dentro (da 2 a 12 secondi, misurato). Vedi
+            # actions/copertine.py. Serve solo quando il libro e' deciso:
+            # studio_libro chiede "il libro della materia" e lascia
+            # scegliere al modello.
+            with misura(self.tempi, "fotografia libreria"):
                 img, inizio = fotografa(h, app)
-                # Senza libro, la chiamata di sempre (la usa studio_libro).
-                stato = (guarda(img, self.materia, self.motore, app) if self.libro is None
-                         else guarda(img, self.materia, self.motore, app, self.libro))
+            centro_locale = None
+            if self.libro is not None:
+                with misura(self.tempi, "ricerca libro (copertina in locale)"):
+                    centro_locale = copertine.riconosci(img, app.processo, self.libro.id)
+            if centro_locale is not None:
+                stato = {"schermata": "libreria", "centro": centro_locale,
+                         "titolo_scelto": self.libro.nome if self.libro else "",
+                         "descrizione": "copertina riconosciuta in locale"}
+            else:
+                with misura(self.tempi, "ricerca libro (modello guarda)"):
+                    # Senza libro, la chiamata di sempre (la usa studio_libro).
+                    stato = (guarda(img, self.materia, self.motore, app) if self.libro is None
+                             else guarda(img, self.materia, self.motore, app, self.libro))
             schermata = stato["schermata"]
             print(f"[Lettore] {app.nome}: {schermata} — {str(stato.get('descrizione') or '')[:80]}")
             l, t, _, _ = win32gui.GetWindowRect(h)
@@ -1251,6 +1270,12 @@ class Lettore:
                 if self.libro is not None:
                     print(f"[Lettore] aperto «{self.titolo_aperto}» (chiesto «{self.libro.nome}»)")
                     self._di(f"libro aperto: {self.libro.nome}")
+                    # Il momento in cui si sa con certezza dov'era quel
+                    # libro: si ritaglia la copertina, e la prossima volta
+                    # non serve piu' chiedere a Gemini. Se il centro l'ha
+                    # trovato il riconoscimento locale, era gia' imparata.
+                    if centro_locale is None:
+                        copertine.impara(img, (centro[0], centro[1]), app.processo, self.libro.id)
                 return
             if schermata == "lettore":
                 # Un libro e' gia' aperto, ma quale non si vede dalla barra:

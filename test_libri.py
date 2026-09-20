@@ -37,6 +37,23 @@ import actions.lettore_libri as L
 from actions import libri as B
 from core.console import assicura_utf8
 
+# Le copertine imparate vanno in una cartella usa e getta: senza questo i
+# test scrivevano ritagli finti in .cache/copertine, e a una richiesta vera
+# V.O.I.D. avrebbe provato a "riconoscerli" sulla libreria dell'utente.
+L.copertine.CARTELLA = Path(tempfile.mkdtemp(prefix="void_test_copertine_"))
+# Ogni scenario e' un mondo nuovo, e un libro mai aperto non ha una
+# copertina imparata: dimenticare il libro aperto dimentica anche il suo
+# ritaglio, altrimenti uno scenario lo farebbe "riconoscere" a quelli dopo.
+_vera_dimentica = L.dimentica
+
+
+def _dimentica_tutto(app=None):
+    _vera_dimentica(app)
+    L.copertine.dimentica()
+
+
+L.dimentica = _dimentica_tutto  # type: ignore[assignment]
+
 assicura_utf8()
 
 ok = fail = 0

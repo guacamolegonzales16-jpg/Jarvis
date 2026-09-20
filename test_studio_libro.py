@@ -27,6 +27,11 @@ from core.console import assicura_utf8
 
 assicura_utf8()
 
+# Le copertine imparate vanno in una cartella usa e getta: senza questo i
+# test scrivevano ritagli finti in .cache/copertine, e a una richiesta vera
+# V.O.I.D. avrebbe provato a "riconoscerli" sulla libreria dell'utente.
+L.copertine.CARTELLA = Path(tempfile.mkdtemp(prefix="void_test_copertine_"))
+
 ok = fail = 0
 
 

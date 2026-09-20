@@ -243,6 +243,11 @@ C.genera = finto_genera  # type: ignore[assignment]
 
 print("--- 3c. le pagine affiancate del lettore ---")
 import actions.lettore_libri as L  # noqa: E402
+
+# Le copertine imparate vanno in una cartella usa e getta: senza questo i
+# test scrivevano ritagli finti in .cache/copertine, e a una richiesta vera
+# V.O.I.D. avrebbe provato a "riconoscerli" sulla libreria dell'utente.
+L.copertine.CARTELLA = Path(tempfile.mkdtemp(prefix="void_test_copertine_"))
 from PIL import Image  # noqa: E402
 
 schermo = Image.new("RGB", (2560, 1440), "white")
