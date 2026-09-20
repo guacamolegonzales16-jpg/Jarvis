@@ -1384,15 +1384,31 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "desktop_control",
-        "description": "Controls the desktop: wallpaper, organize, clean, list, stats.",
+        "description": (
+            "Il desktop: sfondo, ordine dei file, ricerca, copie, spazio sul disco. "
+            "Fa SOLO le azioni dell'elenco qui sotto, e non esegue codice: se "
+            "serve altro, scegli un altro tool o dillo all'utente."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action": {"type": "STRING", "description": "wallpaper | wallpaper_url | organize | clean | list | stats | task"},
-                "path":   {"type": "STRING", "description": "Image path for wallpaper"},
-                "url":    {"type": "STRING", "description": "Image URL for wallpaper_url"},
-                "mode":   {"type": "STRING", "description": "by_type or by_date for organize"},
-                "task":   {"type": "STRING", "description": "Natural language desktop task"},
+                "action": {
+                    "type": "STRING",
+                    "enum": ["sfondo", "sfondo_url", "sfondo_attuale", "organizza", "pulisci",
+                             "elenca", "statistiche", "cerca", "copia", "crea_cartella", "spazio"],
+                    "description": (
+                        "sfondo (cambia lo sfondo con un'immagine tua) | sfondo_url (da un indirizzo "
+                        "web) | sfondo_attuale (qual è) | organizza (i file del desktop in cartelle per "
+                        "tipo o per data) | pulisci (archivia i file del desktop) | elenca (cosa c'è sul "
+                        "desktop) | statistiche (quanti file e quanto pesano) | cerca (un file per nome) "
+                        "| copia (un file o una cartella) | crea_cartella | spazio (quanto ne resta sul "
+                        "disco)"),
+                },
+                "path":  {"type": "STRING", "description": "Il file: l'immagine per 'sfondo', l'originale per 'copia'. Solo dentro le cartelle dell'utente."},
+                "url":   {"type": "STRING", "description": "Indirizzo http/https dell'immagine, per 'sfondo_url'."},
+                "mode":  {"type": "STRING", "enum": ["by_type", "by_date"], "description": "Come organizzare: per tipo o per data."},
+                "nome":  {"type": "STRING", "description": "Cosa cercare ('cerca') o il nome della cartella nuova ('crea_cartella')."},
+                "dove":  {"type": "STRING", "description": "La cartella dove cercare, copiare o creare. Vuoto = il desktop."},
             },
             "required": ["action"]
         }

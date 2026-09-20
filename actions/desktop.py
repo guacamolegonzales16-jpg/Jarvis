@@ -1,5 +1,6 @@
 #desktop.py
 import os
+import re
 import sys
 import shutil
 import subprocess
@@ -7,10 +8,7 @@ import tempfile
 import platform
 from pathlib import Path
 from datetime import datetime
-
-# pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
-# si carica al primo uso. FAILSAFE e PAUSE stanno in core/pigro.py.
-from core.pigro import PYAUTOGUI_C_E as _PYAUTOGUI, pyautogui
+from typing import Any
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -33,128 +31,210 @@ def _get_desktop() -> Path:
             return Path(xdg)
     return Path.home() / "Desktop"
 
-def _build_sandbox() -> dict:
-    import time
+# ══════════════════════════════════════════════════════════════════════
+#  Cosa si può fare, e con quali dati
+# ══════════════════════════════════════════════════════════════════════
+#
+# PERCHE' NON SI ESEGUE PIU' CODICE SCRITTO DAL MODELLO
+# Fino al 2026-09-20 l'azione "task" chiedeva a Gemini di scrivere codice
+# Python e lo eseguiva con exec() dentro una "sandbox". Quella sandbox non
+# isolava niente: fra i nomi a disposizione c'erano getattr (da cui si
+# risale a qualunque classe, quindi a qualunque builtin) e ctypes (da cui
+# si chiama qualunque funzione di Windows). In pratica era "esegui sul mio
+# computer, con i miei permessi, quello che ha deciso un modello" — e il
+# modello legge anche pagine web, schermate e messaggi altrui: basta che
+# uno di quelli contenga un'istruzione.
+#
+# Adesso il modello NON scrive codice: sceglie UNA voce di questo elenco e
+# ne riempie i dati, che vengono controllati qui. Quello che l'elenco non
+# prevede, V.O.I.D. dice che non lo sa fare.
+#
+# Quello che l'exec permetteva, e che oggi e' coperto da un'azione:
+#   guardare file e cartelle (Path.iterdir, glob)  → "elenca", "cerca"
+#   copiare file e cartelle (shutil.copy2/copytree) → "copia"
+#   spazio del disco (shutil.disk_usage)            → "spazio"
+#   leggere lo sfondo (winreg)                      → "sfondo_attuale"
+#   cambiare lo sfondo (ctypes)                     → "sfondo", "sfondo_url"
+#   ordinare e archiviare i file                    → "organizza", "pulisci"
+#   creare una cartella                             → "crea_cartella"
+# Quello che permetteva e che NON e' coperto apposta: mouse e tastiera
+# (pyautogui) — ci sono tool loro, con le loro regole —, le chiamate a
+# ctypes e la lettura del registro fuori dallo sfondo.
 
-    safe_builtins = {
-        "print": print,
-        "len": len, "str": str, "int": int, "float": float,
-        "bool": bool, "list": list, "dict": dict, "tuple": tuple,
-        "range": range, "enumerate": enumerate, "sorted": sorted,
-        "isinstance": isinstance, "hasattr": hasattr, "getattr": getattr,
-        "max": max, "min": min, "sum": sum, "abs": abs,
-        "zip": zip, "map": map, "filter": filter,
-    }
+_RADICI_SICURE = ("Desktop", "Documents", "Documenti", "Downloads", "Download",
+                  "Pictures", "Immagini", "Music", "Musica", "Videos", "Video")
 
-    sandbox = {
-        "__builtins__": safe_builtins,
-        "Path": Path,
-        "time": time,
-        "shutil": type("shutil", (), {
-            "copy2":      shutil.copy2,
-            "copytree":   shutil.copytree,
-            "disk_usage": shutil.disk_usage,
-        })(),
-        "os_path": os.path,  
-    }
-
-    if _PYAUTOGUI:
-        sandbox["pyautogui"] = pyautogui
-
-    if _OS == "Windows":
-        try:
-            import ctypes
-            import winreg
-            sandbox["ctypes"] = ctypes
-            sandbox["winreg"] = type("winreg", (), {
-                # Sadece okuma
-                "OpenKey":      winreg.OpenKey,
-                "QueryValueEx": winreg.QueryValueEx,
-                "HKEY_CURRENT_USER": winreg.HKEY_CURRENT_USER,
-            })()
-        except ImportError:
-            pass
-
-    return sandbox
+# Un nome di cartella: lettere, numeri, spazio e pochi segni. Niente
+# separatori di percorso, niente "..", niente nomi vuoti.
+_NOME_CARTELLA = re.compile(r"^[\w \-().]{1,64}$", re.UNICODE)
+# Le immagini che si possono mettere come sfondo.
+_IMMAGINI = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
-def _execute_generated_code(code: str, player=None) -> str:
-    if not code or code.strip() == "UNSAFE":
-        return "This action cannot be performed safely."
+class DesktopError(ValueError):
+    """Dato non valido: il messaggio è già quello da dire all'utente."""
 
-    # Kod temizleme
-    if code.startswith("```"):
-        lines = code.split("\n")
-        code  = "\n".join(lines[1:-1]).strip()
 
-    sandbox      = _build_sandbox()
-    output_lines = []
-    sandbox["__builtins__"]["print"] = lambda *a: output_lines.append(" ".join(str(x) for x in a))
+def cartelle_utente() -> list[Path]:
+    """Le cartelle dove V.O.I.D. può guardare e scrivere: solo roba tua."""
+    casa = Path.home()
+    fuori = [_get_desktop(), casa]
+    fuori += [casa / nome for nome in _RADICI_SICURE]
+    return [c for c in fuori if c.exists()]
 
+
+def percorso_utente(grezzo: Any, deve_esistere: bool = True) -> Path:
+    """Il percorso, solo se sta in una cartella dell'utente.
+
+    Il modello puo' scrivere qualunque cosa in un parametro: qui si
+    guarda dove porta DAVVERO (resolve scioglie ".." e i collegamenti), e
+    se non e' sotto una delle cartelle dell'utente non si tocca.
+    """
+    testo = str(grezzo or "").strip().strip('"').strip("'")
+    if not testo:
+        raise DesktopError("non mi hai detto quale file")
+    if "\x00" in testo or len(testo) > 400:
+        raise DesktopError("quel percorso non è valido")
     try:
-        exec(compile(code, "<void_desktop>", "exec"), sandbox)
-        return "\n".join(output_lines) if output_lines else "Done."
-    except Exception as e:
-        print(f"[Desktop] Exec error: {e}\nCode:\n{code[:300]}")
-        return f"Execution error: {e}"
+        percorso = Path(testo).expanduser().resolve()
+    except (OSError, RuntimeError):
+        raise DesktopError(f"non riesco a capire il percorso «{testo[:60]}»") from None
+    if not any(percorso == c or percorso.is_relative_to(c) for c in cartelle_utente()):
+        raise DesktopError(f"«{percorso.name}» è fuori dalle tue cartelle (Desktop, Documenti, Download, "
+                           "Immagini, Musica, Video): non ci tocco niente")
+    if deve_esistere and not percorso.exists():
+        raise DesktopError(f"non trovo {percorso.name}")
+    return percorso
 
 
-def _ask_gemini_for_desktop_action(task: str) -> str:
+def nome_cartella(grezzo: Any) -> str:
+    """Un nome di cartella semplice, senza percorsi dentro."""
+    nome = str(grezzo or "").strip()
+    if not _NOME_CARTELLA.match(nome) or nome in (".", ".."):
+        raise DesktopError("quel nome di cartella non va bene: usa lettere, numeri, spazi, - o _")
+    return nome
 
-    from core.client_ia import client_genai
-    _client = client_genai()
 
-    desktop = str(_get_desktop())
+def _indirizzo_immagine(grezzo: Any) -> str:
+    url = str(grezzo or "").strip()
+    if not url.lower().startswith(("http://", "https://")) or len(url) > 2000:
+        raise DesktopError("posso scaricare lo sfondo solo da un indirizzo http o https")
+    return url
 
-    os_specific = ""
-    if _OS == "Windows":
-        os_specific = "- ctypes (Windows API calls, read-only)\n- winreg (registry READ only)"
-    elif _OS == "Darwin":
-        os_specific = "- subprocess is NOT available; use pyautogui or Path only"
+
+def cerca_file(nome: str, dove: Any = "", quanti: int = 20) -> str:
+    """I file il cui nome contiene `nome`, nelle cartelle dell'utente."""
+    pezzo = str(nome or "").strip().lower()
+    if len(pezzo) < 2:
+        raise DesktopError("dimmi almeno due lettere del nome da cercare")
+    radici = [percorso_utente(dove)] if dove else [_get_desktop()]
+    trovati: list[str] = []
+    for radice in radici:
+        if not radice.is_dir():
+            continue
+        for item in sorted(radice.rglob("*")):
+            if len(trovati) >= max(1, min(int(quanti or 20), 100)):
+                break
+            if item.name.startswith(".") or not item.is_file():
+                continue
+            if pezzo in item.name.lower():
+                trovati.append(f"📄 {item.relative_to(radice)}")
+    if not trovati:
+        return f"Non ho trovato niente che si chiami «{pezzo}» in {radici[0].name}."
+    return f"Trovati {len(trovati)} file in {radici[0].name}:\n" + "\n".join(trovati)
+
+
+def copia_file(sorgente: Any, destinazione: Any) -> str:
+    """Copia un file o una cartella dentro un'altra cartella dell'utente."""
+    da = percorso_utente(sorgente)
+    a = percorso_utente(destinazione, deve_esistere=False)
+    if a.exists() and a.is_dir():
+        a = a / da.name
+    if not any(a.parent == c or a.parent.is_relative_to(c) for c in cartelle_utente()):
+        raise DesktopError("posso copiare solo dentro le tue cartelle")
+    if not a.parent.exists():
+        raise DesktopError(f"la cartella {a.parent.name} non esiste")
+    if a.exists():
+        raise DesktopError(f"{a.name} c'è già: non lo sovrascrivo")
+    if da.is_dir():
+        shutil.copytree(da, a)
     else:
-        os_specific = "- subprocess is NOT available; use pyautogui or Path only"
+        shutil.copy2(da, a)
+    return f"Copiato {da.name} in {a.parent.name}."
 
-    prompt = f"""You are a desktop automation assistant.
-Current OS: {_OS}
-Desktop path: {desktop}
 
-Generate safe Python code to accomplish the task below.
-Allowed modules ONLY:
-- pyautogui (mouse, keyboard — if needed)
-- pathlib.Path (file/folder inspection only, no deletion)
-- shutil.copy2, shutil.copytree, shutil.disk_usage (NO move, NO rmtree)
-- os_path (os.path equivalent, read-only)
-- time.sleep
-{os_specific}
+def crea_cartella(nome: Any, dove: Any = "") -> str:
+    """Una cartella nuova sul desktop (o in un'altra cartella dell'utente)."""
+    pulito = nome_cartella(nome)
+    radice = percorso_utente(dove) if dove else _get_desktop()
+    nuova = radice / pulito
+    if nuova.exists():
+        return f"La cartella {pulito} c'è già."
+    nuova.mkdir(parents=False)
+    return f"Creata la cartella {pulito} in {radice.name}."
 
-Hard rules:
-- NO file deletion (no unlink, no rmtree, no remove)
-- NO subprocess calls
-- NO exec() or eval() inside the code
-- NO import statements (modules are pre-injected)
-- NO file write operations except explicitly requested
-- If task cannot be done safely with these tools, output exactly: UNSAFE
 
-Output ONLY the Python code. No explanation, no markdown, no backticks.
+def spazio_disco() -> str:
+    """Quanto spazio resta sul disco dove sta il desktop."""
+    uso = shutil.disk_usage(str(_get_desktop()))
+    giga = 1024 ** 3
+    return (f"Disco: {uso.free / giga:.1f} GB liberi su {uso.total / giga:.1f} "
+            f"({uso.used / giga:.1f} GB usati).")
 
-Task: {task}"""
 
-    try:
-        response = _client.models.generate_content(model="gemini-3.5-flash", contents=prompt)
-        code = (response.text or "").strip()
-        if code.startswith("```"):
-            lines = code.split("\n")
-            code  = "\n".join(lines[1:-1]).strip()
-        return code
-    except Exception as e:
-        return f"ERROR: {e}"
+# Le azioni, per nome: quello che V.O.I.D. sa fare sul desktop, e basta.
+# Ogni voce prende i parametri gia' controllati qui sotto, in _esegui.
+AZIONI = ("sfondo", "sfondo_url", "sfondo_attuale", "organizza", "pulisci",
+          "elenca", "statistiche", "cerca", "copia", "crea_cartella", "spazio")
+
+# I vecchi nomi inglesi restano validi: li usa ancora il prompt, e una
+# sessione gia' aperta puo' averli imparati.
+_ALTRI_NOMI = {"wallpaper": "sfondo", "wallpaper_url": "sfondo_url",
+               "current_wallpaper": "sfondo_attuale", "organize": "organizza",
+               "clean": "pulisci", "list": "elenca", "stats": "statistiche",
+               "search": "cerca", "copy": "copia", "new_folder": "crea_cartella",
+               "disk": "spazio", "space": "spazio"}
+
+# Quando arriva una frase invece di un'azione: le parole che la indicano
+# senza ambiguita'. Quello che non e' qui dentro, V.O.I.D. non lo fa.
+_PAROLE = (
+    ("sfondo_attuale", ("che sfondo", "quale sfondo", "sfondo attuale", "current wallpaper")),
+    ("sfondo", ("metti come sfondo", "cambia sfondo", "imposta sfondo", "set wallpaper")),
+    ("organizza", ("organizza", "ordina", "sistema il desktop", "organize")),
+    ("pulisci", ("pulisci", "libera il desktop", "archivia", "clean")),
+    ("statistiche", ("quanti file", "statistiche", "stats")),
+    ("spazio", ("spazio libero", "quanto spazio", "spazio sul disco", "disk space")),
+    ("elenca", ("cosa c'è sul desktop", "elenca", "che file ci sono", "list")),
+)
+
+
+def _azione_dalla_frase(frase: str) -> str:
+    testo = str(frase or "").lower()
+    for azione, parole in _PAROLE:
+        if any(p in testo for p in parole):
+            return azione
+    return ""
+
+
+def _non_so_farlo(cosa: str) -> str:
+    elenco = ("cambiare lo sfondo (anche da un indirizzo web), dire qual è quello attuale, organizzare il "
+              "desktop per tipo o per data, archiviare i file, elencare cosa c'è, dare le statistiche, "
+              "cercare un file, copiarne uno, creare una cartella e dire quanto spazio è rimasto")
+    chiesto = f" «{cosa.strip()[:80]}»" if cosa and cosa.strip() else ""
+    return (f"Non so fare{chiesto} sul desktop: non è una delle cose che posso fare. "
+            f"Di' all'utente, in una frase, che sul desktop sai solo: {elenco}. "
+            "Non proporre di scrivere o eseguire codice.")
+
 
 def set_wallpaper(image_path: str) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return f"Image not found: {image_path}"
-    if path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".bmp", ".webp"}:
-        return f"Unsupported format: {path.suffix}. Use jpg, png, bmp or webp."
+    # Il percorso arriva dal modello: si controlla che sia un'immagine e
+    # che stia in una cartella dell'utente, prima di darlo a Windows.
+    try:
+        path = percorso_utente(image_path)
+    except DesktopError as e:
+        return f"Non posso: {e}."
+    if path.suffix.lower() not in _IMMAGINI:
+        return f"«{path.suffix}» non è un formato che posso usare come sfondo: servono jpg, png, bmp o webp."
 
     try:
         if _OS == "Windows":
@@ -234,6 +314,10 @@ for (var i = 0; i < allDesktops.length; i++) {{
 
 
 def set_wallpaper_from_url(url: str) -> str:
+    try:
+        url = _indirizzo_immagine(url)
+    except DesktopError as e:
+        return f"Non posso: {e}."
     try:
         import urllib.request
         suffix = Path(url.split("?", maxsplit=1)[0]).suffix or ".jpg"
@@ -414,65 +498,65 @@ def desktop_control(
     player=None,
     session_memory=None,
 ) -> str:
-    """
+    """Le azioni sul desktop, scelte da un elenco chiuso.
+
     parameters:
-        action : wallpaper | wallpaper_url | current_wallpaper |
-                 organize  | clean | list | stats |
-                 task (AI-powered)
-        path   : image path for 'wallpaper'
-        url    : image URL for 'wallpaper_url'
-        mode   : 'by_type' or 'by_date' for 'organize'
-        task   : natural language description for AI-powered actions
+        action : sfondo | sfondo_url | sfondo_attuale | organizza | pulisci |
+                 elenca | statistiche | cerca | copia | crea_cartella | spazio
+        path   : il file (sfondo, copia) — solo dentro le cartelle dell'utente
+        url    : l'indirizzo dell'immagine (sfondo_url), http o https
+        mode   : 'by_type' o 'by_date' per organizza
+        nome   : cosa cercare (cerca) o il nome della cartella (crea_cartella)
+        dove   : la cartella in cui cercare, copiare o creare
+        task   : la frase dell'utente, se non ha scelto un'azione
+
+    Qui NON si esegue codice: il modello sceglie una voce e riempie i dati,
+    che vengono controllati. Vedi il commento in cima al file.
     """
     params = parameters or {}
-    action = params.get("action", "").lower().strip()
-    task   = params.get("task", "").strip()
+    azione = str(params.get("action", "") or "").lower().strip()
+    azione = _ALTRI_NOMI.get(azione, azione)
+    frase = str(params.get("task", "") or params.get("description", "") or "").strip()
+    if azione not in AZIONI:
+        azione = _azione_dalla_frase(azione or frase)
 
     if player:
-        player.write_log(f"[desktop] {action or task[:40]}")
+        player.write_log(f"[desktop] {azione or frase[:40]}")
+
+    if azione not in AZIONI:
+        return _non_so_farlo(params.get("action") or frase)
 
     try:
-        if action == "wallpaper":
-            path = params.get("path", "")
-            return set_wallpaper(path) if path else "No image path provided."
-
-        elif action == "wallpaper_url":
-            url = params.get("url", "")
-            return set_wallpaper_from_url(url) if url else "No URL provided."
-
-        elif action == "current_wallpaper":
+        if azione == "sfondo":
+            return set_wallpaper(str(params.get("path", "") or params.get("nome", "")))
+        if azione == "sfondo_url":
+            return set_wallpaper_from_url(str(params.get("url", "")))
+        if azione == "sfondo_attuale":
             return get_current_wallpaper()
-
-        elif action == "organize":
-            return organize_desktop(params.get("mode", "by_type"))
-
-        elif action == "clean":
+        if azione == "organizza":
+            modo = str(params.get("mode", "by_type") or "by_type").lower().strip()
+            if modo not in ("by_type", "by_date"):
+                raise DesktopError("posso organizzare per tipo (by_type) o per data (by_date)")
+            return organize_desktop(modo)
+        if azione == "pulisci":
             return clean_desktop()
-
-        elif action == "list":
+        if azione == "elenca":
             return list_desktop()
-
-        elif action == "stats":
+        if azione == "statistiche":
             return get_desktop_stats()
-
-        elif action == "task" or task:
-            actual_task = task or params.get("description", "")
-            if not actual_task:
-                return "Please describe what you want to do on the desktop."
-
-            print(f"[Desktop] Asking Gemini: {actual_task}")
-            if player:
-                player.write_log("[Desktop] Generating action...")
-
-            code = _ask_gemini_for_desktop_action(actual_task)
-            return _execute_generated_code(code, player=player)
-
-        else:
-            if action:
-                code = _ask_gemini_for_desktop_action(action)
-                return _execute_generated_code(code, player=player)
-            return "No action or task specified."
-
-    except Exception as e:
-        print(f"[Desktop] Error: {e}")
-        return f"Desktop control error: {e}"
+        if azione == "cerca":
+            return cerca_file(str(params.get("nome", "") or params.get("name", "") or frase),
+                              params.get("dove", ""), params.get("quanti", 20))
+        if azione == "copia":
+            return copia_file(params.get("path", "") or params.get("sorgente", ""),
+                              params.get("dove", "") or params.get("destinazione", ""))
+        if azione == "crea_cartella":
+            return crea_cartella(params.get("nome", "") or params.get("name", ""), params.get("dove", ""))
+        if azione == "spazio":
+            return spazio_disco()
+    except DesktopError as e:
+        return f"Non posso: {e}."
+    except (OSError, shutil.Error) as e:
+        print(f"[Desktop] {type(e).__name__}: {e}")
+        return f"Non è riuscito: {e}."
+    return _non_so_farlo(azione)
