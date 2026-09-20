@@ -222,6 +222,85 @@ check("riquadro diverso e pagine ferme: si aspetta fino al tetto, poi «ferma»"
       not mosso and time.monotonic() - inizio >= 0.9)
 
 
+print("--- 6-ter. l'avviso «numero di pagina valido» non è un cambio pagina ---")
+rng2 = np.random.default_rng(7)
+PAGINE_PRIMA = rng2.integers(0, 255, (40, 60, 3)).astype(np.int16)
+PAGINE_DOPO = rng2.integers(0, 255, (40, 60, 3)).astype(np.int16)
+# Il velo misurato sull'app vera: tutte le pagine al 70% della luce, con
+# sopra il riquadro chiaro dell'avviso.
+con_velo = (PAGINE_PRIMA * 0.7).astype(np.int16)
+con_velo[18:22, 24:36] = 240             # il riquadro dell'avviso: poca area, come quello vero
+check("velo scuro sulle stesse pagine: è l'avviso, non una pagina nuova",
+      L.solo_un_avviso(con_velo, PAGINE_PRIMA))
+check("pagina voltata davvero: non è un avviso", not L.solo_un_avviso(PAGINE_DOPO, PAGINE_PRIMA))
+check("niente di cambiato: non è un avviso", not L.solo_un_avviso(PAGINE_PRIMA, PAGINE_PRIMA))
+check("una pagina nuova più scura, ma non un velo: non è un avviso",
+      not L.solo_un_avviso((PAGINE_DOPO * 0.7).astype(np.int16), PAGINE_PRIMA))
+
+
+print("--- 6-bis. la finestra davanti dev'essere anche ridisegnata ---")
+# Il guasto vero del 2026-09-20: laZ Ebook stava dietro il terminale, e'
+# stata portata davanti, Windows diceva che il primo piano era suo, e la
+# fotografia ha preso i pixel della finestra di prima.
+VECCHIA_FINESTRA = np.zeros((30, 40, 3), dtype=np.int16)
+NUOVA_FINESTRA = np.full((30, 40, 3), 180, dtype=np.int16)
+vero_grezzo = L._schermo_grezzo
+try:
+    coda = [VECCHIA_FINESTRA, VECCHIA_FINESTRA, NUOVA_FINESTRA]
+    L._schermo_grezzo = lambda h: coda.pop(0) if len(coda) > 1 else coda[0]  # type: ignore[assignment]
+    check("aspetta finché i pixel cambiano davvero", L._attendi_ridisegno(1, VECCHIA_FINESTRA, 2.0))
+    L._schermo_grezzo = lambda h: VECCHIA_FINESTRA  # type: ignore[assignment]
+    inizio = time.monotonic()
+    check("schermo che non si ridisegna: lo dice invece di fotografare l'altra finestra",
+          not L._attendi_ridisegno(1, VECCHIA_FINESTRA, 0.5) and time.monotonic() - inizio >= 0.4)
+    check("senza un «prima» da confrontare non aspetta", not L._attendi_ridisegno(1, None, 5.0))
+
+    # E chi porta la finestra davanti si ferma invece di fotografare
+    # quella di qualcun altro.
+    if sys.platform == "win32":
+        import win32gui as _w
+
+        FINESTRA, ALTRA = 501, 502
+        veri = (_w.GetForegroundWindow, L._processo, L.ATTESA_RIDISEGNO_S)
+        # Prima c'e' davanti un'altra applicazione; dopo lo scambio Windows
+        # dice che il primo piano e' nostro, ma i pixel non cambiano mai:
+        # e' il guasto vero del 2026-09-20.
+        sguardi = [0]
+
+        def _davanti() -> int:
+            sguardi[0] += 1
+            return ALTRA if sguardi[0] == 1 else FINESTRA
+
+        _w.GetForegroundWindow = _davanti  # type: ignore[assignment]
+        L._processo = lambda h: "laz_ebook.exe" if h == FINESTRA else "altra.exe"  # type: ignore[assignment]
+        L.ATTESA_RIDISEGNO_S = 0.3
+        try:
+            try:
+                L._porta_davanti(FINESTRA, L.LAZ)
+                check("finestra che resta coperta: si ferma e lo dice", False)
+            except L.LettoreError as e:
+                check("finestra che resta coperta: si ferma e lo dice",
+                      "non viene davvero in primo piano" in str(e), f"({e})")
+        finally:
+            _w.GetForegroundWindow, L._processo, L.ATTESA_RIDISEGNO_S = veri  # type: ignore[assignment]
+
+        # Una finestra "sempre in primo piano" copre anche chi ha il primo
+        # piano: il 2026-09-20 era l'app Claude sopra laZ Ebook, e le
+        # fotografie prendevano lei.
+        veri2 = (L.finestra_sotto, L._processo)
+        L._processo = lambda h: "laz_ebook.exe" if h == FINESTRA else "claude.exe"  # type: ignore[assignment]
+        try:
+            L.finestra_sotto = lambda x, y: ALTRA  # type: ignore[assignment]
+            check("finestra sopra la nostra: si dice chi è", "claude" in L._chi_copre(FINESTRA, 10, 10, L.LAZ),
+                  f"({L._chi_copre(FINESTRA, 10, 10, L.LAZ)})")
+            L.finestra_sotto = lambda x, y: FINESTRA  # type: ignore[assignment]
+            check("niente sopra: nessun avviso", L._chi_copre(FINESTRA, 10, 10, L.LAZ) == "")
+        finally:
+            L.finestra_sotto, L._processo = veri2  # type: ignore[assignment]
+finally:
+    L._schermo_grezzo = vero_grezzo  # type: ignore[assignment]
+
+
 print("--- 7. il lettore apre QUEL libro, e si ferma se la pagina non c'è ---")
 if sys.platform == "win32":
     import win32gui
@@ -332,6 +411,43 @@ if sys.platform == "win32":
             check("pagina rifiutata due volte: si ferma e lo dice", "pagina 1131 non esiste" in str(e)
                   and "Mi fermo" in str(e) and clic.count((600, 100)) == 2, f"({e})")
         check("e dopo un guasto non si ricorda il libro", L._RICORDO == {})
+
+        # L'avviso che non si chiude con Invio: si insiste, e se resta lo
+        # si dice invece di lasciare il lettore bloccato.
+        import pyautogui as _p
+
+        tasti: list[str] = []
+        veri_tasti = (_p.press, L._attendi_calma, L._pagine_ridotte, L.nostra)
+        PULITE = np.random.default_rng(11).integers(0, 255, (20, 30, 3)).astype(np.int16)
+        VELATE = (PULITE * 0.7).astype(np.int16)
+        try:
+            L._attendi_calma = lambda h, prima, massimo, app=None, pagine=False: True  # type: ignore[assignment]
+            L.nostra = lambda h, app=None: True  # type: ignore[assignment]
+            schermo = {"ora": VELATE}
+            L._pagine_ridotte = lambda h, app=None: schermo["ora"]  # type: ignore[assignment]
+
+            def premi(t: str) -> None:
+                tasti.append(t)
+                if len(tasti) >= 2:          # il primo Invio non chiude, il secondo sì
+                    schermo["ora"] = PULITE
+
+            _p.press = premi  # type: ignore[assignment]
+            L.Lettore("matematica", libro=VOL2)._chiudi_avviso(1, PULITE)
+            # L'ultimo Esc non chiude l'avviso: lascia il cursore nel
+            # riquadro del numero, che altrimenti resta in modifica.
+            check("avviso che non si chiude al primo Invio: insiste, e poi esce dal riquadro",
+                  tasti == ["enter", "esc", "esc"], f"({tasti})")
+            tasti.clear()
+            schermo["ora"] = VELATE
+            _p.press = lambda t: tasti.append(t)  # type: ignore[assignment]
+            try:
+                L.Lettore("matematica", libro=VOL2)._chiudi_avviso(1, PULITE)
+                check("avviso che non si chiude mai: lo dice", False)
+            except L.LettoreError as e:
+                check("avviso che non si chiude mai: lo dice", "avviso" in str(e) and len(tasti) == 3, f"({e})")
+        finally:
+            _p.press, L._attendi_calma, L._pagine_ridotte, L.nostra = veri_tasti  # type: ignore[assignment]
+            L._pagine_ridotte = lambda h, app=None: pagine_ora["img"]  # type: ignore[assignment]
 
         fermati = threading.Event()
         fermati.set()

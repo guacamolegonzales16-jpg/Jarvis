@@ -138,7 +138,12 @@ def chiedi(parti: list[str | bytes], modello: str = "sonnet", timeout: float = T
                "--disable-slash-commands", "--no-session-persistence"]
     # Non --bare, che pure avvierebbe prima: salta la lettura delle
     # credenziali salvate, e quindi l'accesso con l'abbonamento Pro.
-    with tempfile.TemporaryDirectory(prefix="void_claude_") as vuota:
+    # ignore_cleanup_errors: Claude Code puo' tenere aperto qualcosa dentro
+    # la cartella per un attimo dopo essere uscito, e su Windows cancellarla
+    # alza PermissionError [WinError 32]. Visto il 2026-09-20: la risposta
+    # era gia' arrivata, ma l'errore della pulizia buttava via tutto il
+    # lavoro. La cartella vuota la ripulisce Windows.
+    with tempfile.TemporaryDirectory(prefix="void_claude_", ignore_cleanup_errors=True) as vuota:
         try:
             uscita = subprocess.run(comando, input=messaggio(parti) + "\n", capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=timeout, cwd=vuota,

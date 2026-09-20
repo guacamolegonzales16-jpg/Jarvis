@@ -129,6 +129,9 @@ CALMA_S = 0.7
 PASSO_S = 0.15
 # Per quanto insistere quando davanti c'e' un'altra finestra per un attimo.
 ATTESA_PRIMO_PIANO_S = 6.0
+# Per quanto aspettare che lo schermo mostri davvero la finestra appena
+# portata davanti (vedi _attendi_ridisegno).
+ATTESA_RIDISEGNO_S = 1.5
 # Per quanto cercare la strada fino alla libreria (caricamento, un libro
 # gia' aperto, un avviso da chiudere), e quante volte guardare.
 ATTESA_LIBRERIA_S = 45.0
@@ -259,6 +262,21 @@ def nostra(h: int, app: App = LAZ) -> bool:
     return bool(davanti) and (davanti == h or _processo(davanti) == app.processo)
 
 
+def _chi_copre(h: int, x: int, y: int, app: App = LAZ) -> str:
+    """Chi c'e' sopra la finestra nel punto (x, y); "" se c'e' lei.
+
+    Windows tiene il primo piano e la sovrapposizione separati: una
+    finestra "sempre in primo piano" copre anche chi ha il primo piano.
+    """
+    import win32gui
+
+    sotto = finestra_sotto(x, y)
+    if not sotto or sotto == h or _processo(sotto) == app.processo:
+        return ""
+    titolo = win32gui.GetWindowText(sotto)[:40]
+    return f"{_processo(sotto) or 'un\'altra finestra'}" + (f" «{titolo}»" if titolo else "")
+
+
 def _chi_davanti() -> str:
     """Chi c'e' davanti, per scriverlo nel messaggio d'errore."""
     if sys.platform != "win32":
@@ -350,6 +368,11 @@ def _porta_davanti(h: int, app: App = LAZ) -> None:
     import win32process
 
     davanti = win32gui.GetForegroundWindow()
+    # Se davanti c'e' un'altra applicazione, quello che si vede adesso nel
+    # rettangolo della finestra e' roba sua: quando il cambio sara' vero,
+    # quei pixel cambieranno.
+    copriva = bool(davanti) and davanti != h and _processo(davanti) != app.processo
+    prima = _schermo_grezzo(h) if copriva else None
     mio = win32api.GetCurrentThreadId()
     suo = win32process.GetWindowThreadProcessId(davanti)[0] if davanti else 0
     agganciato = False
@@ -375,6 +398,58 @@ def _porta_davanti(h: int, app: App = LAZ) -> None:
     fine = time.monotonic() + 0.8
     while time.monotonic() < fine and not nostra(h, app):
         time.sleep(0.05)
+    if prima is not None and nostra(h, app) and not _attendi_ridisegno(h, prima):
+        # Windows dice che il primo piano e' nostro, ma sullo schermo non e'
+        # cambiato niente: la finestra e' ancora coperta. Fotografarla
+        # adesso vuol dire fotografare la finestra di qualcun altro e farla
+        # leggere al modello, che poi racconta quella. Visto il 2026-09-20,
+        # mentre l'utente stava usando il computer.
+        raise LettoreError(
+            f"{app.nome} non viene davvero in primo piano: sullo schermo resta coperta da un'altra "
+            "finestra. Se stai usando il computer, lasciamelo libero un minuto e richiedimelo")
+
+
+def _schermo_grezzo(h: int) -> Any:
+    """I pixel dello schermo nel rettangolo della finestra, senza chiedere
+    di chi sia il primo piano: serve a confrontare prima e dopo."""
+    import mss
+    import numpy as np
+    from PIL import Image
+    import win32gui
+
+    l, t, r, b = win32gui.GetWindowRect(h)
+    crea = getattr(mss, "MSS", None) or mss.mss
+    with crea() as sct:
+        sc = sct.monitors[0]
+        x0, y0 = max(l, sc["left"]), max(t, sc["top"])
+        x1, y1 = min(r, sc["left"] + sc["width"]), min(b, sc["top"] + sc["height"])
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return None
+        scatto = sct.grab({"left": x0, "top": y0, "width": x1 - x0, "height": y1 - y0})
+    img = Image.frombytes("RGB", scatto.size, scatto.rgb).reduce(8)
+    return np.asarray(img, dtype=np.int16)
+
+
+def _attendi_ridisegno(h: int, prima: Any, massimo: float = ATTESA_RIDISEGNO_S) -> bool:
+    """Aspetta che lo schermo mostri la finestra appena messa davanti.
+
+    Windows dice "adesso il primo piano e' tuo" prima che il desktop si sia
+    ridisegnato. Visto il 2026-09-20: laZ Ebook stava dietro il terminale,
+    e' stata portata davanti, GetForegroundWindow diceva laZ, e la
+    fotografia ha preso i pixel vecchi — la finestra di prima. Il modello
+    ha descritto quella, e i compiti si sono fermati dicendo di non vedere
+    la libreria. Uno schermo fermo non basta a capirlo (erano tutte e due
+    immagini ferme): l'unica prova e' che i pixel cambino.
+    """
+    if prima is None:
+        return False
+    fine = time.monotonic() + massimo
+    while time.monotonic() < fine:
+        time.sleep(0.05)
+        ora = _schermo_grezzo(h)
+        if ora is not None and _quanto_diverse(ora, prima) > 0.02:
+            return True
+    return False
 
 
 def finestra_sotto(x: int, y: int) -> int:
@@ -400,6 +475,17 @@ def fotografa(h: int, app: App = LAZ) -> Any:
         raise LettoreError(f"{app.nome} non è più in primo piano (davanti c'è {_chi_davanti()}): mi fermo "
                            "invece di leggere un'altra finestra")
     l, t, r, b = win32gui.GetWindowRect(h)
+    chi = _chi_copre(h, (l + r) // 2, (t + b) // 2, app)
+    if chi:
+        # Essere "in primo piano" non basta: una finestra con l'opzione
+        # "sempre in primo piano" (WS_EX_TOPMOST) resta sopra comunque.
+        # Visto il 2026-09-20 con l'app Claude: laZ Ebook risultava davanti,
+        # la fotografia prendeva la finestra di Claude, e il modello
+        # descriveva quella ("un'interfaccia di chat, non l'app laZ Ebook").
+        # Si guarda chi c'e' davvero sotto il centro della finestra, come si
+        # fa gia' prima di ogni clic.
+        raise LettoreError(f"{app.nome} è coperta da {chi}, che sta sempre in primo piano: riducila a icona "
+                           "e richiedimelo")
     crea = getattr(mss, "MSS", None) or mss.mss
     with crea() as sct:
         s = sct.monitors[0]
@@ -879,7 +965,7 @@ def _pari(numero: int) -> int:
 
 # Dopo Invio, per quanto il riquadro deve mostrare di nuovo il numero di
 # prima, con le pagine ferme, per dire che il lettore non si muovera'.
-FERMO_DOPO_S = 1.0
+FERMO_DOPO_S = 2.0
 
 
 def aspetta_cambio(pagine: Callable[[], Any], barra: Callable[[], Any], prima_pagine: Any, riquadro: Any,
@@ -907,6 +993,41 @@ def aspetta_cambio(pagine: Callable[[], Any], barra: Callable[[], Any], prima_pa
         else:
             fermo_da = None
     return False
+
+
+# Sotto questa luminosita' rispetto a prima, le pagine non sono cambiate:
+# ci hanno messo sopra un velo. Misurato il 2026-09-20: l'avviso di laZ
+# scurisce le pagine al 70%, voltare pagina le lascia al 103%.
+VELO_SOTTO = 0.85
+# Quanto puo' scostarsi il "dopo" dal "prima" solo scurito (0..1). Misurato:
+# velo 0,035; pagina voltata 0,097.
+RESIDUO_VELO = 0.06
+
+
+def solo_un_avviso(dopo: Any, prima: Any) -> bool:
+    """Vero se sulle pagine di prima e' comparso un avviso, invece di una
+    pagina nuova.
+
+    "Si prega di inserire il numero di pagina valido" non copre solo il
+    centro: laZ Ebook scurisce TUTTE le pagine dietro, quindi "lo schermo
+    e' cambiato" e un numero rifiutato sembrava accettato (visto il
+    2026-09-20 con pagina 2400, e con 3000 in un altro libro). Ma un velo
+    e' la stessa immagine moltiplicata: la struttura resta identica, cambia
+    solo la luce. Voltare pagina cambia la struttura e lascia la luce dov'era.
+    """
+    import numpy as np
+
+    if dopo is None or prima is None or dopo.shape != prima.shape:
+        return False
+    media_prima = float(prima.mean())
+    if media_prima <= 1.0 or float(dopo.mean()) / media_prima >= VELO_SOTTO:
+        return False
+    x, y = prima.ravel().astype(np.float64), dopo.ravel().astype(np.float64)
+    if x.std() < 1e-6:
+        return False
+    alfa, beta = np.polyfit(x, y, 1)
+    residuo = float(np.abs(y - (alfa * x + beta)).mean()) / 255.0
+    return residuo < RESIDUO_VELO
 
 
 def riquadro_uguale(a: Any, b: Any) -> bool:
@@ -1105,7 +1226,14 @@ class Lettore:
                     attivo = True
                     break
         if not attivo:
-            raise LettoreError(f"non riesco ad attivare il riquadro del numero di pagina di {app.nome}")
+            # Il riquadro puo' essere GIA' in modifica: dopo un numero
+            # rifiutato laZ ci lascia dentro il cursore (visto il
+            # 2026-09-20, col bordo blu), e allora cliccarlo non cambia
+            # niente da vedere. Prima ci si fermava qui; adesso si scrive
+            # lo stesso e a giudicare e' il risultato — le cifre che
+            # finissero sulla pagina non fanno danno, non c'e' nessun
+            # Ctrl+A che selezioni il libro.
+            print(f"[Lettore] il riquadro di {app.nome} non cambia al clic: forse è già in modifica, scrivo")
         # I tasti vanno alla finestra in primo piano, qualunque sia: se nel
         # frattempo e' passata davanti un'altra, non si scrive niente.
         if not nostra(h, app):
@@ -1118,15 +1246,38 @@ class Lettore:
             return "ferma"
         if not _attendi_calma(h, prima_pagine, ATTESA_PAGINA_S, app, pagine=True):
             return "ferma"
-        if riquadro_uguale(barra(), riquadro):
-            # L'avviso ha il pulsante OK gia' selezionato: Invio lo chiude,
-            # come farebbe chi legge. Solo se l'app e' ancora davanti.
-            if nostra(h, app):
-                with _MouseNellAngolo():
-                    pyautogui.press("enter")
-                _attendi_calma(h, None, 2.0, app)
+        if solo_un_avviso(_pagine_ridotte(h, app), prima_pagine) or riquadro_uguale(barra(), riquadro):
+            self._chiudi_avviso(h, prima_pagine)
             return "rifiutata"
         return "cambiata"
+
+    def _chiudi_avviso(self, h: int, prima_pagine: Any) -> None:
+        """Chiude l'avviso del numero di pagina, e controlla che sia sparito.
+
+        Il pulsante OK e' gia' selezionato, quindi Invio basta quasi
+        sempre; ma "quasi" non serve: un avviso rimasto aperto blocca il
+        riquadro del numero, e la richiesta dopo si ferma dicendo "non
+        riesco ad attivare il riquadro" (visto il 2026-09-20, con il libro
+        seguente). Finche' il velo scuro c'e', l'avviso c'e': si riprova,
+        anche con Esc.
+        """
+        import pyautogui
+
+        app = self.app
+        for tasto in ("enter", "esc", "enter"):
+            if not nostra(h, app):
+                return
+            with _MouseNellAngolo():
+                pyautogui.press(tasto)
+            _attendi_calma(h, None, 1.5, app)
+            if not solo_un_avviso(_pagine_ridotte(h, app), prima_pagine):
+                # Chiuso l'avviso, il cursore puo' restare nel riquadro del
+                # numero: Esc lo lascia, cosi' il prossimo clic si vede.
+                with _MouseNellAngolo():
+                    pyautogui.press("esc")
+                return
+        raise LettoreError(f"in {app.nome} è rimasto aperto l'avviso del numero di pagina e non si chiude: "
+                           "chiudilo tu e richiedimelo")
 
     def _riaggancia(self) -> None:
         """Se l'app ha aperto il libro in un'altra finestra, si segue quella."""

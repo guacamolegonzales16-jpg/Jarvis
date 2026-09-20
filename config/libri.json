@@ -3,7 +3,7 @@
     "Un libro per voce. 'titolo' e 'sottotitolo' sono ESATTAMENTE le due righe scritte sotto la copertina nella libreria dell'app: V.O.I.D. clicca il pulsante del libro il cui titolo coincide, non 'quello che sembra di matematica'.",
     "'app' e' il lettore dove sta: 'laz' (laZ Ebook, Zanichelli) o 'bsmart' (myBSmart).",
     "'alias' sono i nomi con cui lo chiami a voce. Un alias deve stare su UN libro solo: se lo stesso nome vale per due libri, V.O.I.D. chiede quale.",
-    "'pagine' = [prima, ultima] numero stampato: facoltativo, serve a scegliere fra due volumi quando la consegna dice la pagina, e a fermarsi subito se la pagina non e' in quel libro. null = non si sa.",
+    "'pagine' = [prima, ultima] numero stampato, misurato aprendo il libro: facoltativo, serve a scegliere fra due volumi quando la consegna dice la pagina, e a fermarsi subito se la pagina non e' in quel libro. null = non si sa.",
     "'isbn' e' facoltativo: si usa solo nei messaggi, per riconoscerlo."
   ],
   "libri": [
@@ -15,7 +15,7 @@
       "app": "laz",
       "alias": ["matematica", "mate", "libro di matematica", "matematica 2", "mate 2", "matematica volume 2",
                 "matematica blu 2", "matematica blu", "matematica blu volume 2", "matematica multimediale blu 2", "libro blu", "volume 2"],
-      "pagine": null,
+      "pagine": [1, 1252],
       "isbn": ""
     },
     {
@@ -26,7 +26,7 @@
       "app": "laz",
       "alias": ["matematica 1", "mate 1", "matematica volume 1", "matematica blu 1", "matematica blu volume 1",
                 "matematica multimediale blu 1", "volume 1"],
-      "pagine": null,
+      "pagine": [1, 740],
       "isbn": ""
     },
     {
@@ -36,6 +36,7 @@
       "materia": "biologia",
       "app": "laz",
       "alias": ["biologia", "bio", "libro di biologia", "biologia azzurro"],
+      "_pagine": "le pagine di questo libro sono numerate con la lettera della sezione (B24, B25): un numero da solo il lettore non lo accetta",
       "pagine": null,
       "isbn": ""
     },
@@ -47,7 +48,7 @@
       "app": "laz",
       "alias": ["scienze della terra", "astronomia", "geografia astronomica", "la scienza del pianeta terra",
                 "pianeta terra"],
-      "pagine": null,
+      "pagine": [1, 254],
       "isbn": ""
     }
   ]
