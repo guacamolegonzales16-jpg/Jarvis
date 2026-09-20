@@ -1670,6 +1670,9 @@ class VoidLive:
         self._tool_annullati: set[str] = set()
         # La Live API ha annunciato la chiusura della connessione (vedi run()).
         self._go_away = False
+        # V.O.I.D. si sta spegnendo per volontà dell'utente (spegni_ordinato):
+        # la fine della sessione non è un guasto e non si riconnette.
+        self._spegnendo = False
         # L'handle con cui la sessione si riprende dopo una caduta, e quante
         # riprese di fila sono fallite (vedi _attesa_prima_di_riconnettersi).
         self._handle_ripresa: str | None = None
@@ -1861,6 +1864,7 @@ class VoidLive:
         lo stesso e alla fine si esce comunque.
         """
         scadenza = time.monotonic() + self.ATTESA_SPEGNIMENTO_S
+        self._spegnendo = True          # da qui in poi non si riconnette
 
         def rimasto() -> float:
             return max(0.2, scadenza - time.monotonic())
@@ -3498,6 +3502,12 @@ class VoidLive:
                         print(f"[VOID] 🔄 La Live API chiude la connessione fra "
                               f"{response.go_away.time_left}")
         except Exception as e:
+            if self._spegnendo:
+                # La sessione l'abbiamo chiusa noi: il websocket che finisce
+                # (codice 1000) non è un guasto, e un traceback mentre
+                # V.O.I.D. saluta sembrerebbe tale.
+                print("[VOID] 👂 Recv: sessione chiusa per lo spegnimento")
+                return
             print(f"[VOID] ❌ Recv: {e}")
             traceback.print_exc()
             raise
@@ -3980,6 +3990,13 @@ class VoidLive:
                 # externally, which `except Exception` would miss, letting the
                 # exception escape the while-loop and causing asyncio.run() to
                 # start shutdown — resulting in "executor after shutdown" errors).
+                if self._spegnendo:
+                    # Non e' un guasto: la sessione l'abbiamo chiusa noi
+                    # (spegni_ordinato). Chiuderla fa arrivare qui la fine
+                    # normale del websocket, e stampare un errore mentre
+                    # V.O.I.D. saluta sembrerebbe un guasto all'utente.
+                    print("[VOID] sessione chiusa per lo spegnimento")
+                    return
                 err_str = str(e)
                 print(f"[VOID] Error ({type(e).__name__}): {e}")
                 traceback.print_exc()
