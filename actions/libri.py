@@ -31,10 +31,53 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 PERCORSO = Path(__file__).resolve().parent.parent / "config" / "libri.json"
+
+# UNA PAGINA NON E' SEMPRE UN NUMERO
+# Biologia.azzurro numera le pagine per sezione: B24, B25. Il riquadro del
+# lettore accetta proprio quella scritta, e un 24 da solo lo rifiuta. Una
+# pagina qui e' quindi un'etichetta: una lettera facoltativa e un numero.
+_ETICHETTA = re.compile(r"^\s*([A-Za-z]{0,2})\s*(\d{1,4})\s*$")
+
+
+def parti_pagina(pagina: Any) -> tuple[str, int] | None:
+    """"B24" → ("B", 24); 1131 → ("", 1131); None se non e' una pagina."""
+    trovato = _ETICHETTA.match(str(pagina or ""))
+    if trovato is None:
+        return None
+    return trovato.group(1).upper(), int(trovato.group(2))
+
+
+def etichetta(pagina: Any) -> str:
+    """La pagina come si scrive nel riquadro del lettore: "B24", "1131"."""
+    parti = parti_pagina(pagina)
+    return f"{parti[0]}{parti[1]}" if parti else str(pagina or "").strip()
+
+
+def pagina_vicina(pagina: Any, passo: int = 1) -> str:
+    """La pagina `passo` piu' in la', con la stessa lettera: "B24" → "B25"."""
+    parti = parti_pagina(pagina)
+    if parti is None:
+        return str(pagina)
+    return f"{parti[0]}{max(0, parti[1] + passo)}"
+
+
+def pagina_pari(pagina: Any) -> str:
+    """La pagina di sinistra della coppia aperta: "B25" → "B24"."""
+    parti = parti_pagina(pagina)
+    if parti is None:
+        return str(pagina)
+    lettera, numero = parti
+    return f"{lettera}{numero if numero % 2 == 0 else numero - 1}"
+
+
+def stessa_pagina(a: Any, b: Any) -> bool:
+    """Vero se due scritture indicano la stessa pagina ("b24" e "B24")."""
+    return etichetta(a).upper() == etichetta(b).upper()
 
 # Sopra questo la somiglianza basta per scegliere da sola; sotto si chiede.
 SOGLIA_SICURA = 0.85
@@ -56,7 +99,9 @@ class Libro:
     materia: str = ""
     app: str = "laz"
     alias: tuple[str, ...] = ()
-    pagine: tuple[int, int] | None = None
+    # Gli intervalli di pagine del libro, come etichette: (("1", "740"),)
+    # oppure (("B1", "B300"), ("C1", "C40")) per i libri divisi in sezioni.
+    pagine: tuple[tuple[str, str], ...] | None = None
     isbn: str = ""
 
     @property
@@ -69,11 +114,25 @@ class Libro:
         return {n for n in (normalizza(x) for x in (*self.alias, self.id.replace("_", " "), self.titolo,
                                                      f"{self.titolo} {self.sottotitolo}")) if n}
 
-    def ha_pagina(self, pagina: int) -> bool | None:
+    def ha_pagina(self, pagina: Any) -> bool | None:
         """Vero/falso se il libro dice quali pagine ha; None se non lo dice."""
-        if self.pagine is None:
+        if not self.pagine:
             return None
-        return self.pagine[0] <= pagina <= self.pagine[1]
+        cercata = parti_pagina(pagina)
+        if cercata is None:
+            return None
+        for primo, ultimo in self.pagine:
+            a, b = parti_pagina(primo), parti_pagina(ultimo)
+            if a is None or b is None or a[0] != cercata[0]:
+                continue
+            if a[1] <= cercata[1] <= b[1]:
+                return True
+        return False
+
+    @property
+    def pagine_dette(self) -> str:
+        """Gli intervalli come si dicono all'utente: "da 1 a 740"."""
+        return ", ".join(f"da {a} a {b}" for a, b in self.pagine or ())
 
 
 @dataclass
@@ -94,11 +153,25 @@ def normalizza(testo: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", t).strip()
 
 
+def _intervalli(pagine: Any) -> tuple[tuple[str, str], ...] | None:
+    """Gli intervalli di libri.json: [1, 740], ["B1", "B300"] o un elenco di coppie."""
+    if not isinstance(pagine, list) or not pagine:
+        return None
+    coppie = pagine if isinstance(pagine[0], list) else [pagine]
+    fuori = []
+    for coppia in coppie:
+        if not isinstance(coppia, list) or len(coppia) != 2:
+            continue
+        a, b = parti_pagina(coppia[0]), parti_pagina(coppia[1])
+        if a is None or b is None or a[0] != b[0]:
+            continue
+        primo, ultimo = sorted((a[1], b[1]))
+        fuori.append((f"{a[0]}{primo}", f"{a[0]}{ultimo}"))
+    return tuple(fuori) or None
+
+
 def _libro(grezzo: dict[str, Any]) -> Libro:
-    pagine = grezzo.get("pagine")
-    intervallo = None
-    if isinstance(pagine, list) and len(pagine) == 2 and all(isinstance(p, int) for p in pagine):
-        intervallo = (min(pagine), max(pagine))
+    intervallo = _intervalli(grezzo.get("pagine"))
     return Libro(id=str(grezzo["id"]), titolo=str(grezzo["titolo"]),
                  sottotitolo=str(grezzo.get("sottotitolo") or ""), materia=str(grezzo.get("materia") or ""),
                  app=str(grezzo.get("app") or "laz").lower(),
@@ -148,7 +221,7 @@ def _somiglianza(q: str, libro: Libro) -> float:
     return punteggio
 
 
-def scegli(detto: str, materia: str = "", pagine: list[int] | tuple[int, ...] = (),
+def scegli(detto: str, materia: str = "", pagine: Sequence[Any] = (),
            libri: list[Libro] | None = None) -> Scelta:
     """Il libro per `detto` (il nome del libro, o in mancanza la materia).
 
@@ -190,11 +263,11 @@ def scegli(detto: str, materia: str = "", pagine: list[int] | tuple[int, ...] = 
     return _controlla_pagine(migliore, pagine)
 
 
-def _controlla_pagine(libro: Libro, pagine: list[int] | tuple[int, ...]) -> Scelta:
+def _controlla_pagine(libro: Libro, pagine: Sequence[Any]) -> Scelta:
     fuori = [p for p in pagine if libro.ha_pagina(p) is False]
-    if fuori and libro.pagine is not None:
-        return Scelta(errore=(f"la pagina {fuori[0]} non è in «{libro.nome}», che va da pagina {libro.pagine[0]} "
-                              f"a {libro.pagine[1]}: forse è un altro libro"), candidati=[libro])
+    if fuori and libro.pagine:
+        return Scelta(errore=(f"la pagina {etichetta(fuori[0])} non è in «{libro.nome}», che va "
+                              f"{libro.pagine_dette}: forse è un altro libro"), candidati=[libro])
     return Scelta(libro=libro)
 
 

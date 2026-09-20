@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from actions.lettore_libri import Tempi, misura
-from actions.libri import Libro, LibriError
+from actions.libri import Libro, LibriError, pagina_vicina, parti_pagina
 from actions.libri import scegli as scegli_libro
 from actions.riassunto import ModelliOccupati, QuotaFinita, RiassuntoError, genera
 
@@ -180,12 +180,15 @@ def chiedi_json(motore: str, parti: list[str | bytes], schema: Callable[[Any], A
 
 @dataclass
 class Riferimento:
-    pagina: int
+    # L'etichetta della pagina come si scrive nel lettore: "1118", "B24".
+    pagina: str
     numeri: list[str] = field(default_factory=list)
 
 
-# "pag 1118", "pag. 40", "pagina 12", "pagg. 40-41", "p. 88", "pag3"
-_PAGINA = re.compile(r"\b(?:pag(?:ina|g)?|p)\.?\s*(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?", re.IGNORECASE)
+# "pag 1118", "pag. 40", "pagina 12", "pagg. 40-41", "p. 88", "pag3",
+# e anche "pag B24" — Biologia.azzurro numera le pagine per sezione.
+_PAGINA = re.compile(r"\b(?:pag(?:ina|g)?|p)\.?\s*([A-Za-z]?\d{1,4})(?:\s*[-–]\s*([A-Za-z]?\d{1,4}))?",
+                     re.IGNORECASE)
 # "n 286", "n. 1-9", "nn. 3, 5", "es. 12", "esercizi 4-12", "numeri 3 e 5"
 _SEGNALE_NUMERI = re.compile(
     r"\b(?:nn?|num(?:eri|ero)?|es(?:s|ercizi|ercizio)?|ex)\.?\s*(?=(?:da\s+)?\d)", re.IGNORECASE)
@@ -239,17 +242,20 @@ def riferimenti(consegna: str) -> list[Riferimento]:
                 if seguito is None:
                     break
                 posizione = seguito.end()
-        prima = int(m.group(1))
-        if m.group(2) and not numeri:
-            # "pagg. 40-41" senza esercizi: due pagine da studiare.
-            fuori.extend(Riferimento(p) for p in range(prima, int(m.group(2)) + 1) if int(m.group(2)) - prima < 10)
+        prima = parti_pagina(m.group(1))
+        if prima is None:
             continue
-        fuori.append(Riferimento(prima, list(dict.fromkeys(numeri))))
+        ultima = parti_pagina(m.group(2)) if m.group(2) else None
+        if ultima is not None and not numeri and ultima[0] in ("", prima[0]) and 0 <= ultima[1] - prima[1] < 10:
+            # "pagg. 40-41" senza esercizi: due pagine da studiare.
+            fuori.extend(Riferimento(f"{prima[0]}{n}") for n in range(prima[1], ultima[1] + 1))
+            continue
+        fuori.append(Riferimento(f"{prima[0]}{prima[1]}", list(dict.fromkeys(numeri))))
     # La stessa pagina nominata due volte si unisce. Visto su una consegna
     # vera: "pag 1118 n 286, n 292 (sostituzione t=x^2 vedi fondamentali
     # pag 1118 b), n 302, 303" — il rimando fra parentesi spezzava la
     # pagina in due, e la si sarebbe fotografata due volte.
-    unite: dict[int, Riferimento] = {}
+    unite: dict[str, Riferimento] = {}
     for r in fuori:
         if r.pagina in unite:
             unite[r.pagina].numeri.extend(n for n in r.numeri if n not in unite[r.pagina].numeri)
@@ -326,7 +332,7 @@ def _schema_lettura(gt: Any) -> Any:
 
 @dataclass
 class Esercizio:
-    pagina: int
+    pagina: str
     numero: str
     testo: str = ""
     consegna_gruppo: str = ""
@@ -359,13 +365,20 @@ def _conti_validi(grezzi: Any) -> list[dict[str, str]]:
     return fuori
 
 
-def _numero_stampato(dati: dict[str, Any], chiave: str, atteso: int) -> None:
+def _numero_stampato(dati: dict[str, Any], chiave: str, atteso: str) -> None:
     # L'ultima difesa contro la pagina sbagliata: se il numero stampato si
     # legge ed e' un altro, ci si ferma. Un esercizio 286 letto dalla pagina
     # sbagliata e' un compito diverso, risolto benissimo e consegnato male.
-    visibile = re.sub(r"\D", "", str(dati.get(chiave) or ""))
-    if visibile and int(visibile) != atteso:
-        raise CompitiError(f"la fotografia mostra pagina {visibile}, non {atteso}: il lettore non è andato alla pagina giusta")
+    # La lettera della sezione ("B24") conta solo se il modello l'ha letta:
+    # spesso trascrive il numero e basta.
+    visibile = parti_pagina(str(dati.get(chiave) or "").strip())
+    voluta = parti_pagina(atteso)
+    if visibile is None or voluta is None:
+        return
+    if visibile[1] != voluta[1] or (visibile[0] and visibile[0] != voluta[0]):
+        detta = f"{visibile[0]}{visibile[1]}"
+        raise CompitiError(f"la fotografia mostra pagina {detta}, non {atteso}: il lettore non è andato alla "
+                           "pagina giusta")
 
 
 _FORMA_LETTURA = ('{"pagina_visibile": "1118 oppure null", "pagina_visibile_2": "1119 oppure null", '
@@ -374,8 +387,8 @@ _FORMA_LETTURA = ('{"pagina_visibile": "1118 oppure null", "pagina_visibile_2": 
                   '"espressione": "..."}]}], "non_trovati": []}')
 
 
-def leggi_esercizi(png: bytes, pagina: int, numeri: list[str],
-                   accanto: tuple[int, bytes] | None = None, motore: str = "gemini") -> dict[str, Esercizio]:
+def leggi_esercizi(png: bytes, pagina: str, numeri: list[str],
+                   accanto: tuple[str, bytes] | None = None, motore: str = "gemini") -> dict[str, Esercizio]:
     """Gli esercizi trovati nella fotografia, per numero, con i loro conti.
 
     `accanto` e' la pagina affiancata (quella di destra, gia' sullo
@@ -647,68 +660,181 @@ def nome_file(materia: str, giorno: date | None, cartella: Path) -> Path:
 
 
 def scrivi_documento(esercizi: list[Esercizio], materia: str, consegna: str,
-                     giorno: date | None, cartella: Path | None = None, libro: str = "") -> Path:
-    from docx import Document
-    from docx.shared import Pt, RGBColor
+                     giorno: date | None, cartella: Path | None = None, libro: str = "") -> tuple[Path, Path | None]:
+    """Scrive il Word e, accanto, il PDF. (percorso del .docx, percorso del .pdf).
 
+    Il PDF non e' un vezzo: su questo computer Word non c'e', e il .docx
+    lo si puo' solo mandare a qualcuno o aprirlo altrove. Il PDF invece si
+    apre col visualizzatore di Windows. Se la libreria del PDF manca, il
+    Word si scrive lo stesso e il PDF e' None.
+    """
     cartella = cartella or cartella_documenti() / CARTELLA
     cartella.mkdir(parents=True, exist_ok=True)
-    doc = Document()
+    righe = righe_documento(esercizi, materia, consegna, giorno, libro)
+    percorso = nome_file(materia, giorno, cartella)
+    _scrivi_docx(righe, percorso)
+    return percorso, scrivi_pdf(righe, percorso.with_suffix(".pdf"))
+
+
+# Le righe di un documento: (tipo, testo). Lo stesso elenco diventa il
+# Word e il PDF, cosi' i due non possono raccontare cose diverse.
+Riga = tuple[str, str]
+
+# Il colore di ogni tipo di nota, uguale nei due formati.
+_VERDE = (0x2E, 0x7D, 0x32)
+_ARANCIO = (0xB0, 0x40, 0x00)
+_ROSSO = (0xC0, 0x20, 0x20)
+_COLORI = {"nota_ok": _VERDE, "nota_attenzione": _ARANCIO, "nota_errore": _ROSSO}
+
+
+def righe_documento(esercizi: list[Esercizio], materia: str, consegna: str,
+                    giorno: date | None, libro: str = "") -> list[Riga]:
+    """Il documento come elenco di righe, prima di diventare un file."""
     per = f" — per {giorno.strftime('%d/%m/%Y')}" if giorno else ""
-    doc.add_heading(f"Compiti di {materia.strip().capitalize() or 'scuola'}{per}", level=0)
+    righe: list[Riga] = [("titolo", f"Compiti di {materia.strip().capitalize() or 'scuola'}{per}")]
     if consegna:
-        p = doc.add_paragraph()
-        p.add_run("Consegna: ").bold = True
-        p.add_run(consegna)
+        righe.append(("campo", f"Consegna: {consegna}"))
     if libro:
         # Da quale libro: chi ricopia deve poter vedere a colpo d'occhio
         # che e' il volume giusto.
-        p = doc.add_paragraph()
-        p.add_run("Libro: ").bold = True
-        p.add_run(libro)
-
-    def nota(testo: str, colore: RGBColor) -> None:
-        run = doc.add_paragraph().add_run(testo)
-        run.italic = True
-        run.font.size = Pt(9)
-        run.font.color.rgb = colore
+        righe.append(("campo", f"Libro: {libro}"))
 
     for es in esercizi:
-        doc.add_heading(f"Pag. {es.pagina} — Esercizio {es.numero}", level=1)
+        righe.append(("sezione", f"Pag. {es.pagina} — Esercizio {es.numero}"))
         if not es.trovato:
-            nota(es.problema or f"Non l'ho trovato a pagina {es.pagina}.", RGBColor(0xB0, 0x40, 0x00))
+            righe.append(("nota_attenzione", es.problema or f"Non l'ho trovato a pagina {es.pagina}."))
             continue
-        testo = doc.add_paragraph()
-        if es.consegna_gruppo:
-            testo.add_run(es.consegna_gruppo + " ").italic = True
-        testo.add_run(leggibile(es.testo)).italic = True
+        consegna_gruppo = f"{es.consegna_gruppo} " if es.consegna_gruppo else ""
+        righe.append(("testo", consegna_gruppo + leggibile(es.testo)))
         if not es.completo:
-            nota("Il testo sembrava tagliato dal bordo della pagina: controllalo sul libro.",
-                 RGBColor(0xB0, 0x40, 0x00))
+            righe.append(("nota_attenzione",
+                          "Il testo sembrava tagliato dal bordo della pagina: controllalo sul libro."))
         if es.problema:
-            nota(es.problema, RGBColor(0xB0, 0x40, 0x00))
+            righe.append(("nota_attenzione", es.problema))
             continue
-        doc.add_heading("Svolgimento", level=2)
-        for passo in es.svolgimento:
-            doc.add_paragraph(leggibile(passo), style="List Number")
-        risultato = doc.add_paragraph()
-        risultato.add_run("Risultato: ").bold = True
-        risultato.add_run(risultato_leggibile(es.risultato)).bold = True
+        righe.append(("sottosezione", "Svolgimento"))
+        righe.extend(("passo", leggibile(passo)) for passo in es.svolgimento)
+        righe.append(("risultato", f"Risultato: {risultato_leggibile(es.risultato)}"))
         if es.verificato:
-            nota("✓ Risultato calcolato e verificato con il calcolo simbolico.", RGBColor(0x2E, 0x7D, 0x32))
+            righe.append(("nota_ok", "✓ Risultato calcolato e verificato con il calcolo simbolico."))
             if es.libro is True:
-                nota(f"✓ Coincide anche con la soluzione stampata sul libro: {leggibile(es.risultato_libro)}",
-                     RGBColor(0x2E, 0x7D, 0x32))
+                righe.append(("nota_ok", "✓ Coincide anche con la soluzione stampata sul libro: "
+                                         f"{leggibile(es.risultato_libro)}"))
             elif es.libro is False:
-                nota(f"⚠ ATTENZIONE: il libro riporta {leggibile(es.risultato_libro)}, che non coincide. "
-                     "Probabilmente il testo dell'esercizio è stato letto male: confrontalo con il libro "
-                     "prima di ricopiarlo.", RGBColor(0xC0, 0x20, 0x20))
+                righe.append(("nota_errore",
+                              f"⚠ ATTENZIONE: il libro riporta {leggibile(es.risultato_libro)}, che non "
+                              "coincide. Probabilmente il testo dell'esercizio è stato letto male: "
+                              "confrontalo con il libro prima di ricopiarlo."))
         else:
-            nota("⚠ Non verificato con il calcolo simbolico: ricontrolla i passaggi prima di consegnarlo.",
-                 RGBColor(0xB0, 0x40, 0x00))
+            righe.append(("nota_attenzione",
+                          "⚠ Non verificato con il calcolo simbolico: ricontrolla i passaggi prima di "
+                          "consegnarlo."))
+    return righe
 
-    percorso = nome_file(materia, giorno, cartella)
+
+def _scrivi_docx(righe: list[Riga], percorso: Path) -> Path:
+    from docx import Document
+    from docx.shared import Pt, RGBColor
+
+    doc = Document()
+    for tipo, testo in righe:
+        if tipo == "titolo":
+            doc.add_heading(testo, level=0)
+        elif tipo == "sezione":
+            doc.add_heading(testo, level=1)
+        elif tipo == "sottosezione":
+            doc.add_heading(testo, level=2)
+        elif tipo in ("campo", "risultato"):
+            # "Consegna: ..." — l'etichetta in neretto, il resto no (il
+            # risultato invece e' tutto in neretto: e' quello che conta).
+            etichetta, _, resto = testo.partition(": ")
+            p = doc.add_paragraph()
+            p.add_run(f"{etichetta}: ").bold = True
+            p.add_run(resto).bold = tipo == "risultato"
+        elif tipo == "testo":
+            doc.add_paragraph().add_run(testo).italic = True
+        elif tipo == "passo":
+            doc.add_paragraph(testo, style="List Number")
+        else:
+            run = doc.add_paragraph().add_run(testo)
+            run.italic = True
+            run.font.size = Pt(9)
+            run.font.color.rgb = RGBColor(*_COLORI.get(tipo, _ARANCIO))
     doc.save(str(percorso))
+    return percorso
+
+
+# Il carattere del PDF: uno che abbia ², √, ≤, ∪, ✓ e ⚠, altrimenti al
+# posto della matematica compaiono dei quadratini. Su Windows c'e' Segoe
+# UI; se non ci fosse, si prova con gli altri.
+_CARATTERI = (("Segoe UI", "segoeui.ttf", "seguibl.ttf", "segoeuii.ttf"),
+              ("DejaVu Sans", "DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf"),
+              ("Arial", "arial.ttf", "arialbd.ttf", "ariali.ttf"))
+# (tipo di riga) → (dimensione, stile, rientro in mm)
+_STILE_PDF = {
+    "titolo": (18, "B", 0.0), "sezione": (13, "B", 0.0), "sottosezione": (11, "B", 0.0),
+    "campo": (11, "", 0.0), "testo": (11, "I", 0.0), "passo": (11, "", 6.0),
+    "risultato": (11, "B", 0.0), "nota_ok": (9, "I", 0.0), "nota_attenzione": (9, "I", 0.0),
+    "nota_errore": (9, "I", 0.0),
+}
+
+
+def _caratteri_disponibili() -> tuple[str, Path, Path, Path] | None:
+    cartella = Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts"
+    for nome, normale, grassetto, corsivo in _CARATTERI:
+        file = [cartella / normale, cartella / grassetto, cartella / corsivo]
+        if all(f.exists() for f in file):
+            return nome, file[0], file[1], file[2]
+    return None
+
+
+def scrivi_pdf(righe: list[Riga], percorso: Path) -> Path | None:
+    """Le stesse righe, in un PDF che si apre senza Word. None se non si può."""
+    try:
+        from fpdf import FPDF
+    except ImportError:
+        print("[COMPITI] PDF non scritto: manca fpdf2 (pip install fpdf2)")
+        return None
+    caratteri = _caratteri_disponibili()
+    if caratteri is None:
+        print("[COMPITI] PDF non scritto: non trovo un carattere con i simboli matematici")
+        return None
+    nome, normale, grassetto, corsivo = caratteri
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_font(nome, "", str(normale))
+    pdf.add_font(nome, "B", str(grassetto))
+    pdf.add_font(nome, "I", str(corsivo))
+    # I caratteri di testo non hanno ✓, ⚠, ∪ e ∨ — che nei compiti ci sono
+    # eccome (la spunta del risultato verificato, l'unione degli intervalli).
+    # Segoe UI Symbol li ha tutti: fa da riserva per i soli segni mancanti.
+    simboli = Path(os.environ.get("WINDIR", "C:\\Windows")) / "Fonts" / "seguisym.ttf"
+    if simboli.exists():
+        # Lo stesso file per tutti e tre gli stili: la riserva si cerca
+        # nello stile della riga, e una nota in corsivo senza riserva
+        # corsiva perderebbe la spunta.
+        for stile in ("", "B", "I"):
+            pdf.add_font("Simboli", stile, str(simboli))
+        pdf.set_fallback_fonts(["Simboli"])
+    pdf.add_page()
+    largo = pdf.w - pdf.l_margin - pdf.r_margin
+    numero_passo = 0
+    for tipo, testo in righe:
+        dimensione, stile, rientro = _STILE_PDF.get(tipo, (11, "", 0.0))
+        if tipo in ("titolo", "sezione", "sottosezione"):
+            pdf.ln(3)
+        pdf.set_font(nome, stile, dimensione)
+        pdf.set_text_color(*_COLORI.get(tipo, (0, 0, 0)))
+        if tipo == "passo":
+            numero_passo += 1
+            testo = f"{numero_passo}. {testo}"
+        elif tipo != "sottosezione":
+            numero_passo = 0
+        pdf.set_x(pdf.l_margin + rientro)
+        pdf.multi_cell(largo - rientro, dimensione * 0.55, testo)
+        pdf.ln(1)
+    pdf.output(str(percorso))
     return percorso
 
 
@@ -716,9 +842,9 @@ def scrivi_documento(esercizi: list[Esercizio], materia: str, consegna: str,
 #  Il lavoro intero
 # ══════════════════════════════════════════════════════════════════════
 
-Fotografo = Callable[[int], "bytes | None"]
+Fotografo = Callable[[str], "bytes | None"]
 # Una lettura partita: (risposta in arrivo, ultima pagina mostrata, (pagina, numero) cercati).
-_Lettura = tuple[Future[dict[str, Esercizio]], int, list[tuple[int, str]]]
+_Lettura = tuple[Future[dict[str, Esercizio]], str, list[tuple[str, str]]]
 
 
 def _gruppi(esercizi: list[Esercizio]) -> list[list[Esercizio]]:
@@ -768,7 +894,7 @@ def _scrivi_gruppo(gruppo: list[Esercizio], materia: str, indicazioni: str,
     return [], False
 
 
-def _leggi_e_calcola(png: bytes, pagina: int, numeri: list[str], accanto: tuple[int, bytes] | None,
+def _leggi_e_calcola(png: bytes, pagina: str, numeri: list[str], accanto: tuple[str, bytes] | None,
                      materia: str, indicazioni: str, motore: str = "gemini",
                      tempi: Tempi | None = None) -> dict[str, Esercizio]:
     """Nel lavoro in parallelo: lettura, e subito i conti di chi e' stato letto."""
@@ -830,16 +956,17 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
 
     # Le pagine da fotografare. Una pagina dispari chiesta insieme alla pari
     # che le sta accanto si legge con lei: sono gia' sullo stesso schermo.
-    cercati_per_pagina: dict[int, list[tuple[int, str]]] = {}
+    cercati_per_pagina: dict[str, list[tuple[str, str]]] = {}
     for r in rif:
-        sinistra = r.pagina - 1
-        if (r.pagina % 2 and sinistra in cercati_per_pagina
+        sinistra = pagina_vicina(r.pagina, -1)
+        dispari = (parti_pagina(r.pagina) or ("", 0))[1] % 2 == 1
+        if (dispari and sinistra in cercati_per_pagina
                 and not {n for _, n in cercati_per_pagina[sinistra]} & set(r.numeri)):
             cercati_per_pagina[sinistra].extend((r.pagina, n) for n in r.numeri)
         else:
             cercati_per_pagina.setdefault(r.pagina, []).extend((r.pagina, n) for n in r.numeri)
 
-    letti: dict[tuple[int, str], Esercizio] = {}
+    letti: dict[tuple[str, str], Esercizio] = {}
     rimandati: list[Esercizio] = []
     gemini_pieno = False
 
@@ -847,7 +974,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
     try:
         scritture: list[Future[tuple[list[Esercizio], bool]]] = []
 
-        def fotografa_e_leggi(pagina: int, cercati: list[tuple[int, str]], prima_volta: bool) -> _Lettura | None:
+        def fotografa_e_leggi(pagina: str, cercati: list[tuple[str, str]], prima_volta: bool) -> _Lettura | None:
             controlla()
             di(f"sfoglio il libro a pagina {pagina}")
             png = fotografa_pagina(pagina)
@@ -856,17 +983,18 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                     raise CompitiError(f"non riesco a vedere pagina {pagina} nel libro")
                 return None
             accanto = None
-            con_accanto = prima_volta
-            if con_accanto and pagina % 2 == 0:
-                destra = fotografa_pagina(pagina + 1)
-                accanto = (pagina + 1, destra) if destra is not None else None
+            pari = (parti_pagina(pagina) or ("", 1))[1] % 2 == 0
+            if prima_volta and pari:
+                a_destra = pagina_vicina(pagina)
+                destra = fotografa_pagina(a_destra)
+                accanto = (a_destra, destra) if destra is not None else None
             numeri = list(dict.fromkeys(n for _, n in cercati))
             futuro = pool.submit(_leggi_e_calcola, png, pagina, numeri, accanto, materia, consegna, motore, tempi)
             return futuro, (accanto[0] if accanto else pagina), cercati
 
-        def raccogli(letture: list[_Lettura | None]) -> dict[int, list[tuple[int, str]]]:
+        def raccogli(letture: list[_Lettura | None]) -> dict[str, list[tuple[str, str]]]:
             """Chi e' stato trovato va a scrivere; chi manca, la pagina dopo."""
-            dopo: dict[int, list[tuple[int, str]]] = {}
+            dopo: dict[str, list[tuple[str, str]]] = {}
             vere = [lettura for lettura in letture if lettura is not None]
             per_futuro = {id(f): (ultima, cercati) for f, ultima, cercati in vere}
             for futuro in as_completed([f for f, _, _ in vere]):
@@ -876,7 +1004,7 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
                 for rif_pagina, numero in cercati:
                     es = trovati.get(numero)
                     if es is None:
-                        dopo.setdefault(ultima + 1, []).append((rif_pagina, numero))
+                        dopo.setdefault(pagina_vicina(ultima), []).append((rif_pagina, numero))
                     elif (rif_pagina, numero) not in letti:
                         letti[(rif_pagina, numero)] = es
                         nuovi.append(es)
@@ -933,8 +1061,8 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
         r.pagina, n, problema=f"Non l'ho trovato né a pagina {r.pagina} né alla successiva.")
         for r in rif for n in r.numeri]
 
-    with misura(tempi, "risposta finale (file Word)"):
-        percorso = scrivi_documento(esercizi, materia, consegna, giorno, cartella, libro)
+    with misura(tempi, "risposta finale (Word e PDF)"):
+        percorso, pdf = scrivi_documento(esercizi, materia, consegna, giorno, cartella, libro)
     fatti = [e for e in esercizi if e.trovato and not e.problema]
     verificati = sum(e.verificato for e in fatti)
     riassunto = f"Ho svolto {len(fatti)} esercizi su {len(esercizi)}"
@@ -951,7 +1079,8 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
     problemi = [f"{e.numero}: {e.problema.rstrip('.')}" for e in esercizi if e.problema]
     if problemi:
         riassunto += ". Problemi: " + "; ".join(problemi)
-    return percorso, riassunto + f". File: {percorso.name}, nella cartella Documenti\\{CARTELLA}."
+    file = f"{pdf.name} e {percorso.name}" if pdf is not None else percorso.name
+    return percorso, f"{riassunto}. Ho salvato {file} nella cartella Documenti\\{CARTELLA}."
 
 
 def apri_file(percorso: Path) -> None:
@@ -1108,8 +1237,11 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None,
                                      avanzamento=avanzamento, motore=prep.motore, tempi=tempi,
                                      a_voce=a_voce, fermati=fermati, fine_schermo=fine_schermo,
                                      libro=prep.libro.nome if prep.libro is not None else "")
-        apri_file(percorso)
-        return riassunto + " L'ho aperto."
+        # Il file non si apre da solo: su questo computer Word non c'e', e
+        # la finestra "Apri con" di Windows finiva davanti al lettore —
+        # una volta ha perfino fatto fallire i compiti dopo. V.O.I.D. dice
+        # dove sono i file, e li apre l'utente quando vuole.
+        return riassunto
     except (CompitiError, LettoreError, RiassuntoError) as e:
         return f"Non sono riuscito a fare i compiti di {prep.materia}: {str(e).rstrip('.')}."
     finally:

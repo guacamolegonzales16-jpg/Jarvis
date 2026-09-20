@@ -48,7 +48,7 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 print("--- 1. dalla consegna agli esercizi ---")
 
 
-def rif(testo: str) -> list[tuple[int, list[str]]]:
+def rif(testo: str) -> list[tuple[str, list[str]]]:
     return [(r.pagina, r.numeri) for r in C.riferimenti(testo)]
 
 
@@ -57,18 +57,18 @@ casi = [
     # nuovo la stessa pagina.
     ("Disequazioni di grado superiore al secondo: pag 1118 n 286, n 292( sostituzione t=x^2 "
      "vedi fondamentali pag 1118 b), n 302,303,304,323",
-     [(1118, ["286", "292", "302", "303", "304", "323"])]),
-    ("pag. 40 n. 1-4", [(40, ["1", "2", "3", "4"])]),
-    ("pag 12 es. 3, 5; pag 14 esercizi da 20 a 22", [(12, ["3", "5"]), (14, ["20", "21", "22"])]),
-    ("p. 88 nn. 4/7 e 9", [(88, ["4", "7", "9"])]),
-    ("pag 1118 n 286-288 e pag 1119 n 301", [(1118, ["286", "287", "288"]), (1119, ["301"])]),
-    ("pag 30 n 12a, 12b", [(30, ["12a", "12b"])]),
-    ("Italiano: studiare da pag3 a pag5 ( vedi appunti)", [(3, []), (5, [])]),
+     [("1118", ["286", "292", "302", "303", "304", "323"])]),
+    ("pag. 40 n. 1-4", [("40", ["1", "2", "3", "4"])]),
+    ("pag 12 es. 3, 5; pag 14 esercizi da 20 a 22", [("12", ["3", "5"]), ("14", ["20", "21", "22"])]),
+    ("p. 88 nn. 4/7 e 9", [("88", ["4", "7", "9"])]),
+    ("pag 1118 n 286-288 e pag 1119 n 301", [("1118", ["286", "287", "288"]), ("1119", ["301"])]),
+    ("pag 30 n 12a, 12b", [("30", ["12a", "12b"])]),
+    ("Italiano: studiare da pag3 a pag5 ( vedi appunti)", [("3", []), ("5", [])]),
     ("Ripetere moto uniforme e moto uniformemente accelerato", []),
 ]
 for testo, atteso in casi:
     check(f"«{testo[:48]}»", rif(testo) == atteso, f"({rif(testo)})")
-check("un intervallo assurdo non diventa mille esercizi", rif("pag 3 n 1-900") == [(3, [])])
+check("un intervallo assurdo non diventa mille esercizi", rif("pag 3 n 1-900") == [("3", [])])
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -148,11 +148,12 @@ def finto_genera(contenuto: Any, config: Any = None, controllo: Any = None) -> s
 ultimo_prompt: list[str] = []
 C.genera = finto_genera  # type: ignore[assignment]
 
-pagine = {1118: b"pagina 1118", 1119: b"pagina 1119"}
-fotografate: list[int] = []
+# Le pagine sono etichette, non numeri: "1118", e per Biologia "B24".
+pagine = {"1118": b"pagina 1118", "1119": b"pagina 1119"}
+fotografate: list[str] = []
 
 
-def fotografa(n: int) -> bytes | None:
+def fotografa(n: str) -> bytes | None:
     fotografate.append(n)
     return pagine.get(n)
 
@@ -162,7 +163,7 @@ consegna = "pag 1118 n 286, n 302 (metodo grafico), 323, 999"
 percorso, riassunto = C.svolgi(consegna, "matematica", None, fotografa, cartella=cartella)
 
 check("il file c'e', nella cartella scelta", percorso.exists() and percorso.parent == cartella, f"({percorso.name})")
-check("la pagina accanto insieme, quella dopo la coppia solo per chi manca", fotografate == [1118, 1119, 1120],
+check("la pagina accanto insieme, quella dopo la coppia solo per chi manca", fotografate == ["1118", "1119", "1120"],
       f"({fotografate})")
 # La velocita' e' contare le richieste: due pagine affiancate si leggono in
 # una, i conti arrivano con la lettura, gli svolgimenti vanno a gruppi (i
@@ -212,7 +213,7 @@ def pagina_sbagliata(contenuto: Any, config: Any = None, controllo: Any = None) 
 
 C.genera = pagina_sbagliata  # type: ignore[assignment]
 try:
-    C.leggi_esercizi(b"png", 1118, ["286"])
+    C.leggi_esercizi(b"png", "1118", ["286"])
     check("il numero stampato è un altro: ci si ferma", False)
 except C.CompitiError as e:
     check("il numero stampato è un altro: ci si ferma", "pagina 1120, non 1118" in str(e), f"({e})")
@@ -224,7 +225,7 @@ def pagina_senza_numero(contenuto: Any, config: Any = None, controllo: Any = Non
 
 
 C.genera = pagina_senza_numero  # type: ignore[assignment]
-check("numero di pagina non leggibile: si va avanti", "286" in C.leggi_esercizi(b"png", 1118, ["286"]))
+check("numero di pagina non leggibile: si va avanti", "286" in C.leggi_esercizi(b"png", "1118", ["286"]))
 
 
 def accanto_sbagliata(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
@@ -233,7 +234,7 @@ def accanto_sbagliata(contenuto: Any, config: Any = None, controllo: Any = None)
 
 C.genera = accanto_sbagliata  # type: ignore[assignment]
 try:
-    C.leggi_esercizi(b"png", 1118, ["286"], accanto=(1119, b"png2"))
+    C.leggi_esercizi(b"png", "1118", ["286"], accanto=("1119", b"png2"))
     check("anche la pagina accanto si controlla", False)
 except C.CompitiError as e:
     check("anche la pagina accanto si controlla", "pagina 1121, non 1119" in str(e), f"({e})")
@@ -245,15 +246,17 @@ import actions.lettore_libri as L  # noqa: E402
 from PIL import Image  # noqa: E402
 
 schermo = Image.new("RGB", (2560, 1440), "white")
-for pari_chiesta, attese in ((1118, (1118, 1119)), (1119, (1118, 1119)), (1, (0, 1))):
-    fuori = L.pagine_affiancate(schermo, pari_chiesta)
-    check(f"chiesta {pari_chiesta}: sinistra {attese[0]}, destra {attese[1]}", sorted(fuori) == list(attese),
+# Le pagine sono etichette: "1118", e nei libri a sezioni "B24".
+for chiesta, attese in (("1118", ("1118", "1119")), ("1119", ("1118", "1119")), ("1", ("0", "1")),
+                        ("B25", ("B24", "B25")), ("B24", ("B24", "B25"))):
+    fuori = L.pagine_affiancate(schermo, chiesta)
+    check(f"chiesta {chiesta}: sinistra {attese[0]}, destra {attese[1]}", sorted(fuori) == sorted(attese),
           f"({sorted(fuori)})")
-sinistra = Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, 1118)[1118]))
+sinistra = Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, "1118")["1118"]))
 check("senza il menu laterale e la barra in alto, con un filo oltre la metà",
       sinistra.size == ((2560 - L.MARGINE_SINISTRO) // 2 + 20, 1440 - L.MARGINE_ALTO), f"({sinistra.size})")
 check("a scala 150% i margini si allargano",
-      Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, 1118, 1.5)[1119])).size[1]
+      Image.open(__import__("io").BytesIO(L.pagine_affiancate(schermo, "1118", 1.5)["1119"])).size[1]
       == 1440 - int(L.MARGINE_ALTO * 1.5))
 
 
@@ -617,7 +620,7 @@ C.chiedi_json = vero_chiedi_json  # type: ignore[assignment]
 
 
 print("--- 4. quando il risultato del calcolo non passa ---")
-es = C.Esercizio(1, "1", "x^2+1<0", trovato=True)
+es = C.Esercizio("1", "1", "x^2+1<0", trovato=True)
 
 
 def piano_rotto(contenuto: Any, config: Any = None, controllo: Any = None) -> str:
@@ -633,7 +636,7 @@ check("espressione illeggibile: non verificato", not es.verificato)
 check("e il modello lo sa", "Nessun risultato verificato" in ultimo_prompt[-1])
 
 
-def fotografa_niente(n: int) -> bytes | None:
+def fotografa_niente(n: str) -> bytes | None:
     return None
 
 

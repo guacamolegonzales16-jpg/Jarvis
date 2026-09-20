@@ -65,10 +65,12 @@ def esito(s: B.Scelta) -> str:
 # Una libreria di prova, fissa: i test non dipendono da come l'utente
 # compila il suo config/libri.json.
 VOL1 = B.Libro("mate_1", "Matematica multimediale.blu", "Volume 1 con Tutor", "matematica", "laz",
-               ("matematica 1", "mate 1", "volume 1"), (1, 700))
+               ("matematica 1", "mate 1", "volume 1"), (("1", "700"),))
 VOL2 = B.Libro("mate_2", "Matematica multimediale.blu", "Volume 2 con Tutor", "matematica", "laz",
-               ("matematica 2", "mate 2", "volume 2"), (701, 1400))
-BIO = B.Libro("bio", "Biologia.azzurro", "Ecologia, biodiversità, cellula", "biologia", "laz", ("biologia", "bio"))
+               ("matematica 2", "mate 2", "volume 2"), (("701", "1400"),))
+# Biologia.azzurro numera le pagine per sezione: B24, B25.
+BIO = B.Libro("bio", "Biologia.azzurro", "Ecologia, biodiversità, cellula", "biologia", "laz", ("biologia", "bio"),
+              (("B1", "B300"),))
 TERRA = B.Libro("terra", "La scienza del pianeta Terra", "", "scienze della terra", "laz",
                 ("scienze della terra", "astronomia"))
 LIBRI = [VOL1, VOL2, BIO, TERRA]
@@ -123,6 +125,31 @@ try:
     check("libri.json rotto: errore chiaro", False)
 except B.LibriError as e:
     check("libri.json rotto: errore chiaro", "libri.json" in str(e), f"({e})")
+
+print("--- 3-bis. pagine con la lettera della sezione (Biologia.azzurro) ---")
+for detto, atteso in (("B24", ("B", 24)), ("b24", ("B", 24)), (" B 24 ", ("B", 24)), (1131, ("", 1131)),
+                      ("1131", ("", 1131))):
+    check(f"«{detto}» → {atteso}", B.parti_pagina(detto) == atteso, f"({B.parti_pagina(detto)})")
+check("quello che non è una pagina si riconosce", B.parti_pagina("fondamentali") is None)
+check("l'etichetta è quella da scrivere nel riquadro", B.etichetta("b24") == "B24" and B.etichetta(1131) == "1131")
+check("la pagina dopo tiene la lettera", B.pagina_vicina("B24") == "B25" and B.pagina_vicina("1131") == "1132")
+check("la pagina di sinistra della coppia", B.pagina_pari("B25") == "B24" and B.pagina_pari("B24") == "B24"
+      and B.pagina_pari(1131) == "1130")
+check("due scritture della stessa pagina", B.stessa_pagina("b24", "B24") and not B.stessa_pagina("B24", "B25"))
+check("il libro a sezioni sa quali pagine ha", BIO.ha_pagina("B24") is True and BIO.ha_pagina("B900") is False)
+check("un numero senza lettera non è una sua pagina", BIO.ha_pagina(24) is False)
+s = B.scegli("biologia", pagine=["B24"], libri=LIBRI)
+check("«biologia» con pag B24: si parte", esito(s) == "bio", f"({esito(s)})")
+s = B.scegli("biologia", pagine=["B900"], libri=LIBRI)
+check("pag B900, che il libro non ha: si ferma e dice l'intervallo",
+      "B900" in s.errore and "da B1 a B300" in s.errore, f"({s.errore})")
+check("gli intervalli si leggono anche scritti come numeri",
+      B._intervalli([1, 740]) == (("1", "740"),) and B._intervalli([["B1", "B300"], ["C1", "C40"]])
+      == (("B1", "B300"), ("C1", "C40")))
+check("una consegna con la lettera: «pag B24 n 3, 5»",
+      [(r.pagina, r.numeri) for r in C.riferimenti("pag B24 n 3, 5")] == [("B24", ["3", "5"])],
+      f"({[(r.pagina, r.numeri) for r in C.riferimenti('pag B24 n 3, 5')]})")
+
 
 print("--- 4. il config/libri.json vero ---")
 veri = B.carica()
@@ -274,14 +301,27 @@ try:
         _w.GetForegroundWindow = _davanti  # type: ignore[assignment]
         L._processo = lambda h: "laz_ebook.exe" if h == FINESTRA else "altra.exe"  # type: ignore[assignment]
         L.ATTESA_RIDISEGNO_S = 0.3
+        vero_rect_p = _w.GetWindowRect
         try:
-            try:
-                L._porta_davanti(FINESTRA, L.LAZ)
-                check("finestra che resta coperta: si ferma e lo dice", False)
-            except L.LettoreError as e:
-                check("finestra che resta coperta: si ferma e lo dice",
-                      "non viene davvero in primo piano" in str(e), f"({e})")
+            # Con due schermi la finestra davanti sta spesso sull'ALTRO
+            # monitor: li' non copre niente, e aspettare un ridisegno che
+            # non puo' arrivare faceva dire "resta coperta" a schermo
+            # libero (visto il 2026-09-20 con Visual Studio Code).
+            _w.GetWindowRect = lambda h: (0, 0, 1000, 800) if h == FINESTRA else (2000, 0, 3000, 800)  # type: ignore[assignment]
+            check("finestre su schermi diversi: non si sovrappongono",
+                  not L._si_sovrappongono(FINESTRA, ALTRA))
+            L._porta_davanti(FINESTRA, L.LAZ)
+            check("e portare avanti la finestra non si lamenta", True)
+            _w.GetWindowRect = lambda h: (0, 0, 1000, 800)  # type: ignore[assignment]
+            check("stesso schermo: si sovrappongono", L._si_sovrappongono(FINESTRA, ALTRA))
+            # Pixel che non cambiano: non ci si ferma qui (lo dice
+            # _chi_copre, qui sotto), ma non si deve nemmeno sbagliare.
+            L._porta_davanti(FINESTRA, L.LAZ)
+            check("pixel fermi: lo annota e va avanti", True)
+        except L.LettoreError as e:
+            check("portare avanti la finestra non solleva errori", False, f"({e})")
         finally:
+            _w.GetWindowRect = vero_rect_p  # type: ignore[assignment]
             _w.GetForegroundWindow, L._processo, L.ATTESA_RIDISEGNO_S = veri  # type: ignore[assignment]
 
         # Una finestra "sempre in primo piano" copre anche chi ha il primo

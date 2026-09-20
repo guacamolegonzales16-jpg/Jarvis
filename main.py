@@ -977,7 +977,8 @@ TOOL_DECLARATIONS = [
         "name": "compiti_libro",
         "description": (
             "Svolge i compiti assegnati sul libro digitale Zanichelli (app laZ "
-            "Ebook) e scrive le soluzioni complete in un file Word, che poi apre. "
+            "Ebook) e scrive le soluzioni complete in un file Word e in un PDF "
+            "accanto, che NON apre: dice solo dove li ha salvati. "
             "Usa questo tool per 'fammi i compiti di matematica per venerdì', "
             "'svolgi gli esercizi di pag 1118 n 286 e 292'. Prende da solo la "
             "consegna dal registro ClasseViva (non chiamare prima classeviva), "
@@ -1008,7 +1009,9 @@ TOOL_DECLARATIONS = [
                 },
                 "consegna": {
                     "type": "STRING",
-                    "description": "Solo se l'utente detta gli esercizi: 'pag 1118 n 286, 292'. Vuoto = dal registro.",
+                    "description": ("Solo se l'utente detta gli esercizi: 'pag 1118 n 286, 292'; nei libri "
+                                    "divisi in sezioni la pagina ha la lettera, 'pag B24 n 3'. Vuoto = dal "
+                                    "registro."),
                 },
                 "modello": {
                     "type": "STRING",

@@ -3,7 +3,7 @@
     "Un libro per voce. 'titolo' e 'sottotitolo' sono ESATTAMENTE le due righe scritte sotto la copertina nella libreria dell'app: V.O.I.D. clicca il pulsante del libro il cui titolo coincide, non 'quello che sembra di matematica'.",
     "'app' e' il lettore dove sta: 'laz' (laZ Ebook, Zanichelli) o 'bsmart' (myBSmart).",
     "'alias' sono i nomi con cui lo chiami a voce. Un alias deve stare su UN libro solo: se lo stesso nome vale per due libri, V.O.I.D. chiede quale.",
-    "'pagine' = [prima, ultima] numero stampato, misurato aprendo il libro: facoltativo, serve a scegliere fra due volumi quando la consegna dice la pagina, e a fermarsi subito se la pagina non e' in quel libro. null = non si sa.",
+    "'pagine' = [prima, ultima] come sono stampate, misurate aprendo il libro: facoltativo, serve a scegliere fra due volumi quando la consegna dice la pagina, e a fermarsi subito se la pagina non e' in quel libro. Un libro diviso in sezioni ha piu' intervalli: [[\"A1\", \"A136\"], [\"B1\", \"B104\"]]. null = non si sa.",
     "'isbn' e' facoltativo: si usa solo nei messaggi, per riconoscerlo."
   ],
   "libri": [
@@ -36,8 +36,8 @@
       "materia": "biologia",
       "app": "laz",
       "alias": ["biologia", "bio", "libro di biologia", "biologia azzurro"],
-      "_pagine": "le pagine di questo libro sono numerate con la lettera della sezione (B24, B25): un numero da solo il lettore non lo accetta",
-      "pagine": null,
+      "_pagine": "numerate con la lettera della sezione (A1-A136, B1-B104): un numero da solo il lettore non lo accetta",
+      "pagine": [["A1", "A136"], ["B1", "B104"]],
       "isbn": ""
     },
     {

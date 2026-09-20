@@ -262,17 +262,54 @@ def nostra(h: int, app: App = LAZ) -> bool:
     return bool(davanti) and (davanti == h or _processo(davanti) == app.processo)
 
 
+def _e_nostra(h: int) -> bool:
+    """Vero se la finestra e' di V.O.I.D. stesso (l'HUD, un riquadro suo)."""
+    if not h or sys.platform != "win32":
+        return False
+    import win32process
+
+    try:
+        return win32process.GetWindowThreadProcessId(h)[1] == os.getpid()
+    except Exception:  # noqa: BLE001 — win32 solleva pywintypes.error
+        return False
+
+
+def _mettila_sotto(h: int) -> None:
+    """Manda una finestra di V.O.I.D. in fondo, senza chiuderla."""
+    import win32con
+    import win32gui
+
+    try:
+        win32gui.SetWindowPos(h, win32con.HWND_BOTTOM, 0, 0, 0, 0,
+                              win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Lettore] non sono riuscito a spostare dietro una finestra di V.O.I.D.: {e}")
+
+
 def _chi_copre(h: int, x: int, y: int, app: App = LAZ) -> str:
     """Chi c'e' sopra la finestra nel punto (x, y); "" se c'e' lei.
 
     Windows tiene il primo piano e la sovrapposizione separati: una
     finestra "sempre in primo piano" copre anche chi ha il primo piano.
+    Se a coprire e' una finestra di V.O.I.D. (l'HUD, un riquadro), non ci
+    si ferma: e' roba nostra, la si manda dietro e si va avanti. Oggi
+    nessuna finestra di V.O.I.D. e' "sempre in primo piano" (controllate
+    il 2026-09-20), ma una che lo diventasse non deve finire nella
+    fotografia del libro.
     """
     import win32gui
 
     sotto = finestra_sotto(x, y)
     if not sotto or sotto == h or _processo(sotto) == app.processo:
         return ""
+    if _e_nostra(sotto):
+        print("[Lettore] una finestra di V.O.I.D. copriva il libro: la metto dietro")
+        _mettila_sotto(sotto)
+        time.sleep(0.2)
+        dopo = finestra_sotto(x, y)
+        if not dopo or dopo == h or _processo(dopo) == app.processo or _e_nostra(dopo):
+            return ""
+        sotto = dopo
     titolo = win32gui.GetWindowText(sotto)[:40]
     return f"{_processo(sotto) or 'un\'altra finestra'}" + (f" «{titolo}»" if titolo else "")
 
@@ -368,10 +405,14 @@ def _porta_davanti(h: int, app: App = LAZ) -> None:
     import win32process
 
     davanti = win32gui.GetForegroundWindow()
-    # Se davanti c'e' un'altra applicazione, quello che si vede adesso nel
-    # rettangolo della finestra e' roba sua: quando il cambio sara' vero,
-    # quei pixel cambieranno.
-    copriva = bool(davanti) and davanti != h and _processo(davanti) != app.processo
+    # Se davanti c'e' un'altra applicazione E sta proprio sopra la nostra
+    # finestra, quello che si vede adesso li' e' roba sua: quando il cambio
+    # sara' vero, quei pixel cambieranno. Con due schermi la finestra
+    # davanti e' spesso sull'ALTRO monitor (il 2026-09-20 era Visual Studio
+    # Code): li' non copre niente, e aspettare un cambio che non puo'
+    # arrivare faceva dire "resta coperta" a schermo libero.
+    copriva = (bool(davanti) and davanti != h and _processo(davanti) != app.processo
+               and _si_sovrappongono(davanti, h))
     prima = _schermo_grezzo(h) if copriva else None
     mio = win32api.GetCurrentThreadId()
     suo = win32process.GetWindowThreadProcessId(davanti)[0] if davanti else 0
@@ -399,14 +440,24 @@ def _porta_davanti(h: int, app: App = LAZ) -> None:
     while time.monotonic() < fine and not nostra(h, app):
         time.sleep(0.05)
     if prima is not None and nostra(h, app) and not _attendi_ridisegno(h, prima):
-        # Windows dice che il primo piano e' nostro, ma sullo schermo non e'
-        # cambiato niente: la finestra e' ancora coperta. Fotografarla
-        # adesso vuol dire fotografare la finestra di qualcun altro e farla
-        # leggere al modello, che poi racconta quella. Visto il 2026-09-20,
-        # mentre l'utente stava usando il computer.
-        raise LettoreError(
-            f"{app.nome} non viene davvero in primo piano: sullo schermo resta coperta da un'altra "
-            "finestra. Se stai usando il computer, lasciamelo libero un minuto e richiedimelo")
+        # Windows dice che il primo piano e' nostro, ma li' non e' cambiato
+        # niente: puo' essere una finestra "sempre in primo piano" che resta
+        # sopra. Non ci si ferma qui — a dirlo con certezza e' _chi_copre,
+        # che guarda la vera sovrapposizione prima di ogni fotografia — ma
+        # si lascia detto nel log.
+        print(f"[Lettore] {app.nome} è davanti ma lo schermo non si è ridisegnato")
+
+
+def _si_sovrappongono(a: int, b: int) -> bool:
+    """Vero se le due finestre occupano un pezzo di schermo in comune."""
+    import win32gui
+
+    try:
+        ax0, ay0, ax1, ay1 = win32gui.GetWindowRect(a)
+        bx0, by0, bx1, by1 = win32gui.GetWindowRect(b)
+    except Exception:  # noqa: BLE001 — win32 solleva pywintypes.error
+        return True
+    return min(ax1, bx1) - max(ax0, bx0) > 0 and min(ay1, by1) - max(ay0, by0) > 0
 
 
 def _schermo_grezzo(h: int) -> Any:
@@ -920,19 +971,22 @@ def salva_diagnosi(img: Any, stato: dict[str, Any], app: App) -> Path | None:
 #  Il lettore
 # ══════════════════════════════════════════════════════════════════════
 
-def pagine_affiancate(img: Any, pagina: int, scala: float = 1.0, app: App = LAZ) -> dict[int, bytes]:
+def pagine_affiancate(img: Any, pagina: Any, scala: float = 1.0, app: App = LAZ) -> dict[str, bytes]:
     """Le due pagine mostrate, separate e col loro numero.
 
     Pari a sinistra e dispari a destra, come in ogni libro stampato: la
-    1118 sta a sinistra della 1119. Si taglia qualche pixel oltre la meta',
-    per non perdere un numero d'esercizio che stia a filo.
+    1118 sta a sinistra della 1119, e la B24 a sinistra della B25. Si
+    taglia qualche pixel oltre la meta', per non perdere un numero
+    d'esercizio che stia a filo.
     """
+    from actions.libri import pagina_pari, pagina_vicina
+
     area = _area_pagine(img, scala, app)
     meta = area.width // 2
     sinistra = area.crop((0, 0, min(area.width, meta + 20), area.height))
     destra = area.crop((max(0, meta - 20), 0, area.width, area.height))
-    pari = pagina if pagina % 2 == 0 else pagina - 1
-    return {pari: _png(sinistra), pari + 1: _png(destra)}
+    pari = pagina_pari(pagina)
+    return {pari: _png(sinistra), pagina_vicina(pari): _png(destra)}
 
 
 # Il libro lasciato aperto dall'ultimo lavoro, per app: (finestra, id del
@@ -942,7 +996,7 @@ def pagine_affiancate(img: Any, pagina: int, scala: float = 1.0, app: App = LAZ)
 # toccato il lettore, anche solo sfogliato, non ci si fida e si ripassa
 # dalla libreria. Un ricordo non verificato e' proprio lo "stato rimasto
 # dalla richiesta prima" che fa aprire il libro sbagliato.
-_RICORDO: dict[str, tuple[int, str, Any, int]] = {}
+_RICORDO: dict[str, tuple[int, str, Any, str]] = {}
 # Quanto possono differire le pagine per dirle "come le ho lasciate".
 UGUALI_SOTTO = 0.01
 # Quanti punti possono differire nel riquadro del numero di pagina per
@@ -956,11 +1010,6 @@ def dimentica(app: App | None = None) -> None:
         _RICORDO.clear()
     else:
         _RICORDO.pop(app.processo, None)
-
-
-def _pari(numero: int) -> int:
-    """La pagina di sinistra della coppia in cui sta `numero`."""
-    return numero if numero % 2 == 0 else numero - 1
 
 
 # Dopo Invio, per quanto il riquadro deve mostrare di nuovo il numero di
@@ -1073,7 +1122,7 @@ class Lettore:
         # lettore si ferma al passo dopo invece di continuare a cliccare.
         self.fermati = fermati
         self.h: int | None = None
-        self._scatti: dict[int, bytes] = {}
+        self._scatti: dict[str, bytes] = {}
         # Se questo lavoro ha gia' aperto il libro della materia. Non basta
         # che l'app sia aperta: puo' mostrare la libreria, un altro libro o
         # un avviso. Visto il 2026-09-16: con l'app gia' aperta si saltava
@@ -1182,7 +1231,7 @@ class Lettore:
             salva_diagnosi(img, stato, app)
         raise LettoreError(f"{app.nome} non arriva alla libreria dei libri (vedo: {vista})")
 
-    def _scrivi_pagina(self, h: int, numero: int) -> str:
+    def _scrivi_pagina(self, h: int, numero: Any) -> str:
         """Porta il lettore a `numero`: "cambiata", "ferma" o "rifiutata".
 
         Il riquadro, cliccato, diventa un campo vuoto col cursore: si
@@ -1239,8 +1288,10 @@ class Lettore:
         if not nostra(h, app):
             raise LettoreError(f"{app.nome} non è più in primo piano (davanti c'è {_chi_davanti()}): non "
                                "scrivo nell'altra finestra")
+        from actions.libri import etichetta
+
         with _MouseNellAngolo():
-            pyautogui.typewrite(str(numero), interval=0.02)
+            pyautogui.typewrite(etichetta(numero), interval=0.02)
             pyautogui.press("enter")
         if not aspetta_cambio(lambda: _pagine_ridotte(h, app), barra, prima_pagine, riquadro, ATTESA_PAGINA_S):
             return "ferma"
@@ -1308,29 +1359,34 @@ class Lettore:
         self._di(f"libro aperto: {self.libro.nome}")
         return True
 
-    def _scrivi(self, h: int, numero: int) -> str:
+    def _scrivi(self, h: int, numero: Any) -> str:
         """_scrivi_pagina, accettando anche il vero/falso di prima (cambiata/ferma)."""
         esito: Any = self._scrivi_pagina(h, numero)
         if isinstance(esito, bool):
             return "cambiata" if esito else "ferma"
         return str(esito)
 
-    def _vai(self, h: int, numero: int) -> str:
+    def _vai(self, h: int, numero: Any) -> str:
         """Porta il lettore a `numero`: "cambiata" o "rifiutata"; errore se non si muove."""
+        from actions.libri import pagina_pari, pagina_vicina
+
         esito = self._scrivi(h, numero)
         if esito != "ferma":
             return esito
         # Niente e' cambiato: o il lettore era gia' su quella pagina, o
         # il numero non e' entrato. Per saperlo si va alla pagina dopo
         # la coppia e si torna: questa volta il cambio si deve vedere.
-        altrove = (numero // 2) * 2 + 2
+        altrove = pagina_vicina(pagina_pari(numero), 2)
         if self._scrivi(h, altrove) == "cambiata":
             esito = self._scrivi(h, numero)
             if esito != "ferma":
                 return esito
         raise LettoreError(f"{self.app.nome} non va a pagina {numero}: forse il libro non ha quella pagina")
 
-    def pagina(self, numero: int) -> bytes | None:
+    def pagina(self, numero: Any) -> bytes | None:
+        from actions.libri import etichetta
+
+        numero = etichetta(numero)
         if numero in self._scatti:
             return self._scatti[numero]
         self._controlla_fermati()
@@ -1341,7 +1397,9 @@ class Lettore:
             dimentica(self.app)
             raise
 
-    def _pagina(self, numero: int) -> bytes | None:
+    def _pagina(self, numero: str) -> bytes | None:
+        from actions.libri import pagina_pari
+
         self._riaggancia()
         gia_qui = False
         if self.h is None or not self._libro_aperto:
@@ -1349,7 +1407,7 @@ class Lettore:
             if self._riusa():
                 # Lo schermo e' identico a come lo si e' lasciato: se mostra
                 # gia' questa coppia di pagine, non c'e' niente da sfogliare.
-                gia_qui = ricordo is not None and ricordo[3] == _pari(numero)
+                gia_qui = ricordo is not None and ricordo[3] == pagina_pari(numero)
             else:
                 self._apri_libro()
         h = self.h
@@ -1382,5 +1440,5 @@ class Lettore:
             img, _ = fotografa(h, self.app)
             self._scatti.update(pagine_affiancate(img, numero, _scala(h), self.app))
         if self.libro is not None:
-            _RICORDO[self.app.processo] = (h, self.libro.id, _pagine_ridotte(h, self.app), _pari(numero))
+            _RICORDO[self.app.processo] = (h, self.libro.id, _pagine_ridotte(h, self.app), pagina_pari(numero))
         return self._scatti.get(numero)
