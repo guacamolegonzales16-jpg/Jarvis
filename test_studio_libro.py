@@ -179,6 +179,19 @@ check("e la regola sta anche in prompt.txt",
       "WHAT DECIDES between studio_libro and compiti_libro" in _prompt
       and "maths included" in _prompt)
 
+# Provato a voce il 2026-09-21: mentre studio_libro leggeva davvero le
+# pagine 1132-1133, V.O.I.D. ha raccontato che parlavano dell'area di una
+# superficie curva con gli integrali definiti. Parlavano di sistemi di
+# disequazioni — il file Word, scritto sessantasei secondi DOPO, lo dice.
+# Se l'era inventato, e l'utente non aveva modo di accorgersene. Per
+# compiti_libro il divieto c'era («Never invent a solution while it
+# works»), per studio_libro no.
+check("il modello non deve raccontare pagine che non ha ancora visto",
+      "you have NOT seen those pages" in _prompt
+      and "Anything you say about them before [STUDIO] is invented" in _prompt)
+check("e il divieto sta anche nella dichiarazione del tool",
+      "NON le hai viste" in _studio["description"])
+
 
 # ══════════════════════════════════════════════════════════════════════
 print("--- 3. gli appunti ---")

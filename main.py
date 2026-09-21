@@ -978,7 +978,11 @@ TOOL_DECLARATIONS = [
             "'modello': il tool non comincia e ti dice cosa chiedere.\n"
             "Risponde subito; gli appunti arrivano dopo in un messaggio che "
             "comincia con [STUDIO]. Nel frattempo di' UNA frase breve, e "
-            "chiedi di non usare mouse e tastiera per mezzo minuto."
+            "chiedi di non usare mouse e tastiera per mezzo minuto. Finché "
+            "[STUDIO] non arriva quelle pagine NON le hai viste: non dire di "
+            "cosa parlano, nemmeno «di solito» o «probabilmente». Qualunque "
+            "cosa ne dici prima è inventata, e l'utente non ha modo di "
+            "accorgersene."
         ),
         "parameters": {
             "type": "OBJECT",
