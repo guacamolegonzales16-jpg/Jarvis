@@ -16,6 +16,7 @@ Uso:
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -54,6 +55,17 @@ corpo = sorgente.split('"""', 2)[2]
 
 check("la formula finta non c'è più", "38.0 + (carico * 0.3)" not in corpo)
 check("nessun 42 di riserva", "return 42.0" not in corpo)
+# La prova sopra guardava una formula sola, scritta com'era in
+# `_get_cpu_temp`. La stessa bugia era rimasta in
+# `get_detailed_diagnostics` con un altro numero (37.0) e un altro nome di
+# variabile, ed e' passata indisturbata: qui si cerca la FORMA, non il
+# testo esatto.
+# I commenti no: raccontano la formula tolta, ed e' giusto che la nominino.
+codice = "\n".join(r for r in corpo.splitlines() if not r.lstrip().startswith("#"))
+check("nessuna temperatura stimata dal carico, comunque scritta",
+      re.search(r"3[0-9]\.0\s*\+\s*\(?\s*\w+\s*\*\s*0\.3", codice) is None)
+check("quando manca, la diagnostica lo dice",
+      '"non disponibile"' in corpo and "DATI DI SISTEMA REALI" in corpo)
 check("la temperatura può essere None",
       "def _get_cpu_temp() -> float | None:" in corpo)
 check("anche quella della GPU",

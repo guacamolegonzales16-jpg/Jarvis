@@ -720,7 +720,15 @@ def get_detailed_diagnostics() -> str:
     cpu_usage = psutil.cpu_percent()
     ram_usage = psutil.virtual_memory().percent
 
-    # 2. Recupero Temperatura (usando la stessa logica di prima)
+    # 2. Recupero Temperatura
+    # Se il sensore non risponde, QUI NON SI INVENTA NIENTE. Prima c'era
+    # `37.0 + carico * 0.3`, e finiva sotto l'intestazione "DATI DI SISTEMA
+    # REALI": un numero che sembrava una temperatura, saliva col carico
+    # come una temperatura, e non era una temperatura. V.O.I.D. lo leggeva
+    # all'utente come misurato, e l'utente poteva deciderci sopra ("il
+    # computer sta bene, sono 41 gradi"). Lo stesso ripiego era gia' stato
+    # tolto da `_get_cpu_temp`: questa funzione era rimasta indietro.
+    temp: float | None
     try:
         cmd = "PowerShell -Command \"(Get-WmiObject -Namespace root/WMI -Class MsAcpi_ThermalZoneTemperature).CurrentTemperature\""
         proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -731,15 +739,16 @@ def get_detailed_diagnostics() -> str:
             temp_k = float(valore_pulito)
             temp = round((temp_k / 10.0) - 273.15, 1)
         else:
-            temp = round(37.0 + (cpu_usage * 0.3), 1)
+            temp = None
     except Exception:
-        temp = round(37.0 + (cpu_usage * 0.3), 1)
+        temp = None
 
     # 3. Creazione del report per l'IA
+    gradi = f"{temp}°C" if temp is not None else "non disponibile"
     status_report = (
         f"DATI DI SISTEMA REALI:\n"
         f"- Carico CPU: {cpu_usage}%\n"
-        f"- Temperatura CPU: {temp}°C\n"
+        f"- Temperatura CPU: {gradi}\n"
         f"- Utilizzo RAM: {ram_usage}%\n"
     )
     return status_report
