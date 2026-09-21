@@ -239,7 +239,7 @@ Code for {file_path}:"""
 
 def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
     if not dependencies:
-        return "No external dependencies."
+        return "Nessuna dipendenza esterna."
 
     to_install = []
     for dep in dependencies:
@@ -254,7 +254,7 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
             print(f"[DevAgent] ✓ Already installed: {pkg_name}")
 
     if not to_install:
-        return f"All dependencies already installed: {', '.join(dependencies)}"
+        return f"Le dipendenze c'erano già tutte: {', '.join(dependencies)}"
 
     print(f"[DevAgent] 📦 Installing: {to_install}")
     try:
@@ -372,14 +372,14 @@ def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
         if stderr:
             combined_parts.append(f"STDERR:\n{stderr}")
 
-        return "\n\n".join(combined_parts) if combined_parts else "Ran with no output."
+        return "\n\n".join(combined_parts) if combined_parts else "Eseguito, senza niente da mostrare."
 
     except subprocess.TimeoutExpired:
         return f"Timed out after {timeout}s — long-running app (server/GUI) is likely working."
     except FileNotFoundError as e:
-        return f"Command not found: {e}"
+        return f"Comando non trovato: {e}"
     except Exception as e:
-        return f"Run error: {e}"
+        return f"L'esecuzione è andata male: {e}"
 
 def _try_auto_install(error_output: str, project_dir: Path) -> bool:
     """ModuleNotFoundError varsa eksik paketi otomatik kurmaya çalışır."""
@@ -510,7 +510,7 @@ def _build_project(
     try:
         plan = _plan_project(description, language)
     except RateLimitError:
-        msg = "Rate limit reached, sir. Please try again in a moment."
+        msg = "Signore, ho raggiunto il limite di richieste: riprova fra un momento."
         if speak: speak(msg)
         return msg
     except ValueError as e:
@@ -566,7 +566,7 @@ def _build_project(
                 break
 
     if not file_codes:
-        msg = "I could not write any project files, sir."
+        msg = "Signore, non sono riuscito a scrivere nessun file del progetto."
         if speak: speak(msg)
         return msg
 
@@ -586,9 +586,9 @@ def _build_project(
 
         if not _has_error(last_output, run_command):
             msg = (
-                f"Project '{proj_name}' is working, sir. "
-                f"Built in {attempt} attempt{'s' if attempt > 1 else ''}. "
-                f"Saved to: {project_dir}"
+                f"Signore, il progetto «{proj_name}» funziona. "
+                f"Costruito al tentativo numero {attempt}. "
+                f"L'ho salvato in {project_dir}"
             )
             if speak: speak(msg)
             return f"{msg}\n\nOutput:\n{last_output}"
@@ -626,8 +626,8 @@ def _build_project(
             log(f"Fix step failed: {e}")
 
     msg = (
-        f"I couldn't fully fix '{proj_name}' after {MAX_FIX_ATTEMPTS} attempts, sir. "
-        f"Project is saved at {project_dir} — open it in VSCode and check manually."
+        f"Dopo {MAX_FIX_ATTEMPTS} tentativi «{proj_name}» non è del tutto a posto. "
+        f"Il progetto è in {project_dir}: aprilo in VS Code e guarda tu."
     )
     if speak: speak(msg)
     return f"{msg}\n\nLast error:\n{last_output[:600]}"
@@ -647,7 +647,7 @@ def dev_agent(
     timeout      = int(p.get("timeout", 30))
 
     if not description:
-        return "Please describe the project you want me to build, sir."
+        return "Dimmi che progetto devo costruire."
 
     return _build_project(
         description  = description,

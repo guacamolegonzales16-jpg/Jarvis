@@ -615,7 +615,7 @@ def computer_settings(
     session_memory=None,
 ) -> str:
     if not _PYAUTOGUI:
-        return "pyautogui is not installed. Run: pip install pyautogui"
+        return "pyautogui non è installato. Si installa con: pip install pyautogui"
 
     params      = parameters or {}
     raw_action  = params.get("action", "").strip()
@@ -631,7 +631,7 @@ def computer_settings(
     action = raw_action.lower().strip().replace(" ", "_").replace("-", "_")
 
     if not action:
-        return "No action could be determined."
+        return "Non ho capito che cosa devo fare."
 
     print(f"[Settings] Action: {action}  Value: {value}  OS: {_OS}")
     if player:
@@ -650,12 +650,12 @@ def computer_settings(
             volume_set(int(value or 50))
             return f"Volume set to {value}%."
         except Exception as e:
-            return f"Could not set volume: {e}"
+            return f"Non riesco a cambiare il volume: {e}"
 
     if action in ("type_text", "write_on_screen", "type", "write"):
         text = str(value or params.get("text", "")).strip()
         if not text:
-            return "No text provided to type."
+            return "Non mi hai detto che cosa scrivere."
         enter_after = str(params.get("press_enter", "false")).lower() in ("true", "1", "yes")
         type_text(text, press_enter_after=enter_after)
         return f"Typed: {text[:80]}"
@@ -663,7 +663,7 @@ def computer_settings(
     if action == "press_key":
         key = str(value or params.get("key", "")).strip()
         if not key:
-            return "No key specified."
+            return "Non mi hai detto quale tasto."
         press_key(key)
         return f"Pressed: {key}"
 
@@ -672,7 +672,7 @@ def computer_settings(
             reload_page_n(int(value or 1))
             return f"Reloaded {value or 1} time(s)."
         except Exception as e:
-            return f"Reload failed: {e}"
+            return f"Non riesco a ricaricare: {e}"
 
     if action == "scroll_up":
         scroll_up(int(value or 500))
@@ -697,7 +697,7 @@ def computer_settings(
 
     try:
         func()
-        return f"Done: {action}."
+        return f"Fatto: {action}."
     except Exception as e:
-        print(f"[Settings] Action failed ({action}): {e}")
-        return f"Action failed ({action}): {e}"
+        print(f"[Settings] «{action}» non è riuscita: {e}")
+        return f"«{action}» non è riuscita: {e}"

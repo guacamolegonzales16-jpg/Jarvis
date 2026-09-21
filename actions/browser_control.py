@@ -556,8 +556,8 @@ class _BrowserSession:
                 print(f"[Browser] New-tab retry failed: {e}")
 
         if result_url and result_url not in ("about:blank", "", None):
-            return f"Opened: {result_url}"
-        return f"Could not open: {url}"
+            return f"Aperto: {result_url}"
+        return f"Non riesco ad aprire: {url}"
 
     async def search(self, query: str, engine: str = "google") -> str:
         _engines = {
@@ -578,11 +578,11 @@ class _BrowserSession:
             if selector:
                 await page.click(selector, timeout=8_000)
                 return f"Clicked selector: {selector}"
-            return "No selector or text provided."
+            return "Non mi hai detto su cosa cliccare."
         except PlaywrightTimeout:
-            return "Element not found (timeout)."
+            return "Non ho trovato l'elemento: tempo scaduto."
         except Exception as e:
-            return f"Click error: {e}"
+            return f"Non riesco a cliccare: {e}"
 
     async def type_text(self, selector: str | None = None, text: str = "",
                         clear_first: bool = True) -> str:
@@ -594,7 +594,7 @@ class _BrowserSession:
             await el.type(text, delay=50)
             return "Text typed."
         except Exception as e:
-            return f"Type error: {e}"
+            return f"Non riesco a scrivere: {e}"
 
     async def scroll(self, direction: str = "down", amount: int = 500) -> str:
         page = await self._get_page()
@@ -603,7 +603,7 @@ class _BrowserSession:
             await page.mouse.wheel(0, y)
             return f"Scrolled {direction}."
         except Exception as e:
-            return f"Scroll error: {e}"
+            return f"Non riesco a scorrere la pagina: {e}"
 
     async def press(self, key: str) -> str:
         page = await self._get_page()
@@ -611,7 +611,7 @@ class _BrowserSession:
             await page.keyboard.press(key)
             return f"Pressed: {key}"
         except Exception as e:
-            return f"Key error: {e}"
+            return f"Non riesco a premere il tasto: {e}"
 
     async def get_text(self) -> str:
         page = await self._get_page()
@@ -619,7 +619,7 @@ class _BrowserSession:
             text = await page.inner_text("body")
             return text[:4_000]
         except Exception as e:
-            return f"Could not get page text: {e}"
+            return f"Non riesco a leggere il testo della pagina: {e}"
 
     async def get_url(self) -> str:
         page = await self._get_page()
@@ -661,7 +661,7 @@ class _BrowserSession:
                 return f"Clicked: '{description}'"
             except Exception:
                 pass
-        return f"Could not find element: '{description}'"
+        return f"Non trovo l'elemento «{description}»"
 
     async def smart_type(self, description: str, text: str) -> str:
         page = await self._get_page()
@@ -682,7 +682,7 @@ class _BrowserSession:
                 return f"Typed into ({method}): '{description}'"
             except Exception:
                 continue
-        return f"Could not find input: '{description}'"
+        return f"Non trovo il campo «{description}»"
 
     async def new_tab(self, url: str = "") -> str:
         page = await self._get_page()
@@ -691,7 +691,7 @@ class _BrowserSession:
         self._page = new
         if url:
             return await self.go_to(url)
-        return "New tab opened."
+        return "Ho aperto una scheda nuova."
 
     async def close_tab(self) -> str:
         page = self._page
@@ -701,7 +701,7 @@ class _BrowserSession:
             pages = ctx.pages
             self._page = pages[-1] if pages else None
             return "Tab closed."
-        return "No active tab to close."
+        return "Non c'è nessuna scheda aperta da chiudere."
 
     async def screenshot(self, path: str | None = None) -> str:
         page = await self._get_page()
@@ -710,7 +710,7 @@ class _BrowserSession:
             await page.screenshot(path=save_path, full_page=False)
             return f"Screenshot saved: {save_path}"
         except Exception as e:
-            return f"Screenshot error: {e}"
+            return f"Non riesco a fotografare la pagina: {e}"
 
     async def back(self) -> str:
         page = await self._get_page()
@@ -718,7 +718,7 @@ class _BrowserSession:
             await page.go_back(timeout=10_000)
             return f"Navigated back: {page.url}"
         except Exception as e:
-            return f"Back error: {e}"
+            return f"Non riesco a tornare indietro: {e}"
 
     async def forward(self) -> str:
         page = await self._get_page()
@@ -726,7 +726,7 @@ class _BrowserSession:
             await page.go_forward(timeout=10_000)
             return f"Navigated forward: {page.url}"
         except Exception as e:
-            return f"Forward error: {e}"
+            return f"Non riesco ad andare avanti: {e}"
 
     async def reload(self) -> str:
         page = await self._get_page()
@@ -734,7 +734,7 @@ class _BrowserSession:
             await page.reload(timeout=15_000)
             return f"Page reloaded: {page.url}"
         except Exception as e:
-            return f"Reload error: {e}"
+            return f"Non riesco a ricaricare la pagina: {e}"
 
     async def close_browser(self) -> str:
         await self._async_close()
@@ -779,7 +779,7 @@ class _SessionRegistry:
             if self._active_browser == browser_name:
                 self._active_browser = ""
             return f"{browser_name} closed."
-        return f"No active session for: {browser_name}"
+        return f"Non ho nessun {browser_name} aperto sotto controllo."
 
     def close_all(self) -> str:
         with self._lock:
@@ -797,7 +797,7 @@ class _SessionRegistry:
     def list_sessions(self) -> str:
         with self._lock:
             if not self._sessions:
-                return "No active browser sessions."
+                return "Non ho nessun browser sotto controllo."
             lines = []
             for name in self._sessions:
                 marker = " ◀ active" if name == self._active_browser else ""

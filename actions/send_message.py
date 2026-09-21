@@ -262,7 +262,7 @@ def _search_in_app(query: str) -> None:
 def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     stato = _attiva_o_avvia(app_name)
     if not stato:
-        return f"Could not open {app_name}."
+        return f"Non riesco ad aprire {app_name}."
 
     # Un'applicazione già aperta è pronta subito; una appena avviata ha
     # ancora la finestra da disegnare.
@@ -302,7 +302,7 @@ def _send_instagram(receiver: str, message: str) -> str:
     _require_pyautogui()
 
     if not _open_browser_url("https://www.instagram.com/direct/new/"):
-        return "Could not open Instagram in browser."
+        return "Non riesco ad aprire Instagram nel browser."
 
     _paste_text(receiver)
     time.sleep(1.5)
@@ -330,7 +330,7 @@ def _send_messenger(receiver: str, message: str) -> str:
     _require_pyautogui()
 
     if not _open_browser_url("https://www.messenger.com/"):
-        return "Could not open Messenger in browser."
+        return "Non riesco ad aprire Messenger nel browser."
 
 
     _search_in_app(receiver)
@@ -390,11 +390,11 @@ def send_message(
     platform     = params.get("platform", "whatsapp").strip()
 
     if not receiver:
-        return "Please specify a recipient."
+        return "Non mi hai detto a chi."
     if not message_text:
-        return "Please specify the message content."
+        return "Non mi hai detto che cosa scrivere."
     if not _PYAUTOGUI:
-        return "PyAutoGUI is not installed — cannot control the desktop."
+        return "PyAutoGUI non è installato: non posso usare mouse e tastiera."
 
     preview = message_text[:50] + ("…" if len(message_text) > 50 else "")
     print(f"[SendMessage] 📨 {platform} → {receiver}: {preview}")

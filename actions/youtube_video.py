@@ -116,7 +116,7 @@ def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
             root = tk.Tk()
             root.withdraw()
 
-        url = simpledialog.askstring("J.A.R.V.I.S", prompt_text, parent=root)
+        url = simpledialog.askstring("V.O.I.D.", prompt_text, parent=root)
         return url.strip() if url else None
     except Exception as e:
         print(f"[YouTube] ⚠️ URL dialog failed: {e}")
@@ -214,7 +214,7 @@ def _scrape_trending(region: str = "TR", max_results: int = 8) -> list[dict]:
 def _handle_play(parameters: dict, player) -> str:
     query = parameters.get("query", "").strip()
     if not query:
-        return "Please tell me what you'd like to watch, sir."
+        return "Dimmi che cosa vuoi guardare."
 
     if player:
         player.write_log(f"[YouTube] Searching: {query}")
@@ -235,7 +235,7 @@ def _handle_play(parameters: dict, player) -> str:
         f"&sp={_YT_VIDEO_FILTER}"
     )
     _open_url(fallback_url)
-    return f"Opened YouTube search for: {query} (manual selection required)"
+    return f"Ho aperto la ricerca su YouTube per «{query}»: il video lo scegli tu."
 
 
 def _handle_summarize(parameters: dict, player, speak) -> str:
@@ -262,18 +262,18 @@ def _handle_get_info(parameters: dict, player, speak) -> str:
     if not url:
         url = _ask_for_url("Please paste the YouTube video URL:")
     if not url or not _is_valid_youtube_url(url):
-        return "Please provide a valid YouTube URL, sir."
+        return "Dammi un indirizzo YouTube valido."
 
     video_id = _extract_video_id(url)
     if not video_id:
-        return "Could not extract video ID, sir."
+        return "Non riesco a ricavare l'identificativo del video."
 
     if player:
         player.write_log(f"[YouTube] Getting info: {url}")
 
     info = _scrape_video_info(video_id)
     if not info:
-        return "Could not retrieve video information, sir."
+        return "Non riesco a leggere le informazioni del video."
 
     lines = [
         f"{key.capitalize()}: {info[key]}"
@@ -283,7 +283,7 @@ def _handle_get_info(parameters: dict, player, speak) -> str:
     result = "\n".join(lines)
 
     if speak:
-        speak(f"Here's the video info, sir. {result.replace(chr(10), '. ')}")
+        speak(f"Ecco le informazioni del video, signore. {result.replace(chr(10), '. ')}")
 
     return result
 
@@ -296,16 +296,16 @@ def _handle_trending(parameters: dict, player, speak) -> str:
 
     trending = _scrape_trending(region=region, max_results=8)
     if not trending:
-        return f"Could not fetch trending videos for region {region}, sir."
+        return f"Non riesco a leggere le tendenze per la zona {region}."
 
-    lines  = [f"Top trending videos in {region}:"]
+    lines  = [f"I video del momento in {region}:"]
     lines += [f"{v['rank']}. {v['title']} — {v['channel']}" for v in trending]
     result = "\n".join(lines)
 
     if speak:
         top3   = trending[:3]
-        spoken = "Here are the top trending videos, sir. " + ". ".join(
-            f"Number {v['rank']}: {v['title']} by {v['channel']}" for v in top3
+        spoken = "Signore, i video del momento sono questi. " + ". ".join(
+            f"Numero {v['rank']}: {v['title']}, di {v['channel']}" for v in top3
         )
         speak(spoken)
 
@@ -346,4 +346,4 @@ def youtube_video(
         return handler(params, player, speak) or "Done."
     except Exception as e:
         print(f"[YouTube] ❌ Error in {action}: {e}")
-        return f"YouTube {action} failed, sir: {e}"
+        return f"«{action}» su YouTube è andata male: {e}"

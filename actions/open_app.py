@@ -241,7 +241,7 @@ def open_app(
     app_name = (parameters or {}).get("app_name", "").strip()
 
     if not app_name:
-        return "No application name provided."
+        return "Non mi hai detto quale programma."
 
     launcher = _OS_LAUNCHERS.get(_SYSTEM)
     if launcher is None:
@@ -269,10 +269,10 @@ def open_app(
 
     try:
         if launcher(normalized):
-            return f"Opened {app_name}."
+            return f"Ho aperto {app_name}."
         if normalized.lower() != app_name.lower():
             if launcher(app_name):
-                return f"Opened {app_name}."
+                return f"Ho aperto {app_name}."
         # Il motivo dell'indice dice qualcosa di utile ("non c'è fra i 177
         # installati", "il file non esiste più"); quello generico no.
         return perche_no or (
@@ -281,4 +281,4 @@ def open_app(
         )
     except Exception as e:
         print(f"[open_app] Error: {e}")
-        return f"Failed to open {app_name}: {e}"
+        return f"Non riesco ad aprire {app_name}: {e}"

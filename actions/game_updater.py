@@ -367,7 +367,7 @@ def _handle_install_dialog_pyautogui(game_name: str, best_drive: dict) -> str:
             break
 
     if not install_win:
-        return f"Please select '{drive_label}' and click Install in Steam for '{game_name}'."
+        return f"In Steam scegli «{drive_label}» e premi Installa per «{game_name}»."
 
     try:
         install_win.activate()
@@ -388,7 +388,7 @@ def _handle_install_dialog_pyautogui(game_name: str, best_drive: dict) -> str:
 def _handle_install_dialog(game_name: str) -> str:
     best_drive = _find_best_drive()
     if not best_drive:
-        return f"Install dialog opened for '{game_name}'. Could not detect drives."
+        return f"Ho aperto la finestra d'installazione di «{game_name}», ma non riconosco i dischi."
 
     drive_letter = best_drive["letter"]
     drive_label  = f"{drive_letter}:"
@@ -437,7 +437,7 @@ def _handle_install_dialog(game_name: str) -> str:
         if install_clicked:
             suffix = f"Selected {drive_label} and" if drive_selected else "Default drive used, but"
             return f"{suffix} clicked Install for '{game_name}'."
-        return f"Please click Install manually in Steam for '{game_name}'."
+        return f"Premi Installa a mano in Steam per «{game_name}»."
 
     except ImportError:
         return _handle_install_dialog_pyautogui(game_name, best_drive)
@@ -512,19 +512,19 @@ def _search_steam_appid(game_name: str) -> tuple[str | None, str | None]:
 
 def _update_steam_games(steam_path: Path, game_name: str | None = None) -> str:
     if not _ensure_steam_running(steam_path):
-        return "Could not start Steam."
+        return "Non riesco ad avviare Steam."
 
     exe   = _steam_exe(steam_path)
     games = _get_steam_games(steam_path)
     if not games:
-        return "No Steam games found."
+        return "Non trovo nessun gioco su Steam."
 
     if game_name:
         name_lower = game_name.lower()
         targets    = [g for g in games if name_lower in g["name"].lower()]
         if not targets:
             available = ", ".join(g["name"] for g in games[:5])
-            return f"Game '{game_name}' not found. Installed: {available}..."
+            return f"«{game_name}» non c'è. Installati: {available}..."
     else:
         targets = games
 
@@ -560,12 +560,12 @@ def _update_steam_games(steam_path: Path, game_name: str | None = None) -> str:
         )
     if errors:
         parts.append(f"Errors: {'; '.join(errors)}.")
-    return " ".join(parts) if parts else "No games to update."
+    return " ".join(parts) if parts else "Nessun gioco da aggiornare."
 
 def _install_steam_game(steam_path: Path, game_name: str | None = None,
                         app_id: str | None = None) -> str:
     if not _ensure_steam_running(steam_path):
-        return "Could not start Steam."
+        return "Non riesco ad avviare Steam."
 
     exe             = _steam_exe(steam_path)
     installed_games = _get_steam_games(steam_path)
@@ -578,19 +578,19 @@ def _install_steam_game(steam_path: Path, game_name: str | None = None,
         already    = next((g for g in installed_games
                            if name_lower in g["name"].lower()), None)
     else:
-        return "Please specify a game name or AppID."
+        return "Dimmi il nome del gioco o il suo AppID."
 
     if already:
         state = already["state"]
         name  = already["name"]
         if state == 4:
-            return f"'{name}' is already installed and up to date."
+            return f"«{name}» è già installato e aggiornato."
         if state == 1026:
             return f"'{name}' is currently downloading or updating."
         if state in (6, 516):
             _launch_steam_url(exe, f"steam://update/{already['id']}")
             return f"'{name}' has a pending update. Update started."
-        return f"'{name}' is already installed."
+        return f"«{name}» è già installato."
 
     if not app_id and game_name:
         found_id, found_name = _search_steam_appid(game_name)
@@ -610,9 +610,9 @@ def _install_steam_game(steam_path: Path, game_name: str | None = None,
                 args=(game_name or str(app_id),),
                 daemon=True
             ).start()
-        return f"Install started for '{game_name}'. Steam will open the download dialog."
+        return f"Ho avviato l'installazione di «{game_name}»: Steam apre la finestra del download."
     except Exception as e:
-        return f"Install failed: {e}"
+        return f"L'installazione è andata male: {e}"
 
 def _get_download_status(steam_path: Path) -> str:
     games   = _get_steam_games(steam_path)
@@ -625,7 +625,7 @@ def _get_download_status(steam_path: Path) -> str:
         names  = ", ".join(g["name"] for g in pending[:5])
         suffix = f" and {len(pending) - 5} more" if len(pending) > 5 else ""
         lines.append(f"Pending updates: {names}{suffix}.")
-    return " ".join(lines) if lines else "No active downloads or pending updates."
+    return " ".join(lines) if lines else "Nessun download in corso e nessun aggiornamento da fare."
 
 
 def _system_shutdown() -> None:
@@ -763,7 +763,7 @@ def _update_epic_games(epic_exe: Path, game_name: str | None = None) -> str:
         name_lower = game_name.lower()
         matched    = [g for g in games if name_lower in g["name"].lower()]
         if not matched:
-            return f"'{game_name}' not found in Epic."
+            return f"«{game_name}» non c'è su Epic."
         try:
             url = f"com.epicgames.launcher://apps/{matched[0]['id']}?action=launch&silent=true"
             if is_mac():
@@ -772,9 +772,9 @@ def _update_epic_games(epic_exe: Path, game_name: str | None = None) -> str:
                 subprocess.Popen([str(epic_exe), url] if epic_exe else ["xdg-open", url])
             else:
                 subprocess.Popen([str(epic_exe), url])
-            return f"Opened Epic for '{matched[0]['name']}'."
+            return f"Ho aperto Epic su «{matched[0]['name']}»."
         except Exception as e:
-            return f"Epic update failed: {e}"
+            return f"L'aggiornamento su Epic è andato male: {e}"
     else:
         try:
             if is_mac():
@@ -799,7 +799,7 @@ def _update_epic_games(epic_exe: Path, game_name: str | None = None) -> str:
             return (f"Epic Games Launcher opened. {count} game(s) will be checked."
                     if count else "Epic Games Launcher opened.")
         except Exception as e:
-            return f"Epic launch failed: {e}"
+            return f"Non riesco ad avviare Epic: {e}"
 
 def _schedule_daily_update(hour: int = 3, minute: int = 0) -> str:
     if is_windows(): return _schedule_windows(hour, minute)
@@ -818,7 +818,7 @@ def _schedule_windows(hour: int, minute: int) -> str:
         result = subprocess.run(cmd, capture_output=True, text=True, **_CNW)
         if result.returncode == 0:
             return f"Daily game update scheduled at {hour:02d}:{minute:02d}."
-    return f"Scheduling failed: {result.stderr.strip()}"
+    return f"Non riesco a programmarlo: {result.stderr.strip()}"
 
 
 def _schedule_mac(hour: int, minute: int) -> str:
@@ -851,9 +851,9 @@ def _schedule_mac(hour: int, minute: int) -> str:
                                 capture_output=True, text=True)
         if result.returncode == 0:
             return f"Daily game update scheduled at {hour:02d}:{minute:02d} via launchd."
-        return f"Scheduling failed: {result.stderr.strip()}"
+        return f"Non riesco a programmarlo: {result.stderr.strip()}"
     except Exception as e:
-        return f"Scheduling failed: {e}"
+        return f"Non riesco a programmarlo: {e}"
 
 
 def _schedule_linux(hour: int, minute: int) -> str:
@@ -870,9 +870,9 @@ def _schedule_linux(hour: int, minute: int) -> str:
                               text=True, capture_output=True)
         if proc.returncode == 0:
             return f"Daily game update scheduled at {hour:02d}:{minute:02d} via cron."
-        return f"Scheduling failed: {proc.stderr.strip()}"
+        return f"Non riesco a programmarlo: {proc.stderr.strip()}"
     except Exception as e:
-        return f"Scheduling failed: {e}"
+        return f"Non riesco a programmarlo: {e}"
 
 
 def _cancel_scheduled_update() -> str:
@@ -882,14 +882,14 @@ def _cancel_scheduled_update() -> str:
             capture_output=True, text=True, **_CNW
         )
         return ("Scheduled update cancelled."
-                if result.returncode == 0 else "No scheduled update found.")
+                if result.returncode == 0 else "Non c'è nessun aggiornamento programmato.")
     if is_mac():
         plist_path = Path.home() / "Library" / "LaunchAgents" / "com.void.gameupdater.plist"
         if plist_path.exists():
             subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True)
             plist_path.unlink()
             return "Scheduled update cancelled."
-        return "No scheduled update found."
+        return "Non c'è nessun aggiornamento programmato."
 
     try:
         existing = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
@@ -899,7 +899,7 @@ def _cancel_scheduled_update() -> str:
                        input="\n".join(lines) + "\n", text=True)
         return "Scheduled update cancelled."
     except Exception as e:
-        return f"Cancel failed: {e}"
+        return f"Non riesco ad annullarlo: {e}"
 
 
 def _get_schedule_status() -> str:
@@ -909,7 +909,7 @@ def _get_schedule_status() -> str:
             capture_output=True, text=True, **_CNW
         )
         if result.returncode != 0:
-            return "No scheduled game update found."
+            return "Non c'è nessun aggiornamento di giochi programmato."
         for line in result.stdout.strip().splitlines():
             if any(k in line for k in
                    ("Next Run", "Sonraki", "Prochaine", "Próxima", "Nächste")):
@@ -919,7 +919,7 @@ def _get_schedule_status() -> str:
         plist_path = (Path.home() / "Library" / "LaunchAgents"
                       / "com.void.gameupdater.plist")
         return ("Game update is scheduled via launchd."
-                if plist_path.exists() else "No scheduled game update found.")
+                if plist_path.exists() else "Non c'è nessun aggiornamento di giochi programmato.")
 
     try:
         result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
@@ -927,9 +927,9 @@ def _get_schedule_status() -> str:
             for line in result.stdout.splitlines():
                 if "VOID_GameUpdater" in line:
                     return f"Game update is scheduled: {line.split('#')[0].strip()}"
-        return "No scheduled game update found."
+        return "Non c'è nessun aggiornamento di giochi programmato."
     except Exception:
-        return "No scheduled game update found."
+        return "Non c'è nessun aggiornamento di giochi programmato."
 
 
 def game_updater(parameters: dict, player=None, speak=None) -> str:
@@ -972,7 +972,7 @@ def game_updater(parameters: dict, player=None, speak=None) -> str:
                     results.append(f"Epic ({len(games)} games): {names}{suffix}.")
                 else:
                     results.append("Epic: No games found.")
-        return " | ".join(results) or "No platforms found."
+        return " | ".join(results) or "Non trovo nessuna piattaforma."
 
     if action == "download_status":
         if platform in ("steam", "both"):

@@ -404,7 +404,7 @@ def _unisci_paragrafi(text: str) -> str:
 
 def _format_ddg(query: str, results: list[dict]) -> str:
     if not results:
-        return f"No results found for: {query}"
+        return f"Non ho trovato niente per: {query}"
 
     # Un testo continuo, non un elenco di schede con l'indirizzo sotto:
     # gli URL non si leggono ad alta voce e non aggiungono nulla.
@@ -577,7 +577,7 @@ def web_search(
     aspect = params.get("aspect", "general").strip() or "general"
 
     if not query and not items:
-        return "Please provide a search query."
+        return "Non mi hai detto che cosa cercare."
 
     if items and mode not in ("compare",):
         mode = "compare"
@@ -598,7 +598,7 @@ def web_search(
 
     except Exception as e:
         print(f"[WebSearch] ❌ All backends failed: {e}")
-        return f"Search failed: {e}"
+        return f"La ricerca è andata male: {e}"
 
 # ── Deep investigation ─────────────────────────────────────────────────────────
 

@@ -196,11 +196,11 @@ def _format_spoken(
 ) -> str:
     if not flights:
         return (
-            f"I couldn't find any flights from {origin} to {destination} "
-            f"on {date}, sir. The page may not have loaded correctly."
+            f"Non ho trovato nessun volo da {origin} a {destination} "
+            f"il {date}: la pagina forse non si è caricata bene."
         )
 
-    lines = [f"Here are the top flights from {origin} to {destination} on {date}, sir."]
+    lines = [f"Signore, i voli migliori da {origin} a {destination} il {date}:"]
 
     for i, f in enumerate(flights[:5], 1):
         airline   = f.get("airline",   "Unknown airline")
@@ -312,9 +312,9 @@ def flight_finder(parameters: dict, player=None, speak=None) -> str:
     save        = bool(params.get("save", False))
 
     if not origin or not destination:
-        return "Please provide both origin and destination, sir."
+        return "Dimmi da dove e per dove."
     if not date_raw:
-        return "Please provide a departure date, sir."
+        return "Dimmi che giorno si parte."
 
     # Normalise cabin value
     if cabin not in _CABIN_CODE:
@@ -327,7 +327,7 @@ def flight_finder(parameters: dict, player=None, speak=None) -> str:
         player.write_log(f"[FlightFinder] {origin} → {destination} on {date}")
 
     if speak:
-        speak(f"Searching flights from {origin} to {destination} on {date}, sir.")
+        speak(f"Signore, cerco i voli da {origin} a {destination} per il {date}.")
 
     print(
         f"[FlightFinder] ▶️ {origin} → {destination} | {date}"
@@ -341,10 +341,10 @@ def flight_finder(parameters: dict, player=None, speak=None) -> str:
         )
 
         if not raw_text:
-            return "Could not retrieve flight data, sir. The page may not have loaded."
+            return "Non riesco a leggere i voli: la pagina forse non si è caricata."
 
         if speak:
-            speak("Analysing the results now, sir.")
+            speak("Adesso guardo i risultati, signore.")
 
         flights = _parse_flights_with_gemini(raw_text, origin, destination, date)
         spoken  = _format_spoken(flights, origin, destination, date)
@@ -363,4 +363,4 @@ def flight_finder(parameters: dict, player=None, speak=None) -> str:
 
     except Exception as e:
         print(f"[FlightFinder] ❌ {e}")
-        return f"Flight search failed, sir: {e}"
+        return f"La ricerca dei voli è andata male: {e}"

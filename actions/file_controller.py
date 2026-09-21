@@ -113,9 +113,9 @@ def list_files(path: str = "desktop", show_hidden: bool = False) -> str:
         if not _is_safe_path(target):
             return f"Access denied: {target}"
         if not target.exists():
-            return f"Path not found: {target}"
+            return f"Il percorso non c'è: {target}"
         if not target.is_dir():
-            return f"Not a directory: {target}"
+            return f"Non è una cartella: {target}"
 
         items = []
         for item in sorted(target.iterdir()):
@@ -135,7 +135,7 @@ def list_files(path: str = "desktop", show_hidden: bool = False) -> str:
     except PermissionError:
         return f"Permission denied: {path}"
     except Exception as e:
-        return f"Error listing files: {e}"
+        return f"Non riesco a elencare i file: {e}"
 
 
 def create_file(path: str, name: str = "", content: str = "") -> str:
@@ -148,7 +148,7 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         target.write_text(content, encoding="utf-8")
         return f"File created: {target.name}"
     except Exception as e:
-        return f"Could not create file: {e}"
+        return f"Non riesco a creare il file: {e}"
 
 
 def create_folder(path: str, name: str = "") -> str:
@@ -160,7 +160,7 @@ def create_folder(path: str, name: str = "") -> str:
         target.mkdir(parents=True, exist_ok=True)
         return f"Folder created: {target.name}"
     except Exception as e:
-        return f"Could not create folder: {e}"
+        return f"Non riesco a creare la cartella: {e}"
 
 
 def delete_file(path: str, name: str = "") -> str:
@@ -170,7 +170,7 @@ def delete_file(path: str, name: str = "") -> str:
         if not _is_safe_path(target):
             return f"Access denied: {target}"
         if not target.exists():
-            return f"Not found: {target.name}"
+            return f"Non lo trovo: {target.name}"
 
         # Güvenli dizin kontrolü — kritik kullanıcı klasörlerini koru
         protected = {
@@ -185,7 +185,7 @@ def delete_file(path: str, name: str = "") -> str:
     except PermissionError:
         return f"Permission denied: {path}"
     except Exception as e:
-        return f"Could not delete: {e}"
+        return f"Non riesco a cancellare: {e}"
 
 
 def move_file(path: str, name: str = "", destination: str = "") -> str:
@@ -195,9 +195,9 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
         dst    = _resolve_path(destination) if destination else None
 
         if not src.exists():
-            return f"Source not found: {src.name}"
+            return f"L'originale non c'è: {src.name}"
         if dst is None:
-            return "No destination specified."
+            return "Non mi hai detto dove."
         if not _is_safe_path(src):
             return f"Access denied (source): {src}"
         if not _is_safe_path(dst):
@@ -211,7 +211,7 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
         return f"Moved: {src.name} → {dst.parent.name}/"
 
     except Exception as e:
-        return f"Could not move: {e}"
+        return f"Non riesco a spostare: {e}"
 
 
 def copy_file(path: str, name: str = "", destination: str = "") -> str:
@@ -221,9 +221,9 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
         dst  = _resolve_path(destination) if destination else None
 
         if not src.exists():
-            return f"Source not found: {src.name}"
+            return f"L'originale non c'è: {src.name}"
         if dst is None:
-            return "No destination specified."
+            return "Non mi hai detto dove."
         if not _is_safe_path(src):
             return f"Access denied (source): {src}"
         if not _is_safe_path(dst):
@@ -242,7 +242,7 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
         return f"Copied: {src.name} → {dst.parent.name}/"
 
     except Exception as e:
-        return f"Could not copy: {e}"
+        return f"Non riesco a copiare: {e}"
 
 
 def rename_file(path: str, name: str = "", new_name: str = "") -> str:
@@ -252,19 +252,19 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
         if not _is_safe_path(target):
             return f"Access denied: {target}"
         if not target.exists():
-            return f"Not found: {target.name}"
+            return f"Non lo trovo: {target.name}"
         if not new_name:
-            return "No new name provided."
+            return "Non mi hai detto il nome nuovo."
 
         new_path = target.parent / new_name
         if new_path.exists():
-            return f"A file named '{new_name}' already exists here."
+            return f"Qui c'è già un file che si chiama «{new_name}»."
 
         target.rename(new_path)
         return f"Renamed: {target.name} → {new_name}"
 
     except Exception as e:
-        return f"Could not rename: {e}"
+        return f"Non riesco a rinominare: {e}"
 
 
 def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
@@ -274,9 +274,9 @@ def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
         if not _is_safe_path(target):
             return f"Access denied: {target}"
         if not target.exists():
-            return f"File not found: {target.name}"
+            return f"Il file non c'è: {target.name}"
         if not target.is_file():
-            return f"Not a file: {target.name}"
+            return f"Non è un file: {target.name}"
 
         content = target.read_text(encoding="utf-8", errors="ignore")
         if len(content) > max_chars:
@@ -284,7 +284,7 @@ def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
         return content
 
     except Exception as e:
-        return f"Could not read file: {e}"
+        return f"Non riesco a leggere il file: {e}"
 
 
 def write_file(path: str, name: str = "", content: str = "",
@@ -301,7 +301,7 @@ def write_file(path: str, name: str = "", content: str = "",
         action = "Appended to" if append else "Written to"
         return f"{action}: {target.name}"
     except Exception as e:
-        return f"Could not write file: {e}"
+        return f"Non riesco a scrivere il file: {e}"
 
 
 def find_files(name: str = "", extension: str = "",
@@ -311,7 +311,7 @@ def find_files(name: str = "", extension: str = "",
         if not _is_safe_path(search_path):
             return f"Access denied: {search_path}"
         if not search_path.exists():
-            return f"Search path not found: {path}"
+            return f"La cartella in cui cercare non c'è: {path}"
 
         results    = []
         dir_count  = 0
@@ -336,12 +336,12 @@ def find_files(name: str = "", extension: str = "",
 
         if not results:
             query = name or extension or "files"
-            return f"No {query} found in {search_path.name}/"
+            return f"Non ho trovato {query} in {search_path.name}/"
 
         return f"Found {len(results)} file(s):\n" + "\n".join(results)
 
     except Exception as e:
-        return f"Search error: {e}"
+        return f"La ricerca è andata male: {e}"
 
 
 def get_largest_files(path: str = "downloads", count: int = 10) -> str:
@@ -351,7 +351,7 @@ def get_largest_files(path: str = "downloads", count: int = 10) -> str:
         if not _is_safe_path(search_path):
             return f"Access denied: {search_path}"
         if not search_path.exists():
-            return f"Path not found: {path}"
+            return f"Il percorso non c'è: {path}"
 
         files = []
         for item in search_path.rglob("*"):
@@ -365,7 +365,7 @@ def get_largest_files(path: str = "downloads", count: int = 10) -> str:
         top = files[:count]
 
         if not top:
-            return "No files found."
+            return "Non ho trovato nessun file."
 
         lines = [f"Top {len(top)} largest files in {search_path.name}/:"]
         for size, f in top:
@@ -389,7 +389,7 @@ def get_disk_usage(path: str = "home") -> str:
             f"  Free  : {_format_size(usage.free)}"
         )
     except Exception as e:
-        return f"Could not get disk usage: {e}"
+        return f"Non riesco a leggere lo spazio sul disco: {e}"
 
 
 def organize_desktop() -> str:
@@ -443,7 +443,7 @@ def organize_desktop() -> str:
         return result
 
     except Exception as e:
-        return f"Could not organize desktop: {e}"
+        return f"Non riesco a ordinare il desktop: {e}"
 
 
 def get_file_info(path: str, name: str = "") -> str:
@@ -453,7 +453,7 @@ def get_file_info(path: str, name: str = "") -> str:
         if not _is_safe_path(target):
             return f"Access denied: {target}"
         if not target.exists():
-            return f"Not found: {target.name}"
+            return f"Non lo trovo: {target.name}"
 
         stat = target.stat()
         info = {
@@ -468,7 +468,7 @@ def get_file_info(path: str, name: str = "") -> str:
         return "\n".join(f"  {k}: {v}" for k, v in info.items())
 
     except Exception as e:
-        return f"Could not get file info: {e}"
+        return f"Non riesco a leggere le informazioni del file: {e}"
 
 def file_controller(
     parameters: dict | None = None,
@@ -543,4 +543,4 @@ def file_controller(
             return f"Unknown action: '{action}'"
 
     except Exception as e:
-        return f"File controller error ({action}): {e}"
+        return f"«{action}» non è riuscita: {e}"

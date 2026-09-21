@@ -194,5 +194,45 @@ check("nickname non compare", "Cip" not in testo)
 check("ma la città sì", "Bacoli" in testo)
 check("e la lingua anche", "Italian" in testo)
 
+print("--- i testi per l'utente: V.O.I.D., e in italiano ---")
+# Il nome dell'upstream non si usa piu' in nessuna stringa rivolta
+# all'utente, e quelle stringhe sono in italiano. L'unico posto dove
+# "Jarvis" resta e' core/prompt.txt, che serve a dire al modello che NON
+# lo e' — quello va controllato al contrario.
+import pathlib  # noqa: E402
+import re as _re  # noqa: E402
+
+_NOME_VECCHIO = _re.compile(r"j\.?a\.?r\.?v\.?i\.?s", _re.IGNORECASE)
+_sorgenti = sorted(pathlib.Path("actions").glob("*.py")) + [
+    pathlib.Path("main.py"), pathlib.Path("ui.py")]
+_colpevoli = []
+for _f in _sorgenti:
+    if ".bak" in _f.name:
+        continue
+    for _n, _riga in enumerate(_f.read_text(encoding="utf-8").splitlines(), 1):
+        # L'indirizzo del repo si chiama Jarvis: e' un indirizzo, non un nome.
+        if "github.com" in _riga:
+            continue
+        if _NOME_VECCHIO.search(_riga):
+            _colpevoli.append(f"{_f}:{_n}")
+check("nessun J.A.R.V.I.S nel codice delle azioni", not _colpevoli, ", ".join(_colpevoli[:5]))
+check("ma prompt.txt dice ancora che V.O.I.D. non lo e'",
+      "You are not Jarvis" in pathlib.Path("core/prompt.txt").read_text(encoding="utf-8"))
+
+# "sir" era l'appellativo del JARVIS dei film. Qui l'utente e' "signore"
+# (prompt.txt: quella parola, in ogni risposta), e le frasi che passano da
+# speak() arrivano a voce senza passare dal modello: se dicessero "sir",
+# lo direbbero davvero.
+_sir = []
+for _f in _sorgenti:
+    if ".bak" in _f.name or _f.name == "screen_processor.py":
+        continue                      # li' "sir" e' spiegato al modello, non detto
+    for _n, _riga in enumerate(_f.read_text(encoding="utf-8").splitlines(), 1):
+        if _re.search(r"\bsirs?\b", _riga, _re.IGNORECASE):
+            _sir.append(f"{_f}:{_n}")
+check("nessun «sir» nelle frasi dette all'utente", not _sir, ", ".join(_sir[:5]))
+check("e l'appellativo italiano c'e'",
+      'Call the user "signore"' in pathlib.Path("core/prompt.txt").read_text(encoding="utf-8"))
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

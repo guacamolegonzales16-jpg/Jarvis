@@ -310,7 +310,7 @@ for (var i = 0; i < allDesktops.length; i++) {{
             return f"Wallpaper set: {path.name}"
 
     except Exception as e:
-        return f"Could not set wallpaper: {e}"
+        return f"Non riesco a cambiare lo sfondo: {e}"
 
 
 def set_wallpaper_from_url(url: str) -> str:
@@ -330,7 +330,7 @@ def set_wallpaper_from_url(url: str) -> str:
             pass
         return result
     except Exception as e:
-        return f"Could not download wallpaper: {e}"
+        return f"Non riesco a scaricare lo sfondo: {e}"
 
 
 def get_current_wallpaper() -> str:
@@ -362,10 +362,10 @@ def get_current_wallpaper() -> str:
                     capture_output=True, text=True
                 )
                 return f"Current wallpaper: {result.stdout.strip()}"
-            return "Wallpaper path retrieval not supported for this desktop environment."
+            return "Su questo ambiente desktop non so leggere quale sia lo sfondo."
 
     except Exception as e:
-        return f"Could not get wallpaper: {e}"
+        return f"Non riesco a sapere qual è lo sfondo: {e}"
 
 FILE_TYPE_MAP = {
     "Images":      {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico", ".heic"},

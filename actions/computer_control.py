@@ -233,7 +233,7 @@ def _clipboard_paste(text: str) -> str:
         paste_key = "command" if _get_os() == "mac" else "ctrl"
         pyautogui.hotkey(paste_key, "v")
         return f"Pasted: {text[:60]}{'…' if len(text) > 60 else ''}"
-    return "pyperclip not available"
+    return "pyperclip non è installato: non posso usare gli appunti"
 
 
 def _screenshot(save_path: str | None = None) -> str:
@@ -448,7 +448,7 @@ def computer_control(
     action = params.get("action", "").lower().strip()
 
     if not action:
-        return "No action specified for computer_control."
+        return "Non mi hai detto che azione fare."
 
     if player:
         player.write_log(f"[Computer] {action}")
@@ -523,7 +523,7 @@ def computer_control(
                 time.sleep(0.2)
                 _click(x=coords[0], y=coords[1])
                 return f"Clicked '{desc}' at {coords}"
-            return f"Element not found on screen: '{desc}'"
+            return f"Non trovo «{desc}» sullo schermo"
 
         if action == "wait":
             secs = float(params.get("seconds", 1.0))
@@ -556,4 +556,4 @@ def computer_control(
 
     except Exception as e:
         print(f"[ComputerControl] ❌ {action}: {e}")
-        return f"computer_control '{action}' failed: {e}"
+        return f"«{action}» non è riuscita: {e}"

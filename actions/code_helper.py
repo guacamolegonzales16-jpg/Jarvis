@@ -61,14 +61,14 @@ def _resolve_save_path(output_path: str, language: str) -> Path:
 
 def _read_file(file_path: str) -> tuple[str, str]:
     if not file_path:
-        return "", "No file path provided."
+        return "", "Non mi hai detto quale file."
     p = Path(file_path)
     if not p.exists():
-        return "", f"File not found: {file_path}"
+        return "", f"Il file non c'è: {file_path}"
     try:
         return p.read_text(encoding="utf-8"), ""
     except Exception as e:
-        return "", f"Could not read file: {e}"
+        return "", f"Non riesco a leggere il file: {e}"
 
 
 def _save_file(path: Path, content: str) -> str:
@@ -77,7 +77,7 @@ def _save_file(path: Path, content: str) -> str:
         path.write_text(content, encoding="utf-8")
         return f"Saved to: {path}"
     except Exception as e:
-        return f"Could not save: {e}"
+        return f"Non riesco a salvare: {e}"
 
 
 def _preview(code: str, lines: int = 10) -> str:
@@ -206,7 +206,7 @@ def _run_file(path: Path, args: list, timeout: int) -> str:
     }
     interp = interpreters.get(path.suffix.lower())
     if not interp:
-        return f"No interpreter for {path.suffix}."
+        return f"Non so come eseguire un file {path.suffix}."
 
     try:
         result = subprocess.run(
@@ -220,19 +220,19 @@ def _run_file(path: Path, args: list, timeout: int) -> str:
         parts  = []
         if output: parts.append(f"Output:\n{output}")
         if error:  parts.append(f"Stderr:\n{error}")
-        return "\n\n".join(parts) if parts else "Executed with no output."
+        return "\n\n".join(parts) if parts else "Eseguito, senza niente da mostrare."
 
     except subprocess.TimeoutExpired:
         return f"Timed out after {timeout}s."
     except FileNotFoundError:
-        return f"Interpreter not found: {interp[0]}."
+        return f"Non trovo l'interprete {interp[0]}."
     except Exception as e:
-        return f"Execution error: {e}"
+        return f"L'esecuzione è andata male: {e}"
 
 
 def _build(description, language, output_path, args, timeout, speak=None, player=None) -> str:
     if not description:
-        return "Please describe what you want me to build, sir."
+        return "Dimmi che cosa devo costruire."
 
     if player:
         player.write_log("[Code] Build started...")
@@ -257,9 +257,9 @@ def _build(description, language, output_path, args, timeout, speak=None, player
 
         if not _has_error(last_output):
             msg = (
-                f"Build complete, sir. "
-                f"The code is working after {attempt} attempt{'s' if attempt > 1 else ''}. "
-                f"Saved to {path}."
+                f"Fatto, signore. "
+                f"Il codice funziona, al tentativo numero {attempt}. "
+                f"L'ho salvato in {path}."
             )
             if speak: speak(msg)
             return f"{msg}\n\nOutput:\n{last_output}"
@@ -272,20 +272,20 @@ def _build(description, language, output_path, args, timeout, speak=None, player
             code = _fix_code(code, last_output, description)
             _save_file(path, code)
         except Exception as e:
-            msg = f"Could not fix code on attempt {attempt}: {e}"
+            msg = f"Al tentativo {attempt} non riesco a sistemare il codice: {e}"
             if speak: speak(msg)
             return msg
 
     msg = (
-        f"I was unable to build a working version after {MAX_BUILD_ATTEMPTS} attempts, sir. "
-        f"The last error was: {last_output[:200]}"
+        f"Dopo {MAX_BUILD_ATTEMPTS} tentativi non sono riuscito a farlo funzionare. "
+        f"L'ultimo errore era: {last_output[:200]}"
     )
     if speak: speak(msg)
     return f"{msg}\n\nLast code saved to: {path}"
 
 def _write_action(description, language, output_path, player) -> str:
     if not description:
-        return "Please describe what you want me to write, sir."
+        return "Dimmi che cosa devo scrivere."
     if player:
         player.write_log("[Code] Writing code...")
     try:
@@ -293,14 +293,14 @@ def _write_action(description, language, output_path, player) -> str:
         print(f"[Code] ✅ Written: {path}")
         return f"Code written. Saved to: {path}\n\nPreview:\n{_preview(code)}"
     except Exception as e:
-        return f"Could not generate code: {e}"
+        return f"Non riesco a scrivere il codice: {e}"
 
 
 def _edit_action(file_path, instruction, player) -> str:
     if not file_path:
-        return "Please provide a file path to edit, sir."
+        return "Dimmi quale file devo modificare."
     if not instruction:
-        return "Please describe what change to make, sir."
+        return "Dimmi che modifica devo fare."
 
     content, err = _read_file(file_path)
     if err:
@@ -325,7 +325,7 @@ Updated code:"""
         response = model.generate_content(prompt)
         edited   = _clean_code(response.text or "")
     except Exception as e:
-        return f"Could not edit code: {e}"
+        return f"Non riesco a modificare il codice: {e}"
 
     status = _save_file(Path(file_path), edited)
     print(f"[Code] ✅ Edited: {file_path}")
@@ -338,7 +338,7 @@ def _explain_action(file_path, code, player) -> str:
         if err:
             return err
     if not code:
-        return "Please provide code or a file path to explain, sir."
+        return "Dammi il codice o il file da spiegare."
 
     if player:
         player.write_log("[Code] Analyzing code...")
@@ -357,15 +357,15 @@ Explanation:"""
         response = model.generate_content(prompt)
         return (response.text or "").strip()
     except Exception as e:
-        return f"Could not explain code: {e}"
+        return f"Non riesco a spiegare il codice: {e}"
 
 
 def _run_action(file_path, args, timeout, player) -> str:
     if not file_path:
-        return "Please provide a file path to run, sir."
+        return "Dimmi quale file devo eseguire."
     p = Path(file_path)
     if not p.exists():
-        return f"File not found: {file_path}"
+        return f"Il file non c'è: {file_path}"
     if player:
         player.write_log(f"[Code] Running {p.name}...")
     return _run_file(p, args, timeout)
@@ -378,7 +378,7 @@ def _optimize_action(file_path, code, language, output_path, player) -> str:
         if err:
             return err
     if not code:
-        return "Please provide code or a file path to optimize, sir."
+        return "Dammi il codice o il file da migliorare."
 
     if player:
         player.write_log("[Code] Optimizing code...")
@@ -404,7 +404,7 @@ Optimized code:"""
         response  = model.generate_content(prompt)
         optimized = _clean_code(response.text or "")
     except Exception as e:
-        return f"Could not optimize code: {e}"
+        return f"Non riesco a migliorare il codice: {e}"
 
     # Kaydet
     if file_path:
@@ -437,7 +437,7 @@ def _screen_debug_action(description, file_path, player, speak=None) -> str:
 
     screenshot_path = _take_screenshot()
     if not screenshot_path:
-        return "Could not take screenshot, sir. Please make sure PyAutoGUI is installed."
+        return "Non riesco a fotografare lo schermo: controlla che PyAutoGUI sia installato."
 
 
     file_content = ""
@@ -508,7 +508,7 @@ Be specific and actionable. If you see an error message, quote it exactly."""
             screenshot_path.unlink()
         except Exception:
             pass
-        return f"Screen analysis failed: {e}"
+        return f"Non riesco a guardare lo schermo: {e}"
 
 
 def code_helper(
