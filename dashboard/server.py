@@ -52,6 +52,11 @@ BASE_DIR    = Path(__file__).resolve().parent.parent
 STATIC_DIR  = Path(__file__).parent / "static"
 PORT        = 8000
 MAX_UPLOAD_MB = 500
+# Quanto si scrive per volta. Ogni pezzo costa un salto di thread, e fra un
+# pezzo e l'altro il ciclo asyncio torna libero: piccolo vuol dire migliaia
+# di salti per mezzo giga, grande vuol dire che il thread resta occupato a
+# lungo su un disco lento. Un mega e' una scrittura da pochi millisecondi.
+PEZZO_UPLOAD = 1048576
 
 
 def _make_uploads_dir() -> Path:
@@ -740,40 +745,60 @@ class DashboardServer:
             name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name).strip(". ")
             return name or "upload"
 
+        def _nome_libero(cartella: Path, safe: str) -> Path:
+            """Il primo nome non occupato. Tocca il disco: va in un thread."""
+            dest = cartella / safe
+            stem, suffix = Path(safe).stem, Path(safe).suffix
+            contatore = 1
+            while dest.exists():
+                dest = cartella / f"{stem}_{contatore}{suffix}"
+                contatore += 1
+            return dest
+
         if _UPLOAD_OK:
             @app.post("/api/upload")
             async def upload_file(req: Request, file: UploadFile = FastAPIFile(...)):
                 if not _auth(req):
                     return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
+                # IL DISCO NON SI TOCCA DAL CICLO ASYNCIO. Questa coroutine
+                # gira nello stesso ciclo della sessione Live: aprire il
+                # file, cercare un nome libero e scrivere i pezzi erano
+                # tutte chiamate sincrone, e un telefono che manda mezzo
+                # giga (MAX_UPLOAD_MB) fermava la voce per tutta la durata
+                # della scrittura — e con il ciclo fermo il websocket di
+                # Gemini smette di rispondere ai ping e la sessione cade
+                # ("1011 keepalive ping timeout"). Ogni pezzo va in un
+                # thread, e fra un pezzo e l'altro il ciclo respira.
                 safe = _safe_filename(file.filename or "upload")
-                dest = self._uploads_dir / safe
-                stem, suffix = Path(safe).stem, Path(safe).suffix
-                counter = 1
-                while dest.exists():
-                    dest = self._uploads_dir / f"{stem}_{counter}{suffix}"
-                    counter += 1
+                dest = await asyncio.to_thread(_nome_libero, self._uploads_dir, safe)
 
                 size = 0
+                troppo_grande = False
                 max_bytes = MAX_UPLOAD_MB * 1024 * 1024
                 try:
-                    with open(dest, "wb") as fout:
+                    fout = await asyncio.to_thread(open, dest, "wb")
+                    try:
                         while True:
-                            chunk = await file.read(65536)
+                            chunk = await file.read(PEZZO_UPLOAD)
                             if not chunk:
                                 break
                             size += len(chunk)
                             if size > max_bytes:
-                                fout.close()
-                                dest.unlink(missing_ok=True)
-                                return JSONResponse(
-                                    {"error": f"File too large (max {MAX_UPLOAD_MB} MB)"},
-                                    status_code=413,
-                                )
-                            fout.write(chunk)
+                                troppo_grande = True
+                                break
+                            await asyncio.to_thread(fout.write, chunk)
+                    finally:
+                        await asyncio.to_thread(fout.close)
+                    if troppo_grande:
+                        await asyncio.to_thread(lambda: dest.unlink(missing_ok=True))
+                        return JSONResponse(
+                            {"error": f"File too large (max {MAX_UPLOAD_MB} MB)"},
+                            status_code=413,
+                        )
                 except Exception as exc:
                     try:
-                        dest.unlink(missing_ok=True)
+                        await asyncio.to_thread(lambda: dest.unlink(missing_ok=True))
                     except Exception:
                         pass
                     return JSONResponse({"error": str(exc)}, status_code=500)
