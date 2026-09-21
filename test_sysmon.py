@@ -65,7 +65,14 @@ codice = "\n".join(r for r in corpo.splitlines() if not r.lstrip().startswith("#
 check("nessuna temperatura stimata dal carico, comunque scritta",
       re.search(r"3[0-9]\.0\s*\+\s*\(?\s*\w+\s*\*\s*0\.3", codice) is None)
 check("quando manca, la diagnostica lo dice",
-      '"non disponibile"' in corpo and "DATI DI SISTEMA REALI" in corpo)
+      "non disponibile" in corpo and "DATI DI SISTEMA REALI" in corpo)
+# Il tetto di 180 s messo in main.py copre `subprocess.run` e
+# `check_output`, non `Popen`: un `Popen(...).communicate()` senza timeout
+# qui dentro terrebbe fermo un thread del pool degli strumenti per sempre.
+check("nessun comando senza tetto di tempo",
+      "Popen" not in codice and ".communicate(" not in codice)
+check("i comandi di sistema passano da _powershell",
+      "subprocess.run(" in codice and "timeout=secondi" in codice)
 check("la temperatura può essere None",
       "def _get_cpu_temp() -> float | None:" in corpo)
 check("anche quella della GPU",

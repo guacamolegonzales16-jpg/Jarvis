@@ -728,23 +728,23 @@ def get_detailed_diagnostics() -> str:
     # all'utente come misurato, e l'utente poteva deciderci sopra ("il
     # computer sta bene, sono 41 gradi"). Lo stesso ripiego era gia' stato
     # tolto da `_get_cpu_temp`: questa funzione era rimasta indietro.
-    temp: float | None
-    try:
-        cmd = "PowerShell -Command \"(Get-WmiObject -Namespace root/WMI -Class MsAcpi_ThermalZoneTemperature).CurrentTemperature\""
-        proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        stdout, _ = proc.communicate()
-        output = stdout.decode().strip()
-        if output:
-            valore_pulito = "".join(filter(str.isdigit, output))
-            temp_k = float(valore_pulito)
-            temp = round((temp_k / 10.0) - 273.15, 1)
-        else:
-            temp = None
-    except Exception:
-        temp = None
+    #
+    # La lettura la fa `_get_cpu_temp()`, che e' l'unica strada del modulo:
+    # LibreHardwareMonitor se c'e', altrimenti la zona ACPI ma solo dopo
+    # averla vista muoversi, con la cache e il "riprova fra un po'". Qui
+    # prima c'era una copia sua, peggiore in tre modi: leggeva la zona
+    # senza giudicarla, chiedeva i privilegi di amministratore (che V.O.I.D.
+    # non ha, quindi rispondeva "Accesso negato" e finiva nel ripiego), e
+    # soprattutto girava con `Popen(...).communicate()` **senza tetto di
+    # tempo**. Quel tetto non lo dava nessuno: il timeout globale di 180 s
+    # messo in main.py copre `subprocess.run` e `check_output`, non `Popen`.
+    # Un PowerShell che non tornava teneva fermo un thread del pool degli
+    # strumenti per sempre. `_powershell()` usa `subprocess.run` con
+    # `timeout`, che e' il modo in cui i comandi di sistema si lanciano qui.
+    temp = _get_cpu_temp()
 
     # 3. Creazione del report per l'IA
-    gradi = f"{temp}°C" if temp is not None else "non disponibile"
+    gradi = f"{temp}°C" if temp is not None else f"non disponibile ({sorgente_temperatura()})"
     status_report = (
         f"DATI DI SISTEMA REALI:\n"
         f"- Carico CPU: {cpu_usage}%\n"
