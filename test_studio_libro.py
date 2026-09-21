@@ -89,6 +89,63 @@ check("solo latino nel registro: nessuna pagina di italiano", isinstance(p, str)
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("--- 2b. il libro lo sceglie libri.json, non il modello ---")
+# Il guasto vero, del 2026-09-20: pagine 1132-1133 di matematica, e
+# `studio_libro` apriva il Volume 1, che arriva a 740. Il modello
+# rispondeva "il libro di matematica" e nella libreria di laZ ce ne sono
+# due con quel nome.
+p = S.prepara({"materia": "matematica", "modello": "gemini", "pagine": "1132-1133"})
+check("pagine del Volume 2: apre il Volume 2", isinstance(p, S.Preparato)
+      and p.libro is not None and p.libro.id == "matematica_blu_2",
+      f"({getattr(p, 'libro', p)})")
+# Pagine che stanno in tutti e due i volumi: non c'e' ambiguita' da
+# sciogliere, perche' l'alias «matematica» in libri.json sta soltanto sul
+# Volume 2 — quello dell'anno in corso — e la corrispondenza esatta viene
+# prima della somiglianza. Il Volume 1 si chiede per nome.
+p = S.prepara({"materia": "matematica", "modello": "gemini", "pagine": "100-101"})
+check("pagine comuni ai due volumi: vale l'alias, cioè il Volume 2",
+      isinstance(p, S.Preparato) and p.libro is not None and p.libro.id == "matematica_blu_2", f"({p})")
+p = S.prepara({"materia": "matematica", "modello": "gemini", "pagine": "100-101", "libro": "matematica 1"})
+check("e il Volume 1 si ottiene chiedendolo per nome",
+      isinstance(p, S.Preparato) and p.libro is not None and p.libro.id == "matematica_blu_1", f"({p})")
+p = S.prepara({"materia": "matematica", "modello": "gemini", "pagine": "1132-1133", "libro": "matematica 1"})
+check("un volume chiesto che non ha quelle pagine: si ferma e lo dice",
+      isinstance(p, str) and "non è in" in p and "740" in p, f"({p})")
+# La materia che in libri.json non c'e' non deve spegnere studio_libro:
+# oggi i libri elencati sono i quattro di laZ, e italiano sta su myBSmart.
+registro[:] = ["Italiano: studiare da pag 9 a pag 12"]
+p = S.prepara({"materia": "italiano", "modello": "gemini"})
+check("materia senza libro in libri.json: va avanti come prima",
+      isinstance(p, S.Preparato) and p.libro is None and p.pagine == [9, 10, 11, 12], f"({p})")
+
+# E il libro scelto deve arrivare davvero al lettore, con gli avvisi.
+visti: dict[str, Any] = {}
+vero_lettore = L.Lettore
+
+
+class LettoreSpia:
+    def __init__(self, materia: str, motore: str = "gemini", **k: Any) -> None:
+        visti.update(k)
+        visti["materia"] = materia
+
+    def pagina(self, n: Any) -> bytes:
+        raise L.LettoreError("basta, e' una spia")
+
+
+L.Lettore = LettoreSpia  # type: ignore[assignment]
+try:
+    prep = S.prepara({"materia": "matematica", "modello": "gemini", "pagine": "1132-1133"})
+    assert isinstance(prep, S.Preparato)
+    S.esegui(prep, avanzamento=lambda s: None)
+finally:
+    L.Lettore = vero_lettore  # type: ignore[assignment]
+check("esegui passa il libro al lettore",
+      visti.get("libro") is not None and getattr(visti.get("libro"), "id", "") == "matematica_blu_2",
+      f"({visti.get('libro')})")
+check("e gli passa anche dove dirlo", callable(visti.get("avvisa")))
+
+
+# ══════════════════════════════════════════════════════════════════════
 print("--- 3. gli appunti ---")
 richieste: list[tuple[list[Any], str]] = []
 in_volo = {"ora": 0, "massimo": 0}

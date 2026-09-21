@@ -40,6 +40,8 @@ from typing import Any, Callable
 
 from actions.compiti_libro import (_CLAUDE, CompitiError, _in_corso, _maiuscola, apri_file,
                                    cartella_documenti, chiedi_json, consegne_dal_registro, motore_detto)
+from actions.libri import LibriError
+from actions.libri import scegli as scegli_libro
 from actions.riassunto import RiassuntoError
 
 CARTELLA = "V.O.I.D. Studio"
@@ -500,6 +502,9 @@ class Preparato:
     domanda: str
     giorno: date | None
     motore: str
+    # Il libro di config/libri.json, se la materia ne ha uno. None = come
+    # prima, "il libro di quella materia" scelto dal modello.
+    libro: Any = None
 
 
 def domanda_modello() -> str:
@@ -552,7 +557,39 @@ def prepara(parameters: dict | None) -> Preparato | str:
         return f"In «{detto}» non trovo numeri di pagina."
     if len(pagine) > PAGINE_MASSIME:
         return f"Sono {len(pagine)} pagine: troppe per una volta sola. Dimmi quali."
-    return Preparato(materia, pagine, consegna, domanda, giorno, motore)
+
+    # IL LIBRO SI SCEGLIE QUI, come nei compiti, prima di toccare lo
+    # schermo. Fino al 2026-09-21 non si sceglieva affatto: si chiedeva al
+    # modello "il libro di questa materia", e il 2026-09-20 per le pagine
+    # 1132-1133 di matematica ha aperto il Volume 1, che arriva a 740 e
+    # quelle pagine non le ha. Con libri.json le pagine della consegna
+    # separano i due volumi da sole.
+    #
+    # Ma un errore di scelta NON e' fatale come nei compiti, e la
+    # differenza e' voluta: libri.json oggi ha solo i quattro libri di laZ,
+    # e la materia piu' usata qui e' italiano, che sta su myBSmart e non
+    # c'e'. Rendere obbligatoria la corrispondenza avrebbe spento
+    # `studio_libro` per il suo uso principale. Quindi:
+    # - un libro trovato si usa (ed e' il caso che chiude il bug);
+    # - una DOMANDA si gira all'utente, perche' ambiguo vuol dire chiedere;
+    # - "non ho un libro «italiano»" (nessun candidato) non ferma niente:
+    #   si torna alla vecchia strada, dicendolo nel log;
+    # - "la pagina X non e' in «...»" (un libro c'era, ed e' sbagliato)
+    #   ferma tutto: quello e' esattamente il guasto da non ripetere.
+    libro = None
+    try:
+        scelta = scegli_libro(str(args.get("libro", "") or ""), materia, pagine)
+    except LibriError as e:
+        return f"Non posso partire: {e}."
+    if scelta.domanda:
+        return scelta.domanda
+    if scelta.errore and scelta.candidati:
+        return f"Non posso partire: {scelta.errore}."
+    if scelta.errore:
+        print(f"[Studio] nessun libro di {materia} in config/libri.json ({scelta.errore}): "
+              "lo cerco sullo schermo come prima.")
+    libro = scelta.libro
+    return Preparato(materia, pagine, consegna, domanda, giorno, motore, libro)
 
 
 def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) -> str:
@@ -562,7 +599,12 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) ->
     if not _in_corso.acquire(blocking=False):
         return "Sto già usando il libro per un altro lavoro: aspetta che finisca."
     try:
-        percorso, ap = studia(prep.pagine, prep.materia, prep.motore, Lettore(prep.materia, prep.motore).pagina,
+        # `libro` = quello di libri.json (vedi prepara). `avvisa` porta i
+        # messaggi del lettore dove li vede l'utente: fra quelli c'e'
+        # «libro aperto: <nome>», che e' come si scopre un volume sbagliato
+        # mentre succede invece di leggerlo negli appunti finiti.
+        lettore = Lettore(prep.materia, prep.motore, libro=prep.libro, avvisa=avanzamento)
+        percorso, ap = studia(prep.pagine, prep.materia, prep.motore, lettore.pagina,
                               prep.consegna, prep.domanda, prep.giorno, avanzamento=avanzamento)
         apri_file(percorso)
     except (StudioError, LettoreError, RiassuntoError, CompitiError) as e:
