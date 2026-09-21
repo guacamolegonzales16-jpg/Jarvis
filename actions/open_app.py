@@ -276,8 +276,8 @@ def open_app(
         # Il motivo dell'indice dice qualcosa di utile ("non c'è fra i 177
         # installati", "il file non esiste più"); quello generico no.
         return perche_no or (
-            f"Could not confirm that {app_name} launched. "
-            f"It may still be loading, or it might not be installed."
+            f"Non riesco a confermare che {app_name} sia partito. "
+            f"Può essere che stia ancora caricando, o che non sia installato."
         )
     except Exception as e:
         print(f"[open_app] Error: {e}")

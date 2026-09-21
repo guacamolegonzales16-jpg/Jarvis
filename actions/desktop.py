@@ -303,7 +303,7 @@ for (var i = 0; i < allDesktops.length; i++) {{
                 )
                 if result.returncode != 0:
                     return (
-                        f"Could not set wallpaper automatically on {desktop_env}. "
+                        f"Su {desktop_env} non riesco a cambiare lo sfondo da solo. "
                         f"Try manually or install 'feh'."
                     )
 

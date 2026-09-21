@@ -514,7 +514,7 @@ class _BrowserSession:
             self._page = await context.new_page()
             print(f"[Browser] ✅ Launched [{label}] with V.O.I.D. profile")
         except Exception as e2:
-            raise RuntimeError(f"Could not launch {self.browser_name}: {e2}") from e2
+            raise RuntimeError(f"Non riesco ad avviare {self.browser_name}: {e2}") from e2
 
 
     async def _get_page(self) -> Page:
@@ -820,7 +820,7 @@ def browser_control(
 
     if action == "switch":
         target = browser or params.get("target", "").lower().strip()
-        result = _registry.switch(target) if target else "Please specify a browser."
+        result = _registry.switch(target) if target else "Non mi hai detto quale browser."
         _log(player, result)
         return result
 
@@ -837,7 +837,7 @@ def browser_control(
     try:
         sess = _registry.get(browser)
     except Exception as e:
-        result = f"Could not start browser session: {e}"
+        result = f"Non riesco ad aprire il browser: {e}"
         _log(player, result)
         return result
 

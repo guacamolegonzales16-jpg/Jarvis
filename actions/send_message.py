@@ -28,7 +28,7 @@ def _get_os() -> str:
 
 def _require_pyautogui():
     if not _PYAUTOGUI:
-        raise RuntimeError("PyAutoGUI not installed. Run: pip install pyautogui")
+        raise RuntimeError("PyAutoGUI non è installato. Si installa con: pip install pyautogui")
 
 
 def _paste_text(text: str) -> None:
@@ -271,8 +271,8 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     # Da qui in poi si digita: se il fuoco non è dove crediamo, il nome del
     # destinatario e il messaggio finirebbero in un'altra finestra.
     if not _fuoco_giusto(app_name):
-        return (f"{app_name} is not in the foreground — nothing was typed, "
-                "to avoid sending the message somewhere else.")
+        return (f"{app_name} non è in primo piano: non ho scritto niente, "
+                "per non mandare il messaggio nella finestra sbagliata.")
 
     _search_in_app(receiver)
     pyautogui.press("enter")
@@ -282,7 +282,7 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     time.sleep(0.2)
     pyautogui.press("enter")
     time.sleep(0.3)
-    return f"Message sent to {receiver} via {app_name}."
+    return f"Messaggio mandato a {receiver} su {app_name}."
 
 def _send_whatsapp(receiver: str, message: str) -> str:
     return _desktop_send("WhatsApp", receiver, message)
@@ -323,7 +323,7 @@ def _send_instagram(receiver: str, message: str) -> str:
     pyautogui.press("enter")
     time.sleep(0.3)
 
-    return f"Message sent to {receiver} via Instagram."
+    return f"Messaggio mandato a {receiver} su Instagram."
 
 
 def _send_messenger(receiver: str, message: str) -> str:
@@ -345,7 +345,7 @@ def _send_messenger(receiver: str, message: str) -> str:
     pyautogui.press("enter")
     time.sleep(0.3)
 
-    return f"Message sent to {receiver} via Messenger."
+    return f"Messaggio mandato a {receiver} su Messenger."
 
 _PLATFORM_MAP = [
     ({"whatsapp", "wp", "wapp"},              _send_whatsapp),
@@ -405,9 +405,12 @@ def send_message(
         handler = _resolve_platform(platform)
         result  = handler(receiver, message_text)
     except Exception as e:
-        result = f"Could not send message: {e}"
+        result = f"Non riesco a mandare il messaggio: {e}"
 
-    print(f"[SendMessage] {'✅' if 'sent' in result.lower() else '❌'} {result}")
+    # "mandato" e' la parola delle risposte riuscite (_desktop_send e
+    # compagnia). Cercava "sent", e tradotte le risposte in italiano il
+    # segno di spunta non sarebbe mai piu' comparso.
+    print(f"[SendMessage] {'✅' if 'mandato' in result.lower() else '❌'} {result}")
     if player:
         player.write_log(f"[msg] {result}")
 

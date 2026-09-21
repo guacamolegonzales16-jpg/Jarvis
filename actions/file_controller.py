@@ -99,7 +99,7 @@ def _safe_trash(target: Path) -> str:
 
     if not _SEND2TRASH:
         return (
-            "send2trash is not installed. "
+            "send2trash non è installato. "
             "Run: pip install send2trash — "
             "Permanent deletion is disabled for safety."
         )
@@ -178,7 +178,7 @@ def delete_file(path: str, name: str = "") -> str:
             _get_pictures(), _get_music(), _get_videos(), Path.home()
         }
         if target.resolve() in {p.resolve() for p in protected}:
-            return f"Protected directory, cannot delete: {target.name}"
+            return f"È una cartella protetta, non la cancello: {target.name}"
 
         return _safe_trash(target)
 

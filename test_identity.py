@@ -234,5 +234,30 @@ check("nessun «sir» nelle frasi dette all'utente", not _sir, ", ".join(_sir[:5
 check("e l'appellativo italiano c'e'",
       'Call the user "signore"' in pathlib.Path("core/prompt.txt").read_text(encoding="utf-8"))
 
+# Le spie di una frase rimasta in inglese. Non e' un controllo della lingua
+# — impossibile, e i prompt PER il modello sono inglesi apposta — ma un
+# elenco di modi di dire che nel progetto non tornano piu' all'utente. Nasce
+# da un errore vero: traducendo, una stringa scritta su due righe e' stata
+# tradotta solo nella prima, e l'utente si sentiva dire «WhatsApp non è in
+# primo piano: non ho scritto niente, to avoid sending the message
+# somewhere else». Il test la becca, il setaccio a occhio no.
+_SPIE = ("Could not ", "Couldn't ", "Please provide", "Please specify", "Please confirm",
+         "not installed. Run:", " failed: {", "Message sent to", "not in the foreground",
+         "No files found", "not found. Available")
+_inglesi = []
+for _f in sorted(pathlib.Path("actions").glob("*.py")):
+    if ".bak" in _f.name:
+        continue
+    for _n, _riga in enumerate(_f.read_text(encoding="utf-8").splitlines(), 1):
+        _st = _riga.strip()
+        # I print() di log restano inglesi, e cosi' i prompt per il modello:
+        # una riga che finisce una stringa aperta altrove si guarda comunque.
+        if _st.startswith(("#", "print(")) or "write_log" in _st or "log(f" in _st:
+            continue
+        if any(_s in _riga for _s in _SPIE):
+            _inglesi.append(f"{_f.name}:{_n}")
+check("nessuna frase per l'utente rimasta in inglese", not _inglesi,
+      ", ".join(_inglesi[:6]))
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

@@ -155,7 +155,7 @@ print("--- 3. dove finiscono i tasti ---")
 tast, aperture = prepara(["Roblox", "WhatsApp"], primo_piano="Roblox")
 S._fuoco_giusto = _ORIGINALI.get("_fuoco_giusto", S._fuoco_giusto)
 risposta = S._desktop_send("WhatsApp", "Mamma", "arrivo tra dieci minuti")
-check("l'invio riesce", "sent to Mamma" in risposta, risposta)
+check("l'invio riesce", "mandato a Mamma" in risposta, risposta)
 check("ha cercato il destinatario",
       any(a == "incolla:Mamma" for a in tast.azioni), str(tast.azioni[:6]))
 check("ha incollato il messaggio",
@@ -169,7 +169,7 @@ tast, aperture = prepara(["Roblox", "WhatsApp"], primo_piano="Roblox")
 S._porta_avanti = lambda h: True          # type: ignore[assignment]
 S._in_primo_piano = lambda: "Roblox"      # type: ignore[assignment]
 risposta = S._desktop_send("WhatsApp", "Mamma", "segreto")
-check("si ferma se il fuoco è altrove", "not in the foreground" in risposta,
+check("si ferma se il fuoco è altrove", "non è in primo piano" in risposta,
       risposta)
 check("e non digita NIENTE", tast.azioni == [], str(tast.azioni))
 check("men che meno il messaggio",
@@ -177,7 +177,7 @@ check("men che meno il messaggio",
 
 tast, aperture = prepara(["Roblox"], primo_piano="Roblox", avvio_riesce=False)
 risposta = S._desktop_send("WhatsApp", "Mamma", "ciao")
-check("se non si apre lo dice", "Could not open" in risposta, risposta)
+check("se non si apre lo dice", "Non riesco ad aprire" in risposta, risposta)
 check("e non digita niente", tast.azioni == [], str(tast.azioni))
 
 
@@ -225,9 +225,9 @@ S._resolve_platform = lambda p: (                    # type: ignore[assignment]
     lambda r, m: inviati.append((p, r, m)) or "sent"
 )
 check("senza destinatario non parte",
-      "recipient" in S.send_message({"message_text": "ciao"}).lower())
+      "a chi" in S.send_message({"message_text": "ciao"}).lower())
 check("senza testo non parte",
-      "content" in S.send_message({"receiver": "Mamma"}).lower())
+      "che cosa scrivere" in S.send_message({"receiver": "Mamma"}).lower())
 check("e non ha toccato la tastiera", inviati == [])
 ripristina()
 

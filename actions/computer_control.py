@@ -74,7 +74,7 @@ def _safe_screenshot_path(requested: str | None) -> Path:
 
 def _require_pyautogui():
     if not _PYAUTOGUI:
-        raise RuntimeError("PyAutoGUI not installed. Run: pip install pyautogui")
+        raise RuntimeError("PyAutoGUI non è installato. Si installa con: pip install pyautogui")
 
 _FIRST_NAMES = [
     "Alex", "Jordan", "Taylor", "Morgan", "Casey", "Riley", "Drew", "Quinn",
@@ -263,9 +263,9 @@ def _focus_window(title: str) -> str:
                 capture_output=True, timeout=5, **_WIN_HIDE,
             )
             time.sleep(0.3)
-            return f"Focused window: {title}"
+            return f"Ho portato avanti la finestra «{title}»."
         except Exception as e:
-            return f"focus_window (Windows) failed: {e}"
+            return f"Non riesco a portare avanti «{title}»: {e}"
 
     if os_name == "mac":
         script = (
@@ -278,9 +278,9 @@ def _focus_window(title: str) -> str:
                 capture_output=True, timeout=5,
             )
             time.sleep(0.3)
-            return f"Focused window: {title}"
+            return f"Ho portato avanti la finestra «{title}»."
         except Exception as e:
-            return f"focus_window (macOS) failed: {e}"
+            return f"Non riesco a portare avanti «{title}»: {e}"
 
     if os_name == "linux":
         try:
@@ -290,7 +290,7 @@ def _focus_window(title: str) -> str:
             )
             if result.returncode == 0:
                 time.sleep(0.3)
-                return f"Focused window: {title}"
+                return f"Ho portato avanti la finestra «{title}»."
         except FileNotFoundError:
             pass
         try:
@@ -299,11 +299,11 @@ def _focus_window(title: str) -> str:
                 capture_output=True, timeout=5,
             )
             time.sleep(0.3)
-            return f"Focused window: {title}"
+            return f"Ho portato avanti la finestra «{title}»."
         except FileNotFoundError:
             return "focus_window (Linux) requires wmctrl or xdotool"
         except Exception as e:
-            return f"focus_window (Linux) failed: {e}"
+            return f"Non riesco a portare avanti «{title}»: {e}"
 
     return f"focus_window: unknown OS '{os_name}'"
 

@@ -641,8 +641,8 @@ def computer_settings(
         confirmed = str(params.get("confirmed", "")).lower()
         if confirmed not in ("yes", "true", "1", "confirm"):
             return (
-                f"This will {action} the computer. "
-                f"Please confirm by calling again with confirmed=yes."
+                f"Sto per {action} il computer. "
+                f"Se è giusto, richiamami con confirmed=yes."
             )
 
     if action == "volume_set":

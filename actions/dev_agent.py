@@ -514,7 +514,7 @@ def _build_project(
         if speak: speak(msg)
         return msg
     except ValueError as e:
-        msg = f"Planning failed: {e}"
+        msg = f"Non riesco a preparare il piano: {e}"
         if speak: speak(msg)
         return msg
 

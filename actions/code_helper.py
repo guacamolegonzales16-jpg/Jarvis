@@ -243,7 +243,7 @@ def _build(description, language, output_path, args, timeout, speak=None, player
         code, path = _write(description, lang, output_path, player)
         print(f"[Code] ✅ Written: {path}")
     except Exception as e:
-        msg = f"Could not write initial code: {e}"
+        msg = f"Non riesco a scrivere il codice di partenza: {e}"
         if speak: speak(msg)
         return msg
 

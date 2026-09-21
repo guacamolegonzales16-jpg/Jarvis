@@ -595,8 +595,8 @@ def _install_steam_game(steam_path: Path, game_name: str | None = None,
     if not app_id and game_name:
         found_id, found_name = _search_steam_appid(game_name)
         if not found_id:
-            return (f"Could not find '{game_name}' on Steam. "
-                    f"Try providing the AppID directly.")
+            return (f"Non trovo «{game_name}» su Steam. "
+                    f"Se lo sai, dimmi il suo AppID.")
         app_id    = found_id
         game_name = found_name or game_name
         print(f"[GameUpdater] 🔍 Kuruluyor: {game_name} (AppID: {app_id})")
@@ -1016,7 +1016,7 @@ def game_updater(parameters: dict, player=None, speak=None) -> str:
                         )
                 else:
                     if action == "install":
-                        results.append("Steam: Please specify a game name to install.")
+                        results.append("Steam: dimmi il nome del gioco da installare.")
                     else:
                         results.append(f"Steam: {_update_steam_games(steam_path)}")
 
