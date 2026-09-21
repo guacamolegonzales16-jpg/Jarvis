@@ -1,6 +1,6 @@
 # Configurazione linter del progetto Mark-XLVIII.
 # I file *.bak*.py sono versioni archiviate della UI: non vanno analizzate.
-target-version = "py312"
+target-version = "py314"
 line-length = 120
 extend-exclude = [
     "*.bak.py",
