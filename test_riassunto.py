@@ -20,16 +20,34 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import actions.riassunto as R
+from core import registro_tool as RT
 from core.console import assicura_utf8
 
 # Prima di qualunque print: i messaggi hanno emoji.
 assicura_utf8()
+
+# ── IL REGISTRO DI QUESTA PROVA E' USA E GETTA ────────────────────────
+# `R.genera()` scrive in core/registro_tool.py chi ha risposto, com'e'
+# andata e quanto ci ha messo, e da quelle righe `catena()` decide quale
+# modello provare per primo la volta dopo. Qui i modelli sono finti e
+# rispondono in zero millisecondi: righe cosi', nel registro vero, sono
+# dati inventati che poi guidano V.O.I.D. per davvero.
+#
+# E non e' un'ipotesi: il 2026-09-21 in memory/registro_tool.db c'erano
+# 211 righe, TUTTE con durata 0 ms, lasciate da sei esecuzioni di questa
+# prova. Il registro non conteneva una sola richiesta vera, e l'ordine
+# della catena si decideva su quelle.
+#
+# Nessun test deve scrivere in una cartella che il programma usa davvero.
+_CARTELLA_REGISTRO = Path(tempfile.mkdtemp(prefix="void_test_registro_"))
+RT._registro = RT.RegistroTool(_CARTELLA_REGISTRO / "prova.db")
 
 ok = fail = 0
 
