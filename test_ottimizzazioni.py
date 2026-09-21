@@ -606,6 +606,46 @@ try:
           and CFG.get_config().get("calendar_bridge_url") == "https://script.google.com/segreto")
     _os.environ["GEMINI_API_KEY"] = "da-ambiente"
     check("una variabile d'ambiente vera vince", CFG.get_config().get("gemini_api_key") == "da-ambiente")
+
+    # ── api_keys.json non si puo' trovare a meta' ──────────────────────
+    # `write_text` troncava il file e poi ci scriveva: nel mezzo era vuoto.
+    # Adesso si scrive un .tmp accanto e si rimpiazza con os.replace, che
+    # e' atomico. La prova fa fallire la scrittura a meta' e guarda se il
+    # file vecchio e' ancora tutto li'.
+    prima = _json_finto.read_bytes()
+    _vero_replace = _os.replace
+
+    def _replace_rotto(*a: object, **k: object) -> None:
+        raise OSError("disco pieno")
+
+    _os.replace = _replace_rotto            # type: ignore[assignment]
+    try:
+        CFG.salva_impostazioni({"timezone": "Europe/Berlin"})
+        check("una scrittura che va male si fa sentire", False)
+    except OSError:
+        check("una scrittura che va male si fa sentire", True)
+    finally:
+        _os.replace = _vero_replace         # type: ignore[assignment]
+    check("e il file di prima è intatto", _json_finto.read_bytes() == prima)
+    check("nessun .tmp lasciato in giro",
+          not list(_json_finto.parent.glob("api_keys.json.*.tmp")))
+
+    # Dieci thread che salvano insieme: nessuno deve perdere la sua riga,
+    # perche' il lucchetto copre leggi-unisci-scrivi e non solo la
+    # scrittura. E il lucchetto e' rientrante: salva_impostazioni chiama
+    # salva_segreto, che scrive anche lui.
+    import threading as _th  # noqa: E402
+
+    fili = [_th.Thread(target=CFG.salva_impostazioni, args=({f"prova_{i}": i},)) for i in range(10)]
+    for f in fili:
+        f.start()
+    for f in fili:
+        f.join(10)
+    finale = _json.loads(_json_finto.read_text(encoding="utf-8"))
+    check("dieci salvataggi insieme: nessuno perde la sua impostazione",
+          all(finale.get(f"prova_{i}") == i for i in range(10)),
+          str(sorted(k for k in finale if k.startswith("prova_"))))
+    check("e le impostazioni di prima ci sono ancora", finale.get("camera_index") == 1)
 finally:
     _os.environ.pop("GEMINI_API_KEY", None)
     _os.environ.update(_env_prima)

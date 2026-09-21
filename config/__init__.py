@@ -3,6 +3,8 @@ import json
 import os
 import platform
 import shutil
+import tempfile
+import threading
 from pathlib import Path
 
 # ── Identità dell'assistente ──────────────────────────────────────────
@@ -121,6 +123,65 @@ def _dimentica_cache() -> None:
     _cache_env = None
 
 
+# ── Scrivere api_keys.json senza poterlo rompere ──────────────────────
+#
+# `write_text` su un file che esiste lo TRONCA e poi ci scrive dentro. Fra
+# quei due momenti il file e' vuoto, e la finestra non e' teorica: dentro
+# ci stanno un arresto anomalo, un calo di corrente, un antivirus che
+# tiene il file aperto, un secondo processo che legge. Chi ci capitava in
+# mezzo trovava api_keys.json vuoto o tagliato a meta' — e quel file tiene
+# la configurazione di tutto (sistema operativo, fuso, telecamera,
+# identificativi). Con `_leggi_json` che su JSON illeggibile restituisce
+# {} senza lamentarsi, il guasto non si sarebbe nemmeno visto: V.O.I.D.
+# sarebbe ripartito coi valori di default, come appena installato.
+#
+# Quindi si scrive accanto, in un file temporaneo, si forza sul disco
+# (`fsync`) e poi si rimpiazza con `os.replace`, che su Windows come su
+# Linux e' atomico: chi legge vede il file vecchio o quello nuovo, mai
+# niente in mezzo.
+#
+# Il lucchetto e' RIENTRANTE perche' `salva_impostazioni` chiama
+# `salva_segreto`, che scrive anche lui: con un Lock semplice il secondo
+# aspetterebbe il primo per sempre. E copre tutta la sequenza
+# leggi-unisci-scrivi, non solo la scrittura: due thread che salvano
+# insieme leggevano lo stesso JSON di partenza, e le modifiche di chi
+# scriveva prima sparivano. Misurato togliendolo, con dieci thread che
+# salvano un'impostazione ciascuno: nove impostazioni su dieci perse.
+#
+# E su Windows il lucchetto non serve solo a non perdere righe: serve
+# perche' `os.replace` FUNZIONI. Windows rifiuta di rimpiazzare un file
+# che qualcuno tiene aperto senza FILE_SHARE_DELETE, e `_leggi_json` lo
+# apre in lettura — nella stessa prova, cinque thread su dieci sono morti
+# con "WinError 5: Accesso negato". Su Linux non sarebbe successo, e il
+# guasto si sarebbe visto solo qui.
+_LUCCHETTO = threading.RLock()
+
+
+def _scrivi_json(dati: dict) -> None:
+    """Rimpiazza api_keys.json con `dati`, tutto in una volta o niente."""
+    _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    testo = json.dumps(dati, indent=4, ensure_ascii=False)
+    # Il temporaneo nella STESSA cartella: os.replace non attraversa i
+    # dischi, e con la cartella temporanea di sistema su un altro volume
+    # fallirebbe.
+    fd, provvisorio = tempfile.mkstemp(dir=str(_CONFIG_PATH.parent),
+                                       prefix=_CONFIG_PATH.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(testo)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(provvisorio, _CONFIG_PATH)
+    except BaseException:
+        # Un temporaneo lasciato in giro non fa danni, ma non serve a
+        # nessuno; il file vero, comunque, non e' stato toccato.
+        try:
+            os.unlink(provvisorio)
+        except OSError:
+            pass
+        raise
+
+
 def salva_impostazioni(nuove: dict) -> None:
     """Aggiunge o cambia impostazioni in api_keys.json, senza toccare le altre.
 
@@ -128,33 +189,34 @@ def salva_impostazioni(nuove: dict) -> None:
     scrivevano il file da capo (la schermata della prima chiave ci lasciava
     solo chiave e sistema operativo); qui si legge, si unisce, si riscrive.
     """
-    for chiave, valore in nuove.items():
-        if chiave in SEGRETI:
-            salva_segreto(chiave, str(valore))
-    resto = {k: v for k, v in nuove.items() if k not in SEGRETI}
-    if not resto:
-        return
-    attuale = _leggi_json()
-    attuale.update(resto)
-    _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _CONFIG_PATH.write_text(json.dumps(attuale, indent=4, ensure_ascii=False), encoding="utf-8")
-    _dimentica_cache()
+    with _LUCCHETTO:
+        for chiave, valore in nuove.items():
+            if chiave in SEGRETI:
+                salva_segreto(chiave, str(valore))
+        resto = {k: v for k, v in nuove.items() if k not in SEGRETI}
+        if not resto:
+            return
+        attuale = _leggi_json()
+        attuale.update(resto)
+        _scrivi_json(attuale)
+        _dimentica_cache()
 
 
 def salva_segreto(chiave: str, valore: str) -> None:
     """Scrive un segreto in .env (e lo toglie dal JSON, se c'era)."""
     from dotenv import set_key
 
-    variabile = SEGRETI[chiave]
-    percorso = _percorso_env()
-    if not percorso.exists():
-        percorso.write_text("", encoding="utf-8")
-    set_key(str(percorso), variabile, valore, quote_mode="always")
-    attuale = _leggi_json()
-    if chiave in attuale:
-        del attuale[chiave]
-        _CONFIG_PATH.write_text(json.dumps(attuale, indent=4, ensure_ascii=False), encoding="utf-8")
-    _dimentica_cache()
+    with _LUCCHETTO:
+        variabile = SEGRETI[chiave]
+        percorso = _percorso_env()
+        if not percorso.exists():
+            percorso.write_text("", encoding="utf-8")
+        set_key(str(percorso), variabile, valore, quote_mode="always")
+        attuale = _leggi_json()
+        if chiave in attuale:
+            del attuale[chiave]
+            _scrivi_json(attuale)
+        _dimentica_cache()
 
 
 def migra_segreti() -> list[str]:
@@ -164,23 +226,24 @@ def migra_segreti() -> list[str]:
     (api_keys.json.prima-del-env, esclusa da git come l'originale): se
     qualcosa va storto non si perde niente.
     """
-    attuale = _leggi_json()
-    da_spostare = [k for k in SEGRETI if attuale.get(k)]
-    if not da_spostare:
-        return []
-    copia = _CONFIG_PATH.with_name(_CONFIG_PATH.name + ".prima-del-env")
-    if not copia.exists():
-        shutil.copy2(_CONFIG_PATH, copia)
-    gia_in_env = _leggi_env()
-    for chiave in da_spostare:
-        if not gia_in_env.get(SEGRETI[chiave]):
-            salva_segreto(chiave, str(attuale[chiave]))
-    # Tolti dal JSON anche quelli che .env aveva gia': il segreto vive in
-    # un posto solo.
-    rimasto = {k: v for k, v in _leggi_json().items() if k not in SEGRETI}
-    _CONFIG_PATH.write_text(json.dumps(rimasto, indent=4, ensure_ascii=False), encoding="utf-8")
-    _dimentica_cache()
-    return da_spostare
+    with _LUCCHETTO:
+        attuale = _leggi_json()
+        da_spostare = [k for k in SEGRETI if attuale.get(k)]
+        if not da_spostare:
+            return []
+        copia = _CONFIG_PATH.with_name(_CONFIG_PATH.name + ".prima-del-env")
+        if not copia.exists():
+            shutil.copy2(_CONFIG_PATH, copia)
+        gia_in_env = _leggi_env()
+        for chiave in da_spostare:
+            if not gia_in_env.get(SEGRETI[chiave]):
+                salva_segreto(chiave, str(attuale[chiave]))
+        # Tolti dal JSON anche quelli che .env aveva gia': il segreto vive in
+        # un posto solo.
+        rimasto = {k: v for k, v in _leggi_json().items() if k not in SEGRETI}
+        _scrivi_json(rimasto)
+        _dimentica_cache()
+        return da_spostare
 
 
 def get_os() -> str:
