@@ -37,9 +37,25 @@ import time
 import types as _pytypes
 from typing import Any
 
-import main as M
-import memory_bridge as B
-from core.console import assicura_utf8
+# ── LA MEMORIA DI QUESTA PROVA E' USA E GETTA ─────────────────────────
+# Senza questo dirottamento la prova scrive nel database dei ricordi VERI
+# (mark_xlviii_memory.db): il ponte avvia il server MCP, che chiama
+# `get_shared_db()`, che apre il percorso di produzione. Qui i ricordi si
+# scrivono e si cancellano, quindi in condizioni normali non resta niente —
+# ma una prova interrotta a meta' lascia un fatto inventato dentro la
+# memoria dell'utente, e V.O.I.D. lo rileggerebbe come vero. Va messo PRIMA
+# di importare il ponte.
+import tempfile as _tempfile  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+import memory_db as _memory_db  # noqa: E402
+
+_memory_db._shared_db = _memory_db.MemoryDB(
+    _Path(_tempfile.mkdtemp(prefix="void_test_memoria_")) / "memoria.db")
+
+import main as M  # noqa: E402
+import memory_bridge as B  # noqa: E402
+from core.console import assicura_utf8  # noqa: E402
 
 # Prima di qualunque print: i messaggi hanno emoji.
 assicura_utf8()

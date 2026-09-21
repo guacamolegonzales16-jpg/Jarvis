@@ -36,6 +36,17 @@ _CONFIG_DI_PROVA.parent.mkdir(parents=True)
 _config_vero._CONFIG_PATH = _CONFIG_DI_PROVA
 _config_vero._dimentica_cache()
 
+# Anche il registro degli strumenti, e per la stessa ragione. Qui sotto si
+# fa partire il dispatch VERO dei tool di main.py (`_prova_tool`), che
+# registra ogni chiamata: senza questo dirottamento, ogni esecuzione della
+# suite lasciava due righe finte — un `dev_agent` riuscito e un
+# `system_status` fallito — nel registro di produzione. Sono le righe da cui
+# si decide quali capacita' servono davvero e quali falliscono di continuo:
+# contarci dentro le prove vuol dire decidere su dati inventati.
+from core import registro_tool as _RT  # noqa: E402
+
+_RT._registro = _RT.RegistroTool(_CONFIG_DI_PROVA.parent / "registro_prova.db")
+
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
