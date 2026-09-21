@@ -1,16 +1,37 @@
 import platform as _platform
 import subprocess as _subprocess
 
-# ── Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows ───────
-# This patches Popen itself, so no per-file flag is needed anywhere.
+# ── Nessuna finestra di terminale, mai ───────────────────────────────────────
+# Si patcha Popen invece di mettere un flag in ogni file: le chiamate sono
+# oltre cento e una dimenticata e' un terminale nero che lampeggia in
+# faccia all'utente.
+#
+# LA PATCH AGGIUNGE, NON TOGLIE. Prima buttava via lo `startupinfo` passato
+# da chi chiama (`kw.pop("startupinfo", None)`, con il commento "stale/shared
+# STARTUPINFO"). Ma STARTUPINFO e' il modo in cui su Windows si dice come
+# deve nascere un processo: quale finestra mostrare, quali handle passargli,
+# con quale titolo. Buttarlo via vuol dire cambiare in silenzio quello che il
+# chiamante ha chiesto — e i chiamanti qui non sono solo il nostro codice, ma
+# le librerie: pywin32, playwright, ffmpeg, gli appunti. Nessuna di loro si
+# aspetta che la sua STARTUPINFO svanisca, e quando qualcosa va storto il
+# sintomo e' lontanissimo dalla causa. Se una STARTUPINFO condivisa fosse un
+# problema vero, il posto per risolverlo e' chi la condivide.
+#
+# `*a` c'e' per lo stesso motivo: la firma vera di Popen ha bufsize,
+# executable, stdin e altri **posizionali**, e `(self, args, **kw)` li
+# rifiutava con un TypeError. Una libreria che chiamasse `Popen(cmd, 0,
+# None, ...)` si sarebbe rotta solo dentro V.O.I.D., e non altrove.
+#
+# CREATE_NO_WINDOW invece resta forzato anche contro la volonta' del
+# chiamante: quella e' la decisione del progetto (zero finestre), non una
+# distrazione.
 if _platform.system() == "Windows":
     _OrigPopen = _subprocess.Popen
 
     class _Popen(_OrigPopen):
-        def __init__(self, args, **kw):
+        def __init__(self, args, *a, **kw):
             kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
-            kw.pop("startupinfo", None)   # drop any stale/shared STARTUPINFO
-            super().__init__(args, **kw)
+            super().__init__(args, *a, **kw)
 
     _subprocess.Popen = _Popen
 

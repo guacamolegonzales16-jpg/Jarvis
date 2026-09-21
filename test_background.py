@@ -199,6 +199,61 @@ esito = subprocess.run(["powershell", "-NoProfile", "-Command", "1"],
 check("chi passa timeout=None resta senza limite", esito.returncode == 0)
 
 
+print("--- 6b. la patch di Popen aggiunge, non toglie ---")
+# La patch serve a non far comparire finestre di terminale. Prima buttava
+# anche via lo `startupinfo` di chi chiama, che su Windows e' il modo di
+# dire come deve nascere il processo (quale finestra, quali handle, quale
+# titolo): una libreria che lo passa — pywin32, playwright, ffmpeg, gli
+# appunti — si trovava cambiata la richiesta in silenzio.
+if sys.platform == "win32":
+    check("la patch su Popen e' attiva", subprocess.Popen.__name__ == "_Popen",
+          subprocess.Popen.__name__)
+    # Il corpo della funzione, non il file: il commento sopra racconta la
+    # riga tolta, ed e' giusto che la nomini.
+    import inspect as _inspect  # noqa: E402
+
+    _corpo = _inspect.getsource(M._Popen.__init__)
+    check("lo startupinfo non viene piu' buttato", "startupinfo" not in _corpo, _corpo.strip())
+
+    mio = subprocess.STARTUPINFO()
+    mio.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    mio.wShowWindow = 0                       # SW_HIDE
+    visti: dict[str, object] = {}
+    _vero_init = M._OrigPopen.__init__
+
+    def _spia(self, args, *a, **kw):           # noqa: ANN001, ANN002, ANN003, ANN202
+        visti.update(kw)
+        visti["posizionali"] = a
+        return _vero_init(self, args, *a, **kw)
+
+    M._OrigPopen.__init__ = _spia              # type: ignore[assignment]
+    try:
+        p = subprocess.Popen(["powershell", "-NoProfile", "-Command", "1"],
+                             stdout=subprocess.PIPE, startupinfo=mio)
+        p.communicate(timeout=30)
+    finally:
+        M._OrigPopen.__init__ = _vero_init     # type: ignore[assignment]
+    check("lo startupinfo di chi chiama arriva a Popen", visti.get("startupinfo") is mio)
+    check("e la finestra resta comunque esclusa",
+          bool(int(visti.get("creationflags", 0)) & subprocess.CREATE_NO_WINDOW),  # type: ignore[arg-type]
+          str(visti.get("creationflags")))
+
+    # La firma vera di Popen ha bufsize, executable, stdin... posizionali:
+    # `(self, args, **kw)` li rifiutava con un TypeError, e a rompersi
+    # sarebbe stata una libreria, solo dentro V.O.I.D.
+    try:
+        p = subprocess.Popen(["powershell", "-NoProfile", "-Command", "1"], 0, None,
+                             None, subprocess.PIPE)
+        p.communicate(timeout=30)
+        posizionali_ok = True
+    except TypeError as e:
+        posizionali_ok = False
+        print(f"       ({e})")
+    check("gli argomenti posizionali di Popen passano ancora", posizionali_ok)
+else:
+    print("  (non Windows: la patch di Popen non si applica)")
+
+
 print("--- 7. tutti i moduli delle azioni si importano ---")
 # Sono importati all'avvio apposta: un errore in uno di loro deve
 # comparire adesso, non la prima volta che l'utente chiede quella cosa.
