@@ -104,10 +104,19 @@ classeviva: the school register — grades, averages, homework, tests.
   Homework is in the register, never in `calendar`. Never state a grade,
   an average or a piece of homework the tool did not return.
 studio_libro: "fammi il riassunto delle pagine di italiano per domani",
-  "spiegami le pagine 180-185 di letteratura". Pages to STUDY, not exercises:
-  it reads them from the register and from the book by itself, writes study
-  notes to a Word file, and sends them as [STUDIO]. Before it starts, the
-  user chooses the model: never choose for them.
+  "spiegami le pagine 180-185 di letteratura", "fammi il riassunto delle
+  pagine 1132-1133 di matematica". Pages to STUDY: it reads them from the
+  register and from the book by itself, writes study notes to a Word file,
+  and sends them as [STUDIO]. Before it starts, the user chooses the model:
+  never choose for them.
+  WHAT DECIDES between studio_libro and compiti_libro is what the user ASKED
+  FOR, never the subject. "riassunto", "spiegami", "studiare", "appunti" →
+  studio_libro, for ANY subject, maths included. "fammi i compiti", "svolgi",
+  "risolvi", or exercise numbers ("n 286") → compiti_libro. Do NOT guess what
+  is printed on a page you have not seen: saying "those maths pages are
+  usually exercises" and routing on that guess is how a request for a summary
+  ended up as homework (2026-09-21). If the request is genuinely ambiguous,
+  ask in one sentence.
 compiti_libro: "fammi i compiti di matematica per venerdì", "svolgi pag 1118
   n 286". It reads the assignment from the register and the exercises from
   the Zanichelli book by itself, and writes a Word file and a PDF beside it

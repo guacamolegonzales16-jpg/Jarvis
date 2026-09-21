@@ -146,6 +146,41 @@ check("e gli passa anche dove dirlo", callable(visti.get("avvisa")))
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("--- 2c. «riassunto delle pagine di matematica» va a studio_libro ---")
+# Il guasto, provato a voce il 2026-09-21: chiesto «fammi riassunto delle
+# pagine 1132-1133 di matematica», Gemini ha chiamato compiti_libro e ha
+# risposto da solo «quelle pagine contengono solitamente esercizi» — senza
+# guardare il libro. La colpa era della dichiarazione di studio_libro, che
+# si presentava come il tool della «letteratura italiana» e rimandava a
+# compiti_libro «per gli ESERCIZI»: per una materia come matematica la
+# scelta era scritta li'.
+import ast  # noqa: E402
+
+_src = Path("main.py").read_text(encoding="utf-8")
+_decl: Any = None
+for _n in ast.parse(_src).body:
+    if isinstance(_n, ast.Assign) and getattr(_n.targets[0], "id", "") == "TOOL_DECLARATIONS":
+        _decl = ast.literal_eval(_n.value)
+assert _decl is not None, "TOOL_DECLARATIONS non trovata in main.py"
+_studio = [d for d in _decl if d["name"] == "studio_libro"][0]
+_compiti = [d for d in _decl if d["name"] == "compiti_libro"][0]
+check("studio_libro non è più solo di letteratura",
+      "QUALUNQUE materia" in _studio["description"] and "matematica" in _studio["description"])
+check("e la materia dichiarata non elenca solo italiano",
+      "matematica" in _studio["parameters"]["properties"]["materia"]["description"])
+check("dice che decide la richiesta, non la materia",
+      "HA CHIESTO" in _studio["description"] and "riassunto" in _studio["description"])
+check("e di non indovinare cosa c'è su una pagina non vista",
+      "Non indovinare" in _studio["description"])
+check("compiti_libro rimanda a studio_libro per i riassunti",
+      "studio_libro" in _compiti["description"] and "RIASSUNTO" in _compiti["description"])
+_prompt = Path("core/prompt.txt").read_text(encoding="utf-8")
+check("e la regola sta anche in prompt.txt",
+      "WHAT DECIDES between studio_libro and compiti_libro" in _prompt
+      and "maths included" in _prompt)
+
+
+# ══════════════════════════════════════════════════════════════════════
 print("--- 3. gli appunti ---")
 richieste: list[tuple[list[Any], str]] = []
 in_volo = {"ora": 0, "massimo": 0}

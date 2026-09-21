@@ -959,12 +959,19 @@ TOOL_DECLARATIONS = [
         "name": "studio_libro",
         "description": (
             "Fa il riassunto e la spiegazione delle PAGINE DA STUDIARE sul libro "
-            "digitale (letteratura italiana: app myBSmart) e scrive gli appunti "
-            "in un file Word, che poi apre. Usa questo tool per 'fammi il "
-            "riassunto delle pagine di italiano per domani', 'spiegami le pagine "
-            "180-185 di letteratura'. Prende da solo le pagine dal registro "
-            "ClasseViva (non chiamare prima classeviva). Per gli ESERCIZI da "
-            "svolgere usa compiti_libro.\n"
+            "digitale e scrive gli appunti in un file Word, che poi apre. Vale per "
+            "QUALUNQUE materia, matematica compresa: letteratura e italiano stanno "
+            "su myBSmart, le altre su laZ Ebook, e il tool sceglie da sé. Usa "
+            "questo tool per 'fammi il riassunto delle pagine di italiano per "
+            "domani', 'spiegami le pagine 180-185 di letteratura', 'fammi il "
+            "riassunto delle pagine 1132-1133 di matematica'. Prende da solo le "
+            "pagine dal registro ClasseViva (non chiamare prima classeviva).\n"
+            "QUANDO QUESTO E QUANDO compiti_libro: decide quello che l'utente HA "
+            "CHIESTO, non la materia. 'riassunto', 'spiegami', 'studiare', "
+            "'appunti' → questo tool, anche per matematica. 'fammi i compiti', "
+            "'svolgi', 'risolvi', o i numeri degli esercizi ('n 286') → "
+            "compiti_libro. Non indovinare cosa c'è stampato su una pagina che non "
+            "hai visto.\n"
             "PRIMA DI COMINCIARE chiedi all'utente con quale modello: Gemini "
             "(gratis, limite giornaliero), Claude Sonnet o Claude Opus "
             "(abbonamento Claude Pro). Se non l'ha detto, chiama senza "
@@ -978,7 +985,8 @@ TOOL_DECLARATIONS = [
             "properties": {
                 "materia": {
                     "type": "STRING",
-                    "description": "La materia, come la dice l'utente ('italiano', 'letteratura').",
+                    "description": ("La materia, come la dice l'utente: 'italiano', 'letteratura', "
+                                    "'matematica', 'biologia'… Non solo letteratura."),
                 },
                 "giorno": {
                     "type": "STRING",
@@ -1008,7 +1016,9 @@ TOOL_DECLARATIONS = [
             "Ebook) e scrive le soluzioni complete in un file Word e in un PDF "
             "accanto, che NON apre: dice solo dove li ha salvati. "
             "Usa questo tool per 'fammi i compiti di matematica per venerdì', "
-            "'svolgi gli esercizi di pag 1118 n 286 e 292'. Prende da solo la "
+            "'svolgi gli esercizi di pag 1118 n 286 e 292'. Se invece l'utente "
+            "chiede un RIASSUNTO o una SPIEGAZIONE di certe pagine, usa "
+            "studio_libro anche quando la materia è matematica. Prende da solo la "
             "consegna dal registro ClasseViva (non chiamare prima classeviva), "
             "sfoglia il libro, legge gli esercizi, li risolve con il calcolo "
             "verificato e li confronta con le soluzioni stampate.\n"
