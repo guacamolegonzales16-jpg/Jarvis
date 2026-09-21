@@ -56,3 +56,4 @@ models/
 
 # Figure calcolate una volta e conservate (ui_volto.py): si rifanno da sole
 .cache/
+.aider*
