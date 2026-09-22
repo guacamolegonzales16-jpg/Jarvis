@@ -90,6 +90,7 @@ except Exception:
     pass          # senza registro si parte lo stesso
 
 import asyncio
+import os
 import re
 import threading
 import time
@@ -280,6 +281,22 @@ def _get_api_key() -> str:
     return get_config()["gemini_api_key"]
 
 
+def _debug_drop_seconds() -> float:
+    """Quanti secondi dopo l'apertura far cadere a forza la connessione.
+
+    Serve solo alle prove (`VOID_DEBUG_DROP_SECONDS`), e solo perche' la Live
+    API chiude da sola una connessione inattiva dopo ~188 s: senza questo non
+    si potrebbe osservare una riconnessione in pochi secondi. Assente, vuota,
+    o non numerica vale 0 (spento): una variabile scritta male non deve mai
+    cambiare il comportamento vero.
+    """
+    try:
+        return float(os.getenv("VOID_DEBUG_DROP_SECONDS") or 0)
+    except ValueError:
+        print("[VOID] ⚠️  VOID_DEBUG_DROP_SECONDS non e' un numero: la ignoro")
+        return 0.0
+
+
 def _load_system_prompt() -> str:
     try:
         return PROMPT_PATH.read_text(encoding="utf-8")
@@ -310,6 +327,27 @@ def _chiusura_normale(testo: str) -> bool:
 
 def _quota_finita(testo: str) -> bool:
     return "exceeded your current quota" in testo.lower() or "resource_exhausted" in testo.lower()
+
+
+def _errore_fatale(testo: str) -> bool:
+    """Un guasto che riprovare non puo' risolvere: config o schema sbagliati.
+
+    Deliberatamente stretto, e per una ragione precisa: qui V.O.I.D. si ferma
+    e lo dice, quindi ci deve finire solo cio' che non puo' cambiare fra un
+    tentativo e l'altro — una dichiarazione di tool che l'API rifiuta, un
+    campo che non esiste, un payload malformato. Riprovare all'infinito resta
+    l'alternativa, ed e' peggio: un ciclo che non riesce mai riempie il
+    registro e nasconde il guasto vero.
+
+    La chiave API non valida e i 1007 hanno gia' la loro strada (il prompt di
+    riconfigurazione), la rete ha la sua (il backoff): questo e' il resto.
+    """
+    t = testo.lower()
+    return any(k in t for k in (
+        "invalid_argument", "invalid argument",
+        "unknown field", "cannot find field",
+        "unexpected keyword argument", "invalid json",
+    ))
 
 
 def _secondi(durata: str | None, predefinito: float = 30.0) -> float:
@@ -1834,6 +1872,9 @@ class VoidLive:
         # riprese di fila sono fallite (vedi _attesa_prima_di_riconnettersi).
         self._handle_ripresa: str | None = None
         self._riprese_fallite = 0
+        # La caduta di prova (VOID_DEBUG_DROP_SECONDS): una volta sola per
+        # processo, cosi' chi la usa non deve correre contro il timer.
+        self._debug_drop_fatto = False
         self._risposta_testo: asyncio.Future | None = None
         self._dashboard: Any = None
         # Messo quando la dashboard e' pronta, o quando si sa che non ci
@@ -3413,6 +3454,30 @@ class VoidLive:
                 print(f"[VOID] ⚠️  Rinnovo della connessione: {type(e).__name__}: {e}")
             return
 
+    async def _debug_drop(self, sessione: Any) -> None:
+        """Solo per le prove: chiude a forza la connessione dopo N secondi.
+
+        Vedi _debug_drop_seconds. Cade **una volta sola** per processo: la
+        prova vuole osservare una riconnessione, e una caduta a ogni
+        connessione renderebbe il momento della domanda una corsa col timer.
+
+        Chiude il websocket come fa la Live API a fine vita, quindi la caduta
+        passa dalla strada normale (ripresa con l'handle, attesa breve). Non
+        e' una simulazione di guasto di rete: per quella c'e' il backoff.
+        """
+        secondi = _debug_drop_seconds()
+        if secondi <= 0 or self._debug_drop_fatto:
+            return
+        await asyncio.sleep(secondi)
+        if sessione is not self.session:
+            return                      # e' gia' un'altra connessione
+        self._debug_drop_fatto = True
+        print(f"[VOID] 🧪 VOID_DEBUG_DROP_SECONDS={secondi:g}: chiudo a forza la connessione")
+        try:
+            await sessione.close()
+        except Exception as e:
+            print(f"[VOID] ⚠️  Caduta di prova: {type(e).__name__}: {e}")
+
     def _enqueue_audio(self, msg: dict) -> None:
         """Accoda un chunk audio scartando il piu vecchio se la coda e piena.
 
@@ -3883,6 +3948,8 @@ class VoidLive:
                         # La connessione sta per chiudersi: e' una fine
                         # normale, e run() la riaprira' senza aspettare.
                         self._go_away = True
+                        print(f"[LIVE] go_away ricevuto (time_left="
+                              f"{response.go_away.time_left})")
                         print(f"[VOID] 🔄 La Live API chiude la connessione fra "
                               f"{response.go_away.time_left}")
                         # E tocca a noi chiuderla: se si aspetta, il server
@@ -4377,14 +4444,31 @@ class VoidLive:
         # Vero quando la connessione di prima e' finita normalmente e si
         # riapre subito: all'utente non si dice e non si mostra niente.
         silenziosa = False
+        # Quale tentativo di connessione e' questo, da 1 in su: serve a dare
+        # un numero alla riconnessione nel log, e a distinguere la prima
+        # connessione (che "pensa") da quelle dopo una caduta.
+        tentativi = 0
         while True:
             connessa_da: float | None = None
             self._go_away = False
             usava_handle = self._handle_ripresa is not None
+            tentativi += 1
             try:
                 print("[VOID] Connecting...")
                 if not silenziosa:
-                    self.ui.set_state("THINKING")
+                    # La prima connessione "sta pensando"; quelle dopo una
+                    # caduta si stanno RICONNETTENDO, ed e' l'unico posto in
+                    # cui questo stato dice il vero. Il rinnovo di fine vita
+                    # resta silenzioso (vedi `silenziosa`, in fondo al ciclo).
+                    if tentativi == 1:
+                        self.ui.set_state("THINKING")
+                    else:
+                        print(f"[LIVE] riconnessione n.{tentativi - 1} "
+                              f"{'con' if usava_handle else 'senza'} handle")
+                        self.ui.set_state("RECONNECTING")
+                        if self._dashboard:
+                            await self._dashboard.broadcast(
+                                {"type": "status", "state": "reconnecting"})
                 # In un thread: legge memoria e diario e, alla prima
                 # connessione, puo' aspettare i nomi di Spotify. Nel ciclo
                 # fermerebbe la dashboard e Discord che intanto lavorano.
@@ -4403,6 +4487,7 @@ class VoidLive:
                     self.session          = session
                     connessa_da           = time.monotonic()
                     self._apri_connessione(usava_handle, silenziosa)
+                    print(f"[LIVE] connesso{' (sessione ripresa)' if usava_handle else ''}")
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -4414,6 +4499,9 @@ class VoidLive:
                     tg.create_task(self._run_metrics_panel())
                     tg.create_task(self._run_proactive_mode())
                     tg.create_task(self._relay_phone_audio())
+                    # Solo se VOID_DEBUG_DROP_SECONDS e' impostata: senza,
+                    # questo task ritorna subito e non cambia niente.
+                    tg.create_task(self._debug_drop(session))
                     # Saluto d'avvio — una volta sola per lancio del processo
                     if not self._greeting_sent:
                         self._greeting_sent = True
@@ -4463,6 +4551,19 @@ class VoidLive:
                     self._conn_backoff = 3
                     continue
 
+                # Config o schema rifiutati: riprovare non cambierebbe niente,
+                # quindi si ferma e lo dice invece di girare a vuoto per
+                # sempre. La chiave API e i 1007 hanno gia' la loro strada qui
+                # sopra; la rete ha il backoff qui sotto.
+                if _errore_fatale(err_str):
+                    print(f"[LIVE] errore fatale: {err_str[:300]}")
+                    self.ui.write_log("ERR: config o schema della sessione rifiutati "
+                                      "da Gemini — V.O.I.D. si ferma (vedi logs/void.log).")
+                    self.ui.set_state("SLEEPING")
+                    if self._dashboard:
+                        await self._dashboard.broadcast({"type": "status", "state": "error"})
+                    return
+
                 # Network / timeout errors — log clearly and back off
                 is_net_err = any(k in err_str for k in (
                     "TimeoutError", "timed out", "getaddrinfo", "CancelledError",
@@ -4480,16 +4581,20 @@ class VoidLive:
                 self.session = None
                 self._chiudi_connessione()
 
-            if self._dashboard:
-                await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
-
             durata = time.monotonic() - connessa_da if connessa_da is not None else None
             delay = self._attesa_prima_di_riconnettersi(durata, usava_handle)
             # Una fine normale si riapre subito e l'utente non se ne deve
             # accorgere: niente DORMIENTE lampeggiante ogni tre minuti.
             silenziosa = delay == 0 and connessa_da is not None
-            if not silenziosa:
-                self.ui.set_state("SLEEPING")
+            if silenziosa:
+                if self._dashboard:
+                    await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
+            else:
+                # Questa si vede: un guasto, o un'attesa che cresce. E' lo
+                # stato vero del supervisore, non un indicatore finto.
+                self.ui.set_state("RECONNECTING")
+                if self._dashboard:
+                    await self._dashboard.broadcast({"type": "status", "state": "reconnecting"})
             print(f"[VOID] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 

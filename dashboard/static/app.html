@@ -239,6 +239,10 @@
     function setStatus(s) {
       if (s === 'active') {
         pill.className = 'pill on'; stTxt.textContent = 'Active'; wake.classList.remove('show');
+      } else if (s === 'reconnecting') {
+        pill.className = 'pill'; stTxt.textContent = 'Reconnecting'; wake.classList.add('show');
+      } else if (s === 'error') {
+        pill.className = 'pill'; stTxt.textContent = 'Error — check the PC'; wake.classList.add('show');
       } else {
         pill.className = 'pill'; stTxt.textContent = 'Sleeping'; wake.classList.add('show');
       }

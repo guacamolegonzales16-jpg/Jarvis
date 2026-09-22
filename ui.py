@@ -1621,6 +1621,11 @@ class MainWindow(QMainWindow):
         "SPEAKING":  ("RISPOSTA",     0.08, 1.00),
         "SCANNING":  ("SCANSIONE",    0.70, 1.15),
         "SLEEPING":  ("SOSPESO",      0.00, 0.45),
+        # Solo per le riconnessioni VERE: un guasto, o un'attesa che cresce.
+        # Il rinnovo di fine vita (la Live API chiude ogni ~188 s) si riapre
+        # subito e non si mostra: vedi `silenziosa` in main.py/run(). Senza
+        # questa distinzione un guasto e un riposo si vedevano uguali.
+        "RECONNECTING": ("RICONNESSIONE", 0.20, 0.75),
     }
 
     # La finestra su cui sono state scelte tutte le misure. Da qui in poi
@@ -2001,7 +2006,7 @@ class MainWindow(QMainWindow):
             # Fuori dal turno di risposta non deve restare coda di inviluppo.
             self._mesh.silence_voice()
         self._mesh.set_mood(floor, gain)
-        bright = state in ("SPEAKING", "SCANNING", "THINKING")
+        bright = state in ("SPEAKING", "SCANNING", "THINKING", "RECONNECTING")
         self._status.setStyleSheet(
             f"color: rgba(255,255,255,{'150' if bright else '41'});"
         )
