@@ -55,6 +55,24 @@ _PRODUZIONE = (
 )
 
 
+def _produzione() -> list[str]:
+    """_PRODUZIONE piu' la nota della memoria nel vault Obsidian.
+
+    Quella sta fuori dal repo (Documenti/Appunti_Claude, o dove dice
+    `obsidian_vault`) ed e' sincronizzata sul server e sul PC di un'altra
+    persona: un test che la riscrivesse spedirebbe ricordi finti a tutti.
+    """
+    nomi: list[str] = list(_PRODUZIONE)
+    try:
+        from memory.vault_obsidian import CARTELLA_NOTA, NOME_NOTA, cartella_vault
+        vault = cartella_vault()
+        if vault is not None:
+            nomi.append(str(vault / CARTELLA_NOTA / NOME_NOTA))
+    except Exception:
+        pass
+    return nomi
+
+
 # I DATABASE SONO IN WAL, E QUESTO COMPLICA IL CONFRONTO.
 # Una riga nuova finisce nel file `-wal`, e il `.db` non cambia ne'
 # dimensione ne' data: guardando solo il `.db` il controllo diceva "pulito"
@@ -106,7 +124,7 @@ def _impronta() -> dict[str, str]:
     cartella, e quello che conta e' se ci e' comparso o cambiato qualcosa.
     """
     fuori: dict[str, str] = {}
-    for nome in _PRODUZIONE:
+    for nome in _produzione():
         p = Path(nome)
         if p.is_dir():
             for f in sorted(p.rglob("*")):

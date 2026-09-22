@@ -22,6 +22,7 @@ from __future__ import annotations
 import sqlite3
 import datetime
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,6 +58,9 @@ class MemoryDB:
     def __init__(self, db_path: str | Path = "mark_xlviii_memory.db"):
         self.db_path = str(db_path)
         self._lock = threading.Lock()
+        # Chi vuole sapere quando i ricordi cambiano (la nota nel vault
+        # Obsidian, vedi memory/vault_obsidian.py). Chiamati FUORI dal lock.
+        self._osservatori: list[Callable[[], None]] = []
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         # WAL: lettori e scrittore non si bloccano a vicenda. Serve perche'
@@ -144,6 +148,7 @@ class MemoryDB:
                 "SELECT * FROM memories WHERE category = ? AND key = ?",
                 (category, key),
             ).fetchone()
+        self._avvisa_osservatori()
         return self._row_to_entry(row)
 
     def get(self, key: str, category: str | None = None) -> MemoryEntry | None:
@@ -172,7 +177,29 @@ class MemoryDB:
                 )
             else:
                 cur = self._conn.execute("DELETE FROM memories WHERE key = ?", (key,))
+        if cur.rowcount:
+            self._avvisa_osservatori()
         return cur.rowcount
+
+    # ------------------------------------------------------------------
+    # Osservatori
+    # ------------------------------------------------------------------
+    def aggiungi_osservatore(self, funzione: Callable[[], None]) -> None:
+        """`funzione()` verra' chiamata dopo ogni set/delete riuscito.
+
+        Deve ritornare subito (e' chiamata dal thread di chi salva, spesso
+        il ciclo asyncio della sessione Live): il lavoro vero va rimandato.
+        """
+        self._osservatori.append(funzione)
+
+    def _avvisa_osservatori(self) -> None:
+        for funzione in list(self._osservatori):
+            try:
+                funzione()
+            except Exception as e:
+                # Un osservatore rotto non deve far fallire un salvataggio
+                # che nel database e' gia' avvenuto.
+                print(f"[Memoria] ⚠️ Osservatore fallito: {e}")
 
     def list_by_category(self, category: str, limit: int = 50) -> list[MemoryEntry]:
         with self._lock:
@@ -294,4 +321,12 @@ def get_shared_db() -> MemoryDB:
         with _shared_lock:
             if _shared_db is None:
                 _shared_db = MemoryDB(default_db_path())
+                # La fotografia leggibile nel vault Obsidian. Solo qui, sul
+                # database vero: i test che assegnano _shared_db a mano non
+                # arrivano a scrivere nel vault dell'utente.
+                try:
+                    from memory.vault_obsidian import collega
+                    collega(_shared_db)
+                except Exception as e:
+                    print(f"[Memoria] ⚠️ Nota nel vault Obsidian non collegata: {e}")
     return _shared_db

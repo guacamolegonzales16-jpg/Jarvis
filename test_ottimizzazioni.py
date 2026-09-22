@@ -47,6 +47,16 @@ from core import registro_tool as _RT  # noqa: E402
 
 _RT._registro = _RT.RegistroTool(_CONFIG_DI_PROVA.parent / "registro_prova.db")
 
+# E il database dei ricordi. Qui sotto si prova il ponte MCP vero, con una
+# `memory_search`, e il server risponde da `get_shared_db()`: senza questo
+# apriva i ricordi veri. Solo in lettura, e per questo il controllo di
+# run_tests non se ne accorgeva — finche' aprire il database vero non ha
+# cominciato a riscrivere anche la nota nel vault Obsidian
+# (memory/vault_obsidian.py), che e' sincronizzata sul server.
+import memory_db as _memory_db  # noqa: E402
+
+_memory_db._shared_db = _memory_db.MemoryDB(_CONFIG_DI_PROVA.parent / "memoria_prova.db")
+
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
