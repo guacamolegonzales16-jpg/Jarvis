@@ -6,9 +6,9 @@ Una fotografia leggibile della memoria di V.O.I.D. dentro il vault Obsidian.
 Il magazzino dei ricordi resta UNO: il database SQLite di `memory_db.py`
 (decisione chiusa, vedi CLAUDE.md). Questo modulo non ne crea un secondo:
 ogni volta che il database cambia riscrive una nota Markdown nel vault —
-di serie `Documenti\\Appunti_Claude\\VOID\\Memoria.md` — e basta. La nota va
-in una sola direzione: correggerla in Obsidian non cambia cio' che V.O.I.D.
-ricorda, e al primo ricordo nuovo viene riscritta.
+di serie `Documenti\\Appunti_Claude\\VOID\\Memoria (NOME-PC).md` — e basta.
+La nota va in una sola direzione: correggerla in Obsidian non cambia cio'
+che V.O.I.D. ricorda, e al primo ricordo nuovo viene riscritta.
 
 Perche' in una sola direzione: il vault e' sincronizzato con il server e
 condiviso con un'altra persona (Self-hosted LiveSync). Se V.O.I.D. leggesse
@@ -27,6 +27,10 @@ Scelte che contano:
 - Si scrive accanto e poi `os.replace`, come per api_keys.json: Obsidian
   vede la nota vecchia o quella nuova, mai una a meta'.
 - Un errore qui non deve mai rompere la memoria: si registra e si va avanti.
+- Una nota PER COMPUTER, col nome del PC nel titolo. Il vault e' condiviso
+  con un amico che ha il suo V.O.I.D.: con un nome solo, i due V.O.I.D.
+  riscrivevano la stessa nota, e attraverso il server ognuno cancellava i
+  ricordi dell'altro.
 
 Il vault si sceglie con l'impostazione `obsidian_vault` in
 config/api_keys.json (stringa vuota = esportazione spenta). Senza
@@ -36,6 +40,7 @@ impostazione si usa `Documenti\\Appunti_Claude`, se esiste.
 from __future__ import annotations
 
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -47,7 +52,14 @@ if TYPE_CHECKING:
 
 RITARDO_S = 1.5
 CARTELLA_NOTA = "VOID"
-NOME_NOTA = "Memoria.md"
+# Il nome di prima, uguale per tutti i PC: si toglie se e' ancora una nota
+# generata da V.O.I.D. (vedi _togli_nota_vecchia).
+NOME_NOTA_VECCHIO = "Memoria.md"
+# Come comincia ogni nota generata: serve a riconoscerle.
+INTESTAZIONE = "\n".join(["---", "generata_da: V.O.I.D.", ""])
+# I caratteri che Windows non ammette nei nomi dei file (piu' quelli di
+# controllo, che isprintable() scarta).
+_VIETATI_NEI_NOMI = set('<>:"/\\|?*')
 
 # Stesso ordine della vista a categorie del prompt (memory_manager), con un
 # titolo in italiano: la nota la leggono persone, non il modello.
@@ -60,6 +72,21 @@ TITOLI = {
     "wishes": "Desideri e piani",
     "notes": "Note",
 }
+
+
+def nome_computer() -> str:
+    """Il nome del PC, ripulito per stare nel nome di un file."""
+    try:
+        nome = socket.gethostname()
+    except OSError:
+        nome = ""
+    nome = nome or os.environ.get("COMPUTERNAME", "")
+    nome = "".join(c for c in nome if c.isprintable() and c not in _VIETATI_NEI_NOMI).strip(" .")
+    return nome or "questo PC"
+
+
+def nome_nota() -> str:
+    return f"Memoria ({nome_computer()}).md"
 
 
 def cartella_vault() -> Path | None:
@@ -94,14 +121,15 @@ def componi_nota(voci: list[MemoryEntry]) -> str:
     righe = [
         "---",
         "generata_da: V.O.I.D.",
+        f"computer: {nome_computer()}",
         f"ricordi: {len(voci)}",
         f"ultimo_aggiornamento: {ultimo or '-'}",
         "---",
         "",
-        "# Memoria di V.O.I.D.",
+        f"# Memoria di V.O.I.D. su {nome_computer()}",
         "",
         "> [!info] Nota generata automaticamente",
-        "> È una copia di ciò che V.O.I.D. ricorda: la memoria vera sta nel suo database.",
+        "> È una copia di ciò che ricorda il V.O.I.D. di questo computer: la memoria vera sta nel suo database.",
         "> Modificarla qui **non** cambia nulla e viene riscritta al prossimo ricordo:",
         "> per correggere un ricordo, dillo a V.O.I.D. a voce.",
     ]
@@ -148,6 +176,19 @@ def _scrivi_se_cambiata(percorso: Path, testo: str) -> bool:
     return True
 
 
+def _togli_nota_vecchia(percorso: Path) -> None:
+    """Cancella la nota col nome di prima, uguale per tutti i PC.
+
+    Solo se e' ancora una nota generata da V.O.I.D.: un file con quel nome
+    scritto a mano da qualcuno resta dov'e'.
+    """
+    try:
+        if percorso.read_text(encoding="utf-8").startswith(INTESTAZIONE):
+            percorso.unlink()
+    except (OSError, UnicodeDecodeError):
+        pass
+
+
 class EsportatoreVault:
     """Tiene la nota del vault allineata al database, con un ritardo.
 
@@ -158,7 +199,8 @@ class EsportatoreVault:
 
     def __init__(self, db: MemoryDB, vault: Path, ritardo_s: float = RITARDO_S):
         self.db = db
-        self.percorso = vault / CARTELLA_NOTA / NOME_NOTA
+        self.percorso = vault / CARTELLA_NOTA / nome_nota()
+        self._vecchia = vault / CARTELLA_NOTA / NOME_NOTA_VECCHIO
         self.ritardo_s = ritardo_s
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
@@ -174,7 +216,9 @@ class EsportatoreVault:
     def esporta(self) -> bool:
         """Riscrive subito la nota. True se il file e' cambiato."""
         try:
-            return _scrivi_se_cambiata(self.percorso, componi_nota(self.db.all(limit=10_000)))
+            scritta = _scrivi_se_cambiata(self.percorso, componi_nota(self.db.all(limit=10_000)))
+            _togli_nota_vecchia(self._vecchia)
+            return scritta
         except Exception as e:
             print(f"[Memoria] ⚠️ Nota nel vault Obsidian non aggiornata: {e}")
             return False

@@ -62,7 +62,13 @@ def aspetta(condizione, entro_s: float = 3.0) -> bool:
 
 
 db = MemoryDB(CARTELLA / "prova.db")
-nota = VAULT / vo.CARTELLA_NOTA / vo.NOME_NOTA
+nota = VAULT / vo.CARTELLA_NOTA / vo.nome_nota()
+
+# Una nota col nome di PRIMA, uguale per tutti i PC, come la lasciava la
+# prima versione: deve sparire alla prima esportazione.
+vecchia = VAULT / vo.CARTELLA_NOTA / vo.NOME_NOTA_VECCHIO
+vecchia.parent.mkdir(parents=True)
+vecchia.write_text(vo.INTESTAZIONE + "ricordi: 1\n---\n", encoding="utf-8")
 
 
 def testo() -> str:
@@ -81,6 +87,8 @@ controlla("collega restituisce l'esportatore", esportatore is not None)
 assert esportatore is not None
 esportatore.ritardo_s = RITARDO
 controlla("la nota nasce anche con la memoria vuota", aspetta(lambda: "non ricorda ancora nulla" in testo()))
+controlla("col nome del computer nel titolo", nota.name == f"Memoria ({vo.nome_computer()}).md", nota.name)
+controlla("la nota vecchia, uguale per tutti i PC, sparisce", aspetta(lambda: not vecchia.exists()))
 
 # ── 2. Un ricordo nuovo arriva nella nota ────────────────────────────────────
 print("\n2. set() e delete() arrivano nella nota")
@@ -171,6 +179,35 @@ with mock.patch("config.get_config", return_value={"obsidian_vault": str(VAULT)}
     controlla("un percorso = quel percorso", vo.cartella_vault() == VAULT)
 with mock.patch.object(vo, "cartella_vault", return_value=None):
     controlla("spento: collega non aggancia niente", vo.collega(MemoryDB(CARTELLA / "altro.db")) is None)
+
+# ── 9. Due PC nello stesso vault ─────────────────────────────────────────────
+print("\n9. due V.O.I.D. nello stesso vault non si sovrascrivono")
+
+db_amico = MemoryDB(CARTELLA / "amico.db")
+db_amico.set("citta", "Milano", category="identity")
+with mock.patch.object(vo, "nome_computer", return_value="PC-AMICO"):
+    amico = vo.EsportatoreVault(db_amico, VAULT, ritardo_s=RITARDO)
+    amico.esporta()
+nota_amico = VAULT / vo.CARTELLA_NOTA / "Memoria (PC-AMICO).md"
+controlla("l'amico ha la sua nota", "**citta**: Milano" in nota_amico.read_text(encoding="utf-8"))
+controlla("la mia nota resta la mia", "citta" not in testo() and "gusto 0" in testo())
+db.set("nuovo", "dopo l'amico", category="notes")
+controlla(
+    "un mio ricordo nuovo non tocca la nota dell'amico",
+    aspetta(lambda: "dopo l'amico" in testo()) and "dopo l'amico" not in nota_amico.read_text(encoding="utf-8"),
+)
+db_amico.close()
+
+print("\n10. nomi di computer strani")
+with mock.patch.object(vo.socket, "gethostname", return_value='PC:strano/con*caratteri?.'):
+    controlla("i caratteri vietati da Windows spariscono", vo.nome_computer() == "PCstranoconcaratteri")
+with mock.patch.object(vo.socket, "gethostname", return_value=""), mock.patch.dict("os.environ", {"COMPUTERNAME": ""}):
+    controlla("senza nome resta un nome valido", vo.nome_computer() == "questo PC")
+
+print("\n11. un Memoria.md scritto a mano non si cancella")
+vecchia.write_text("# i miei appunti\n", encoding="utf-8")
+esportatore.esporta()
+controlla("resta dov'e'", vecchia.exists())
 
 # ── Pulizia ──────────────────────────────────────────────────────────────────
 time.sleep(RITARDO * 2)

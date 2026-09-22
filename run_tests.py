@@ -64,10 +64,10 @@ def _produzione() -> list[str]:
     """
     nomi: list[str] = list(_PRODUZIONE)
     try:
-        from memory.vault_obsidian import CARTELLA_NOTA, NOME_NOTA, cartella_vault
+        from memory.vault_obsidian import CARTELLA_NOTA, cartella_vault, nome_nota
         vault = cartella_vault()
         if vault is not None:
-            nomi.append(str(vault / CARTELLA_NOTA / NOME_NOTA))
+            nomi.append(str(vault / CARTELLA_NOTA / nome_nota()))
     except Exception:
         pass
     return nomi
