@@ -29,6 +29,10 @@ memory/conversazioni.db-shm
 *.db-wal
 *.db-shm
 
+# Il registro di quando V.O.I.D. parte senza console (pythonw): contiene gli
+# argomenti degli strumenti, quindi anche frasi e ricordi dell'utente.
+logs/
+
 # Python
 __pycache__/
 *.pyc

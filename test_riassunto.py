@@ -439,7 +439,9 @@ sorgente = (radice / "main.py").read_text(encoding="utf-8")
 check("main.py dichiara lo strumento", '"name": "riassumi"' in sorgente)
 check("prepara subito, riassume in sottofondo",
       "riassunto_prepara(args)" in sorgente and 'in_sottofondo(_riassunto(), "riassunto")' in sorgente)
-check("il riassunto arriva come [RIASSUNTO]", 'text=f"[RIASSUNTO] {testo}"' in sorgente)
+# Da _manda_al_modello, che aspetta la connessione se in quel momento si
+# sta riaprendo (vedi test_conversazione_lunga.py).
+check("il riassunto arriva come [RIASSUNTO]", '_manda_al_modello(f"[RIASSUNTO] {testo}"' in sorgente)
 prompt = (radice / "core" / "prompt.txt").read_text(encoding="utf-8")
 check("il prompt dice quando usarlo e come leggere [RIASSUNTO]",
       "riassumi:" in prompt and "[RIASSUNTO]" in prompt)

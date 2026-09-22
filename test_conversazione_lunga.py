@@ -1,0 +1,880 @@
+"""
+test_conversazione_lunga.py
+----------------------------
+"Dopo un po' di domande e risposte V.O.I.D. non mi risponde piu'."
+
+Il 2026-09-22 la causa si e' vista su sessioni vere: la Live API chiude
+una connessione ogni ~188 s quando non riceve audio (dodici volte su
+dodici), e a ogni connessione nuova V.O.I.D. tornava dormiente con l'HUD
+su IN ASCOLTO; la finestra d'ascolto scadeva anche mentre lui preparava la
+risposta; una risposta di uno strumento finito dopo il ricollegamento si
+buttava; e con la ripresa il contesto cresceva tutto il giorno fino a
+finire la quota al minuto, con il server muto per ~43 s. Qui si prova,
+senza rete, che ognuna di queste cose non succede piu':
+
+  1. la configurazione: compressione del contesto, trascrizione in italiano,
+     uno spegnimento che "grazie" non fa scattare;
+  2. la finestra d'ascolto non scade mentre l'utente parla o V.O.I.D. lavora,
+     e scade ancora quando non succede niente;
+  3. l'HUD dice IN ASCOLTO solo quando il microfono arriva a Gemini;
+  4. una connessione nuova non chiude lo scambio aperto;
+  5. la voce finisce la frase anche se la connessione si chiude, e non
+     resta "sta parlando" per sempre; un'uscita audio rotta si riapre;
+  6. Esc su una frase gia' generata non butta la risposta dopo;
+  7. il risultato di uno strumento finito dopo il ricollegamento arriva
+     alla connessione nuova, come testo;
+  8. i messaggi di sottofondo aspettano la connessione invece di sparire;
+  9. dopo go_away si chiude in una pausa, non a meta' di una frase;
+ 10. gli errori di fine connessione si riconoscono, e un Gemini muto si dice;
+ 11. un microfono che smette di mandare blocchi si riapre;
+ 12. sotto pythonw le print finiscono in un file.
+
+Uso:
+    python test_conversazione_lunga.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+# Prima di tutto, e prima di importare main: configurazione, ricordi e
+# diario in una cartella usa e getta. main legge la configurazione gia'
+# all'import (LINGUA_ASCOLTO), e _build_config apre memoria e diario: senza
+# questo si aprirebbero quelli veri (e con la memoria la nota nel vault).
+import config as _config_vero  # noqa: E402
+
+_PROVE = Path(tempfile.mkdtemp(prefix="void-conversazione-"))
+(_PROVE / "config").mkdir()
+_config_vero._CONFIG_PATH = _PROVE / "config" / "api_keys.json"
+_config_vero._dimentica_cache()
+
+import memory_db as _memory_db  # noqa: E402
+
+_memory_db._shared_db = _memory_db.MemoryDB(_PROVE / "memoria_prova.db")
+
+import core.diario as _diario  # noqa: E402
+
+_diario._diario = _diario.Diario(_PROVE / "diario_prova.db")
+
+from core import registro_tool as _RT  # noqa: E402
+
+_RT._registro = _RT.RegistroTool(_PROVE / "registro_prova.db")
+
+from google.genai import types as T  # noqa: E402
+
+import core.console as C  # noqa: E402
+import main as M  # noqa: E402
+
+C.assicura_utf8()
+
+ok = fail = 0
+
+
+def check(label: str, cond: bool, extra: str = "") -> None:
+    global ok, fail
+    if cond:
+        ok += 1
+        print(f"  OK   {label} {extra}".rstrip())
+    else:
+        fail += 1
+        print(f"  FAIL {label} {extra}".rstrip())
+
+
+# ── Controfigure ─────────────────────────────────────────────────────────
+
+
+class _UI:
+    muted = False
+
+    def __init__(self) -> None:
+        self.stati: list[str] = []
+        self.righe: list[str] = []
+
+    def set_state(self, s: str) -> None:
+        self.stati.append(s)
+
+    def write_log(self, t: str) -> None:
+        self.righe.append(t)
+
+    def silence_voice(self) -> None: ...
+
+    def show_content(self, *_a) -> None: ...  # type: ignore[no-untyped-def]
+
+    def wake_ack(self) -> None: ...
+
+
+class _Richiamo:
+    last_wake_at = 0.0
+
+    def reset(self) -> None: ...
+
+
+class _Sentinella:
+    def inizio_risposta(self, _t: float) -> None: ...
+
+    def fine_risposta(self) -> None: ...
+
+
+def nuovo_void() -> Any:
+    """Un VoidLive senza __init__ (che caricherebbe vosk e chiamerebbe Spotify).
+
+    Va costruito dentro il ciclo asyncio che lo usa: le code si legano al
+    primo ciclo che le tocca.
+    """
+    v = M.VoidLive.__new__(M.VoidLive)
+    v.ui = _UI()  # type: ignore[assignment]
+    v.session = None
+    v._speaking_lock = threading.Lock()
+    v._is_speaking = False
+    v._sentinella = _Sentinella()  # type: ignore[assignment]
+    v._scanning_active = False
+    v._umano = False
+    v._richiamo_pronto = threading.Event()
+    v._richiamo_pronto.set()
+    v._wake = _Richiamo()  # type: ignore[assignment]
+    v._armed_until = 0.0
+    v._scambio_aperto = False
+    v._recupero_fino = 0.0
+    v._preroll = M.PreRoll(M.SEND_SAMPLE_RATE, block_samples=M.CHUNK_SIZE)
+    v._interrupted = False
+    v._turno_in_corso = False
+    v._attesa_fino = 0.0
+    v._domanda_da = 0.0
+    v._turn_done_event = asyncio.Event()
+    v.audio_in_queue = asyncio.Queue()
+    v.out_queue = asyncio.Queue(maxsize=200)
+    v._ascoltato_ora = ""
+    v._last_user_speech = 0.0
+    v._dashboard = None
+    v._risposta_testo = None
+    v._pending_vision = None
+    v._vision_close_pending = False
+    v._vision_cam_active = False
+    v._vision_busy = False
+    v._vision_last_time = 0.0
+    v._tool_in_volo = set()
+    v._tool_annullati = set()
+    v._annota = lambda *_a: None  # type: ignore[method-assign]
+    v._handle_ripresa = None
+    v._go_away = False
+    v._spegnendo = False
+    v._phone_active = False
+    v._mic_ultimo_blocco = 0.0
+    v._auto_step_count = 0
+    v._autonomous_context = False
+    return v
+
+
+class _Sessione:
+    """Manda i messaggi in ordine (un float e' una pausa) e annota cosa riceve."""
+
+    def __init__(self, messaggi: list | None = None, rotta: bool = False) -> None:
+        self._msg = list(messaggi or [])
+        self.rotta = rotta
+        self.risposte: list[list[str]] = []
+        self.testi: list[str] = []
+        self.chiusa = False
+
+    async def receive(self):  # type: ignore[no-untyped-def]
+        while self._msg:
+            m = self._msg.pop(0)
+            if isinstance(m, float):
+                await asyncio.sleep(m)
+                continue
+            yield m
+        await asyncio.sleep(3600)
+
+    async def send_tool_response(self, function_responses):  # type: ignore[no-untyped-def]
+        if self.rotta:
+            raise ConnectionError("connessione morta")
+        self.risposte.append([r.id for r in function_responses])
+
+    async def send_realtime_input(self, text: str = "", **_k) -> None:  # type: ignore[no-untyped-def]
+        if self.rotta:
+            raise ConnectionError("connessione morta")
+        self.testi.append(text)
+
+    async def close(self) -> None:
+        self.chiusa = True
+
+
+def voce(tipo: T.VoiceActivityType) -> T.LiveServerMessage:
+    return T.LiveServerMessage(voice_activity=T.VoiceActivity(voice_activity_type=tipo))
+
+
+INIZIO = voce(T.VoiceActivityType.ACTIVITY_START)
+FINE = voce(T.VoiceActivityType.ACTIVITY_END)
+FINE_TURNO = T.LiveServerMessage(server_content=T.LiveServerContent(turn_complete=True))
+
+
+def audio(n: int = 1) -> T.LiveServerMessage:
+    """n blocchi da 50 ms di voce (2400 byte l'uno, come li taglia _receive_audio)."""
+    return T.LiveServerMessage(server_content=T.LiveServerContent(model_turn=T.Content(parts=[
+        T.Part(inline_data=T.Blob(data=b"\x10\x00" * 1200 * n, mime_type="audio/pcm;rate=24000"))])))
+
+
+def chiamata(i: str, nome: str = "system_status") -> T.LiveServerMessage:
+    return T.LiveServerMessage(tool_call=T.LiveServerToolCall(
+        function_calls=[T.FunctionCall(id=i, name=nome, args={})]))
+
+
+async def _per(coro, secondi: float) -> None:  # type: ignore[no-untyped-def]
+    try:
+        await asyncio.wait_for(coro, timeout=secondi)
+    except TimeoutError:
+        pass
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n1. Configurazione della sessione")
+# ══════════════════════════════════════════════════════════════════════
+
+
+class _PonteFinto:
+    declarations: list = []
+    tool_names: set = set()
+
+
+vc = M.VoidLive.__new__(M.VoidLive)
+vc._handle_ripresa = None
+vc._vocab_cache = ""
+vc._memory_bridge = _PonteFinto()  # type: ignore[assignment]
+cfg = M.VoidLive._build_config(vc)
+comp = cfg.context_window_compression
+check("la compressione del contesto e' accesa",
+      comp is not None and comp.sliding_window is not None)
+check("con il tetto e l'obiettivo scelti, e l'obiettivo sotto il tetto",
+      comp is not None and comp.trigger_tokens == M.CONTESTO_MASSIMO_TOKEN
+      and comp.sliding_window is not None and comp.sliding_window.target_tokens == M.CONTESTO_DOPO_TOKEN
+      and M.CONTESTO_DOPO_TOKEN < M.CONTESTO_MASSIMO_TOKEN,
+      f"({M.CONTESTO_MASSIMO_TOKEN} -> {M.CONTESTO_DOPO_TOKEN})")
+check("il tetto sta sopra il prompt da solo (18 000 gettoni misurati), con margine",
+      M.CONTESTO_DOPO_TOKEN >= 25_000)
+trascr = cfg.input_audio_transcription
+check("la trascrizione e' in italiano, non a indovinare",
+      trascr is not None and trascr.language_codes == ["it-IT"], str(trascr))
+check("la ripresa della sessione c'e' ancora", cfg.session_resumption is not None)
+
+_config_vero.salva_impostazioni({"lingua_ascolto": ""})
+check("lingua_ascolto vuota torna al riconoscimento automatico", M._lingua_ascolto() == [])
+_config_vero.salva_impostazioni({"lingua_ascolto": "en-US"})
+check("e si puo' cambiare lingua", M._lingua_ascolto() == ["en-US"])
+_config_vero.salva_impostazioni({"lingua_ascolto": "it-IT"})
+
+spegni = next(d for d in M.TOOL_DECLARATIONS if d["name"] == "shutdown_void")
+desc = str(spegni["description"]).lower()
+check("spegnersi solo se lo si chiede esplicitamente", "only" in desc and "explicitly" in desc)
+check("e 'grazie' non e' una richiesta di spegnimento",
+      "'grazie'" in desc and "'no grazie'" in desc and "not a shutdown request" in desc)
+check("dire addio non basta piu'", "say goodbye" not in desc)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n2. La finestra d'ascolto non scade mentre V.O.I.D. lavora")
+# ══════════════════════════════════════════════════════════════════════
+_finestra_vera = M.LISTEN_WINDOW_S
+M.LISTEN_WINDOW_S = 0.3
+
+
+async def _scambio_con_strumento() -> dict[str, bool]:
+    v = nuovo_void()
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 0.3          # la finestra scade fra 0,3 s
+    # L'utente parla per mezzo secondo, poi Gemini chiama uno strumento che
+    # lavora un secondo, e solo allora risponde.
+    v.session = _Sessione([INIZIO, 0.5, FINE, 0.4, chiamata("t1"), 1.5, FINE_TURNO])
+
+    async def _strumento(fc):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(1.0)
+        return T.FunctionResponse(id=fc.id, name=fc.name, response={"result": "fatto"})
+    v._tool_in_corsia = _strumento  # type: ignore[method-assign]
+
+    esito: dict[str, bool] = {}
+    ricevi = asyncio.create_task(v._receive_audio())
+    guarda = asyncio.create_task(v._watch_listen_window())
+    await asyncio.sleep(2.2)                             # strumento finito, risposta non ancora
+    esito["aperto_mentre_lavora"] = v._scambio_aperto and v._armed_until > 0
+    await asyncio.sleep(0.4)                             # turn_complete arrivato
+    esito["turno_chiude_l_attesa"] = v._attesa_fino == 0.0
+    v._riapri_dopo_risposta()                            # come a fine frase, da _play_audio
+    await asyncio.sleep(1.0)
+    esito["poi_scade_come_sempre"] = not v._scambio_aperto and v.ui.stati[-1:] == ["DORMANT"]
+    ricevi.cancel()
+    guarda.cancel()
+    return esito
+
+e = asyncio.run(_scambio_con_strumento())
+check("la finestra non scade mentre l'utente parla e lo strumento lavora",
+      e["aperto_mentre_lavora"], "(finestra da 0,3 s, risposta dopo 2,6 s)")
+check("il turn_complete chiude l'attesa", e["turno_chiude_l_attesa"])
+check("dopo la risposta la finestra scade come prima", e["poi_scade_come_sempre"])
+
+
+async def _niente() -> bool:
+    v = nuovo_void()
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 0.3
+    guarda = asyncio.create_task(v._watch_listen_window())
+    await asyncio.sleep(1.0)
+    guarda.cancel()
+    return not v._scambio_aperto
+
+check("quando non succede niente la finestra scade in tempo", asyncio.run(_niente()))
+
+
+async def _televisione() -> bool:
+    """Gemini sente "qualcuno" parlare e non finisce mai: la TV accesa."""
+    v = nuovo_void()
+    v.ATTESA_PARLATO_S = 0.6
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 0.3
+    v.session = _Sessione([INIZIO])
+    ricevi = asyncio.create_task(v._receive_audio())
+    guarda = asyncio.create_task(v._watch_listen_window())
+    await asyncio.sleep(1.5)
+    ricevi.cancel()
+    guarda.cancel()
+    return not v._scambio_aperto
+
+check("una voce che non finisce mai non tiene aperto per sempre", asyncio.run(_televisione()))
+M.LISTEN_WINDOW_S = _finestra_vera
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n3. L'HUD dice IN ASCOLTO solo quando ascolta")
+# ══════════════════════════════════════════════════════════════════════
+
+
+async def _stati() -> dict[str, str]:
+    v = nuovo_void()
+    esiti: dict[str, str] = {}
+    v._is_speaking = True
+    v.set_speaking(False)
+    esiti["dormiente"] = v.ui.stati[-1]
+    v._armed_until = time.monotonic() + 5
+    v.set_speaking(False)
+    esiti["sveglio"] = v.ui.stati[-1]
+    v._armed_until = 0.0
+    v._wake = None
+    v.set_speaking(False)
+    esiti["senza_richiamo"] = v.ui.stati[-1]
+    v._wake = _Richiamo()  # type: ignore[assignment]
+    v._richiamo_pronto.clear()
+    v.set_speaking(False)
+    esiti["richiamo_in_caricamento"] = v.ui.stati[-1]
+    return esiti
+
+s = asyncio.run(_stati())
+check("finita una frase da dormiente, l'HUD dice DORMIENTE", s["dormiente"] == "DORMANT", s["dormiente"])
+check("dentro uno scambio dice IN ASCOLTO", s["sveglio"] == "LISTENING", s["sveglio"])
+check("senza richiamo (sempre in ascolto) dice IN ASCOLTO", s["senza_richiamo"] == "LISTENING")
+check("col richiamo ancora in caricamento dice DORMIENTE", s["richiamo_in_caricamento"] == "DORMANT")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n4. Una connessione nuova non chiude lo scambio aperto")
+# ══════════════════════════════════════════════════════════════════════
+
+
+async def _connessioni() -> dict[str, object]:
+    esiti: dict[str, object] = {}
+    v = nuovo_void()
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 0.1              # stava per scadere
+    v._interrupted = True
+    v._apri_connessione(ripresa=True, silenziosa=True)
+    esiti["ascolta"] = v._is_armed()
+    esiti["finestra"] = v._armed_until - time.monotonic()
+    esiti["stato"] = v.ui.stati[-1]
+    esiti["zitto"] = not any("online" in r for r in v.ui.righe)
+    esiti["interruzione_azzerata"] = v._interrupted is False
+
+    w = nuovo_void()
+    w._armed_until = time.monotonic() + 3                 # non in uno scambio
+    w._apri_connessione(ripresa=False, silenziosa=False)
+    esiti["dorme"] = not w._is_armed()
+    esiti["stato_dorme"] = w.ui.stati[-1]
+    esiti["online_detto"] = any("online" in r for r in w.ui.righe)
+
+    p = nuovo_void()
+    p._is_speaking = True
+    p._apri_connessione(ripresa=True, silenziosa=True)
+    esiti["parla_resta"] = p.ui.stati == []
+    return esiti
+
+c = asyncio.run(_connessioni())
+check("uno scambio aperto resta aperto dopo il ricollegamento", c["ascolta"] is True)
+check("con una finestra intera davanti", float(c["finestra"]) > M.LISTEN_WINDOW_S - 0.1,  # type: ignore[arg-type]
+      f"({float(c['finestra']):.1f} s)")  # type: ignore[arg-type]
+check("e l'HUD lo dice", c["stato"] == "LISTENING", str(c["stato"]))
+check("un ricollegamento normale non scrive 'online' nell'HUD", c["zitto"] is True)
+check("un'interruzione della connessione di prima non passa a quella nuova", c["interruzione_azzerata"] is True)
+check("fuori da uno scambio resta dormiente", c["dorme"] is True)
+check("e l'HUD dice DORMIENTE, non IN ASCOLTO", c["stato_dorme"] == "DORMANT", str(c["stato_dorme"]))
+check("dopo un guasto 'online' si dice ancora", c["online_detto"] is True)
+check("se sta finendo una frase, l'HUD resta su SPEAKING", c["parla_resta"] is True)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n5. La voce sopravvive alla connessione")
+# ══════════════════════════════════════════════════════════════════════
+
+
+class _Uscita:
+    aperte = 0
+    scritti: list[bytes] = []
+    rompi_una_volta = False
+
+    def __init__(self, **_k) -> None:  # type: ignore[no-untyped-def]
+        type(self).aperte += 1
+
+    def start(self) -> None: ...
+
+    def write(self, b: bytes) -> None:
+        if type(self).rompi_una_volta:
+            type(self).rompi_una_volta = False
+            raise OSError("cuffia staccata")
+        type(self).scritti.append(b)
+        time.sleep(0.005)
+
+    def stop(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+_uscita_vera = M.sd.RawOutputStream
+M.sd.RawOutputStream = _Uscita  # type: ignore[assignment,misc]
+
+
+async def _voce_attraverso_la_chiusura() -> dict[str, object]:
+    v = nuovo_void()
+    v._uscita_audio = ThreadPoolExecutor(max_workers=1)
+    v._send_voice_envelope = lambda _c: None  # type: ignore[method-assign]
+    riaperture: list[float] = []
+    v._riapri_dopo_risposta = lambda: riaperture.append(time.monotonic())  # type: ignore[method-assign]
+    for _ in range(5):
+        v.audio_in_queue.put_nowait(b"\x10\x00" * 1200)
+    suona = asyncio.create_task(v._play_audio())
+    await asyncio.sleep(0.02)
+    v._chiudi_connessione()          # la connessione muore a meta' frase
+    await asyncio.sleep(0.6)
+    esiti: dict[str, object] = {
+        "scritti": len(_Uscita.scritti),
+        "non_parla": v._is_speaking is False,
+        "riaperto": bool(riaperture),
+    }
+    # La connessione nuova manda la sua risposta: la stessa voce la dice.
+    v.audio_in_queue.put_nowait(b"\x20\x00" * 1200)
+    v._turn_done_event.set()
+    await asyncio.sleep(0.4)
+    esiti["dopo"] = len(_Uscita.scritti)
+    esiti["viva"] = not suona.done()
+    # Una cuffia staccata: l'uscita si riapre e la voce continua.
+    _Uscita.rompi_una_volta = True
+    v.audio_in_queue.put_nowait(b"\x30\x00" * 1200)
+    v.audio_in_queue.put_nowait(b"\x40\x00" * 1200)
+    await asyncio.sleep(1.6)
+    esiti["aperte"] = _Uscita.aperte
+    esiti["dopo_guasto"] = _Uscita.scritti[-1:] == [b"\x40\x00" * 1200]
+    suona.cancel()
+    v._uscita_audio.shutdown(wait=False)
+    return esiti
+
+try:
+    p = asyncio.run(_voce_attraverso_la_chiusura())
+finally:
+    M.sd.RawOutputStream = _uscita_vera  # type: ignore[assignment,misc]
+check("la frase gia' arrivata si dice fino in fondo", p["scritti"] == 5, str(p["scritti"]))
+check("e poi V.O.I.D. non resta 'sta parlando' (col microfono chiuso)", p["non_parla"] is True)
+check("e la finestra si riapre come a fine frase", p["riaperto"] is True)
+check("la stessa voce dice la risposta della connessione nuova", p["dopo"] == 6 and p["viva"] is True)
+check("un'uscita audio rotta si riapre", p["aperte"] == 2, str(p["aperte"]))
+check("e la voce riprende", p["dopo_guasto"] is True)
+
+
+async def _chiusura_a_meta_turno() -> tuple[bool, bool]:
+    """Gemini si era fermato a meta' turno (coda vuota, nessun turn_complete)."""
+    v = nuovo_void()
+    v._uscita_audio = ThreadPoolExecutor(max_workers=1)
+    v._send_voice_envelope = lambda _c: None  # type: ignore[method-assign]
+    v._riapri_dopo_risposta = lambda: None  # type: ignore[method-assign]
+    suona = asyncio.create_task(v._play_audio())
+    v.audio_in_queue.put_nowait(b"\x10\x00" * 1200)
+    await asyncio.sleep(0.4)
+    prima = v._is_speaking          # senza turn_complete resta alzato: e' giusto
+    v._chiudi_connessione()
+    await asyncio.sleep(0.4)
+    suona.cancel()
+    v._uscita_audio.shutdown(wait=False)
+    return prima, v._is_speaking
+
+M.sd.RawOutputStream = _Uscita  # type: ignore[assignment,misc]
+try:
+    prima, dopo = asyncio.run(_chiusura_a_meta_turno())
+finally:
+    M.sd.RawOutputStream = _uscita_vera  # type: ignore[assignment,misc]
+check("una connessione chiusa a meta' turno non lascia V.O.I.D. 'sta parlando'",
+      prima is True and dopo is False, f"(prima {prima}, dopo {dopo})")
+
+
+async def _chiusura_a_riposo() -> list[str]:
+    v = nuovo_void()
+    v._chiudi_connessione()
+    return v.ui.stati
+
+check("a riposo la chiusura rimette l'HUD com'e' davvero", asyncio.run(_chiusura_a_riposo()) == ["DORMANT"])
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n6. Esc su una frase gia' generata non butta la risposta dopo")
+# ══════════════════════════════════════════════════════════════════════
+
+
+async def _esc(durante: bool) -> tuple[int, bool]:
+    v = nuovo_void()
+    if durante:
+        # Esc mentre Gemini sta ancora mandando: il resto si scarta, fino
+        # al turn_complete; la risposta dopo si sente.
+        v.session = _Sessione([audio(), 0.3, audio(), 0.1, FINE_TURNO, 0.2, audio(2), FINE_TURNO])
+        ricevi = asyncio.create_task(v._receive_audio())
+        await asyncio.sleep(0.1)
+    else:
+        # Frase tutta arrivata (turn_complete), ancora in coda: Esc.
+        v.session = _Sessione([audio(3), FINE_TURNO, 0.3, audio(2), FINE_TURNO])
+        ricevi = asyncio.create_task(v._receive_audio())
+        await asyncio.sleep(0.1)
+    v.interrupt()
+    await asyncio.sleep(0.7)
+    ricevi.cancel()
+    return v.audio_in_queue.qsize(), v._interrupted
+
+n, bandiera = asyncio.run(_esc(durante=False))
+check("Esc a turno chiuso: la risposta dopo arriva intera", n == 2 and not bandiera, f"({n} blocchi)")
+n, bandiera = asyncio.run(_esc(durante=True))
+check("Esc a turno aperto: il resto si scarta, la risposta dopo si sente", n == 2 and not bandiera,
+      f"({n} blocchi)")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n7. Uno strumento finito dopo il ricollegamento")
+# ══════════════════════════════════════════════════════════════════════
+METEO = T.FunctionCall(id="m1", name="weather_report", args={"city": "Roma"})
+
+
+async def _strumento_lento(fc):  # type: ignore[no-untyped-def]
+    await asyncio.sleep(0.2)
+    if fc.name == "save_memory":
+        return T.FunctionResponse(id=fc.id, name=fc.name, response={"result": "ok", "silent": True})
+    return T.FunctionResponse(id=fc.id, name=fc.name, response={"result": "Roma: 23 gradi, sereno"})
+
+
+async def _dopo_il_cambio() -> tuple[_Sessione, _Sessione]:
+    v = nuovo_void()
+    vecchia, nuova = _Sessione(), _Sessione()
+    v.session = vecchia
+    v._tool_in_corsia = _strumento_lento  # type: ignore[method-assign]
+    lavoro = asyncio.create_task(v._rispondi_ai_tool(vecchia, [METEO]))
+    await asyncio.sleep(0.05)
+    v.session = None                 # la connessione si sta riaprendo
+    await asyncio.sleep(0.4)
+    v.session = nuova
+    await lavoro
+    return vecchia, nuova
+
+vecchia, nuova = asyncio.run(_dopo_il_cambio())
+check("alla connessione vecchia non si risponde", vecchia.risposte == [])
+check("la connessione nuova riceve il risultato, come testo [RISULTATO]",
+      len(nuova.testi) == 1 and nuova.testi[0].startswith("[RISULTATO]"), str(nuova.testi)[:120])
+check("con lo strumento, la richiesta e l'esito",
+      bool(nuova.testi) and "weather_report" in nuova.testi[0] and "Roma" in nuova.testi[0]
+      and "23 gradi" in nuova.testi[0])
+
+
+async def _connessione_morta() -> _Sessione:
+    v = nuovo_void()
+    morente, nuova = _Sessione(rotta=True), _Sessione()
+    v.session = morente
+    v._tool_in_corsia = _strumento_lento  # type: ignore[method-assign]
+    lavoro = asyncio.create_task(v._rispondi_ai_tool(morente, [METEO]))
+    await asyncio.sleep(0.5)
+    v.session = nuova
+    await lavoro
+    return nuova
+
+nuova = asyncio.run(_connessione_morta())
+check("se la risposta non parte, va alla connessione dopo",
+      len(nuova.testi) == 1 and "23 gradi" in nuova.testi[0], str(nuova.testi)[:120])
+
+
+async def _silenziosa() -> _Sessione:
+    v = nuovo_void()
+    nuova = _Sessione()
+    v.session = _Sessione()
+    v._tool_in_corsia = _strumento_lento  # type: ignore[method-assign]
+    lavoro = asyncio.create_task(v._rispondi_ai_tool(v.session, [
+        T.FunctionCall(id="s1", name="save_memory", args={"key": "k", "value": "v"})]))
+    await asyncio.sleep(0.05)
+    v.session = nuova
+    await lavoro
+    return nuova
+
+check("un salvataggio silenzioso non diventa un messaggio", asyncio.run(_silenziosa()).testi == [])
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n8. I messaggi di sottofondo aspettano la connessione")
+# ══════════════════════════════════════════════════════════════════════
+
+
+async def _messaggi() -> dict[str, object]:
+    esiti: dict[str, object] = {}
+    v = nuovo_void()
+    arriva = _Sessione()
+
+    async def _dopo() -> None:
+        await asyncio.sleep(0.3)
+        v.session = arriva
+    asyncio.get_running_loop().create_task(_dopo())
+    esiti["consegnato"] = await v._manda_al_modello("[COMPITI] fatti", "compiti", attesa_s=2.0)
+    esiti["testi"] = list(arriva.testi)
+
+    w = nuovo_void()
+    t0 = time.monotonic()
+    esiti["perso"] = await w._manda_al_modello("[TIMER] suona", "timer", attesa_s=0.3)
+    esiti["attesa"] = time.monotonic() - t0
+    return esiti
+
+m = asyncio.run(_messaggi())
+check("un risultato a connessione in cambio arriva a quella nuova",
+      m["consegnato"] is True and m["testi"] == ["[COMPITI] fatti"], str(m["testi"]))
+check("senza connessione per troppo tempo si rinuncia, dicendolo",
+      m["perso"] is False and float(m["attesa"]) < 1.0)  # type: ignore[arg-type]
+
+righe_main = Path(M.__file__).read_text(encoding="utf-8").splitlines()
+for etichetta in ("[COMPITI]", "[STUDIO]", "[RIASSUNTO]", "[ANALITICHE]", "[TIMER]"):
+    i = next((k for k, r in enumerate(righe_main) if f'f"{etichetta}' in r), -1)
+    # La chiamata puo' stare sulla riga del messaggio o su quella sopra.
+    intorno = " ".join(righe_main[max(0, i - 1):i + 1]) if i >= 0 else ""
+    check(f"{etichetta} passa da _manda_al_modello", "_manda_al_modello" in intorno)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n9. Dopo go_away si chiude in una pausa")
+# ══════════════════════════════════════════════════════════════════════
+check("'50s' sono 50 secondi", M._secondi("50s") == 50.0)
+check("'1.5s' sono 1,5 secondi", M._secondi("1.5s") == 1.5)
+check("una durata che non si legge vale 30 secondi", M._secondi(None) == 30.0 and M._secondi("?") == 30.0)
+
+
+async def _go_away() -> dict[str, bool]:
+    esiti: dict[str, bool] = {}
+    v = nuovo_void()
+    s = _Sessione()
+    v.session = s
+    v._is_speaking = True
+    chiudi = asyncio.create_task(v._chiudi_quando_libero(s, 30.0))
+    await asyncio.sleep(0.4)
+    esiti["aspetta_la_frase"] = not s.chiusa
+    v._is_speaking = False
+    await asyncio.sleep(0.4)
+    esiti["chiude_in_pausa"] = s.chiusa
+    await chiudi
+
+    w = nuovo_void()
+    s2 = _Sessione()
+    w.session = s2
+    w._is_speaking = True                         # non smette mai
+    t0 = time.monotonic()
+    await w._chiudi_quando_libero(s2, w.MARGINE_GO_AWAY_S + 0.3)
+    esiti["alla_scadenza_comunque"] = s2.chiusa and time.monotonic() - t0 < 1.0
+
+    x = nuovo_void()
+    s3 = _Sessione()
+    x.session = _Sessione()                       # e' gia' un'altra
+    await x._chiudi_quando_libero(s3, 1.0)
+    esiti["non_chiude_quella_nuova"] = not s3.chiusa and not x.session.chiusa  # type: ignore[union-attr]
+    return esiti
+
+g = asyncio.run(_go_away())
+check("non chiude a meta' di una frase", g["aspetta_la_frase"])
+check("chiude appena V.O.I.D. ha finito", g["chiude_in_pausa"])
+check("e comunque prima che chiuda il server", g["alla_scadenza_comunque"])
+check("una connessione gia' sostituita non si tocca", g["non_chiude_quella_nuova"])
+
+
+async def _rinnovo(sveglio: bool, parla: bool) -> tuple[bool, bool]:
+    """Nessun audio da RINNOVO_A_RIPOSO_S: la si rinnova, ma solo a riposo."""
+    v = nuovo_void()
+    v.RINNOVO_A_RIPOSO_S = 0.3
+    v._ultimo_audio_inviato = time.monotonic()
+    v._armed_until = time.monotonic() + 30 if sveglio else 0.0
+    v._is_speaking = parla
+    s = _Sessione()
+    v.session = s
+    rinnova = asyncio.create_task(v._rinnova_a_riposo(s))
+    await asyncio.sleep(1.6)
+    rinnova.cancel()
+    return s.chiusa, v._go_away
+
+chiusa, voluta = asyncio.run(_rinnovo(sveglio=False, parla=False))
+check("da dormiente e ferma, la connessione si rinnova prima che la chiuda il server", chiusa)
+check("e conta come fine voluta: si riapre subito, in silenzio", voluta)
+check("dentro uno scambio non si rinnova", not asyncio.run(_rinnovo(sveglio=True, parla=False))[0])
+check("mentre V.O.I.D. parla non si rinnova", not asyncio.run(_rinnovo(sveglio=False, parla=True))[0])
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n10. Fine connessione, quota, e un Gemini che tace")
+# ══════════════════════════════════════════════════════════════════════
+visti = [
+    "ConnectionClosedError: received 1008 (policy violation) The operation was aborted.; "
+    "then sent 1008 (policy violation) The operation was aborted.",
+    "APIError: 1008 None. The operation was aborted.",
+    "APIError: 1008 None. Connection aborted because the client failed to close the connection "
+    "after receiving a GoAway signal",
+    "APIError: 1000 None. ",
+]
+check("le chiusure di fine vita misurate si riconoscono tutte", all(M._chiusura_normale(t) for t in visti))
+quota = "APIError: 1011 None. You exceeded your current quota, please check your plan and billing details."
+check("la quota finita si riconosce", M._quota_finita(quota))
+check("e non passa per una fine normale", not M._chiusura_normale(quota))
+check("un guasto vero non passa per una fine normale",
+      not M._chiusura_normale("APIError: 1007 API key not valid"))
+gruppo = BaseExceptionGroup("unhandled errors in a TaskGroup", [ValueError("uno"), KeyError("due")])
+testo = M._testo_errore(gruppo)
+check("dentro un gruppo del TaskGroup si legge l'errore vero",
+      "ValueError: uno" in testo and "KeyError" in testo and "TaskGroup" not in testo, testo)
+
+
+async def _tace() -> dict[str, object]:
+    v = nuovo_void()
+    v.SILENZIO_SOSPETTO_S = 0.4
+    v.session = _Sessione([FINE])            # l'utente ha finito, e poi niente
+    ricevi = asyncio.create_task(v._receive_audio())
+    guarda = asyncio.create_task(v._watch_listen_window())
+    await asyncio.sleep(1.4)
+    righe = [r for r in v.ui.righe if "non risponde" in r]
+
+    w = nuovo_void()
+    w.SILENZIO_SOSPETTO_S = 0.4
+    w.session = _Sessione([FINE, 0.1, audio(), FINE_TURNO])
+    ricevi2 = asyncio.create_task(w._receive_audio())
+    guarda2 = asyncio.create_task(w._watch_listen_window())
+    await asyncio.sleep(1.4)
+    for t in (ricevi, guarda, ricevi2, guarda2):
+        t.cancel()
+    return {"avvisi": len(righe), "falsi": [r for r in w.ui.righe if "non risponde" in r]}
+
+t = asyncio.run(_tace())
+check("se Gemini tace dopo una domanda, l'HUD lo dice (una volta)", t["avvisi"] == 1, str(t["avvisi"]))
+check("se risponde, non si dice niente", t["falsi"] == [])
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n11. Il microfono che smette di mandare blocchi si riapre")
+# ══════════════════════════════════════════════════════════════════════
+
+
+class _Mic:
+    aperture = 0
+    vivo = False
+    rotto = False
+
+    def __init__(self, callback=None, **_k) -> None:  # type: ignore[no-untyped-def]
+        type(self).aperture += 1
+        if type(self).rotto:
+            raise OSError("nessun dispositivo")
+        self._cb: Any = callback
+        self._basta = threading.Event()
+
+    def __enter__(self):  # type: ignore[no-untyped-def]
+        if type(self).vivo:
+            threading.Thread(target=self._scorri, daemon=True).start()
+        return self
+
+    def _scorri(self) -> None:
+        import numpy as np
+        blocco = np.zeros((512, 1), dtype=np.int16)
+        while not self._basta.is_set():
+            self._cb(blocco, 512, None, None)
+            time.sleep(0.032)
+
+    def __exit__(self, *_a) -> bool:  # type: ignore[no-untyped-def]
+        self._basta.set()
+        return False
+
+
+_mic_vero = M.sd.InputStream
+M.sd.InputStream = _Mic  # type: ignore[assignment,misc]
+
+
+async def _microfono(vivo: bool, rotto: bool, secondi: float) -> int:
+    _Mic.aperture, _Mic.vivo, _Mic.rotto = 0, vivo, rotto
+    v = nuovo_void()
+    v.MIC_MUTO_S = 0.3
+    v.ui.muted = True              # i blocchi arrivano e si scartano: conta solo che arrivino
+    ascolta = asyncio.create_task(v._listen_audio())
+    await asyncio.sleep(secondi)
+    ascolta.cancel()
+    await asyncio.sleep(0.05)
+    return _Mic.aperture
+
+try:
+    muto = asyncio.run(_microfono(vivo=False, rotto=False, secondi=2.2))
+    vivo = asyncio.run(_microfono(vivo=True, rotto=False, secondi=1.5))
+    rotto = asyncio.run(_microfono(vivo=False, rotto=True, secondi=1.5))
+finally:
+    M.sd.InputStream = _mic_vero  # type: ignore[assignment,misc]
+check("un microfono che non manda niente si riapre", muto >= 2, f"({muto} aperture)")
+check("uno che funziona si apre una volta sola", vivo == 1, f"({vivo} aperture)")
+check("uno che non si apre si riprova, invece di arrendersi per sempre", rotto >= 2, f"({rotto} aperture)")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n12. Sotto pythonw le print vanno in un file")
+# ══════════════════════════════════════════════════════════════════════
+registro = _PROVE / "logs" / "void.log"
+check("con una console vera non si apre nessun file",
+      C.registro_se_senza_console(registro) is None and not registro.exists())
+
+_out, _err = sys.stdout, sys.stderr
+sys.stdout = None  # type: ignore[assignment]
+sys.stderr = None  # type: ignore[assignment]
+try:
+    aperto = C.registro_se_senza_console(registro)
+    print("[VOID] riga di prova")
+    print("errore di prova", file=sys.stderr)
+    finto: Any = sys.stdout
+finally:
+    sys.stdout, sys.stderr = _out, _err
+finto.close()
+contenuto = registro.read_text(encoding="utf-8")
+check("senza console le print finiscono nel registro",
+      aperto == registro and "riga di prova" in contenuto and "errore di prova" in contenuto)
+
+registro.write_text("x" * (C.REGISTRO_MASSIMO_BYTE + 10), encoding="utf-8")
+sys.stdout = None  # type: ignore[assignment]
+try:
+    C.registro_se_senza_console(registro)
+    finto = sys.stdout
+finally:
+    sys.stdout = _out
+finto.close()
+vecchio = registro.with_name("void.log.1")
+check("un registro troppo grande passa a .1 e si ricomincia",
+      vecchio.exists() and registro.stat().st_size < 1000, f"({registro.stat().st_size} byte)")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print(f"\n{ok} superati, {fail} falliti")
+sys.exit(1 if fail else 0)
