@@ -458,5 +458,37 @@ for _ in range(20):
 medio = (_t.perf_counter() - _t0) / 20 * 1000
 check("uno scatto costa pochissimo", medio < 1.5, f"({medio:.2f} ms, era 3.26)")
 
+print("--- 17. la CPU da un campione condiviso, senza fermarsi ---")
+# system_status si fermava 0,2 s a ogni chiamata (interval=0.2), e il
+# campione di psutil e' per thread: da un thread nuovo del pool usciva 0.0.
+import collections as _col  # noqa: E402
+import threading as _th  # noqa: E402
+
+_Tempi = _col.namedtuple("_Tempi", "user system idle")
+check("il conto e' quello di psutil: tutto meno il riposo",
+      SM._occupata(_Tempi(10, 5, 85), _Tempi(20, 10, 110)) == 37.5)
+check("fra due campioni uguali non inventa un carico",
+      SM._occupata(_Tempi(1, 1, 1), _Tempi(1, 1, 1)) == 0.0)
+
+SM.get_system_status()                         # sensori e campione, come il pannello
+_t.sleep(0.5)                                  # il pannello gira ogni 2 s
+_t0 = _t.perf_counter()
+SM.get_system_status()
+_ms = (_t.perf_counter() - _t0) * 1000
+check("system_status con un campione fresco non aspetta", _ms < 50, f"({_ms:.1f} ms, erano 200)")
+
+_t.sleep(SM.CAMPIONE_MIN_S + 0.05)            # abbastanza per un campione nuovo
+_campione_prima = SM._campione_cpu
+_esiti: list[float] = []
+_filo = _th.Thread(target=lambda: _esiti.append(SM.cpu_adesso()))
+_filo.start()
+_filo.join()
+check("un thread nuovo legge dal campione di tutti", bool(_esiti) and SM._campione_cpu is not _campione_prima,
+      str(_esiti))
+_t0 = _t.perf_counter()
+_a, _b = SM.cpu_adesso(), SM.cpu_adesso()
+_ms = (_t.perf_counter() - _t0) * 1000
+check("due letture di fila non si aspettano", _ms < 20 and _a == _b, f"({_ms:.1f} ms)")
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

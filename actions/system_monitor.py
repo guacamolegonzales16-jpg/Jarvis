@@ -5,12 +5,66 @@ Zero subprocess calls on all platforms — uses ctypes/pynvml/psutil/wmi only.
 import ctypes
 import platform
 import subprocess
+import threading
 import time
 
 import psutil
 from typing import Any
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
+
+# ── Un campione della CPU, condiviso ─────────────────────────────────────────
+# psutil.cpu_percent(interval=None) confronta con il campione precedente
+# DELLO STESSO THREAD (psutil 7 lo tiene in `_last_cpu_times[tid]`). Qui le
+# letture arrivano da thread sempre diversi (asyncio.to_thread, il pool
+# degli strumenti): un thread mai usato non ha campione e riceve 0.0, uno
+# fermo da mezz'ora riceve la media di mezz'ora. E system_status, per non
+# sbagliare, si fermava 0,2 s a ogni chiamata (interval=0.2): 200 ms esatti
+# su ogni risposta, misurati nel registro degli strumenti.
+#
+# Un campione solo, del processo, con l'ora in cui e' stato preso: il
+# pannello delle metriche lo rinfresca ogni due secondi, e chi legge ha il
+# carico dall'ultimo rinfresco senza aspettare. Solo senza un campione
+# buono (all'avvio, o col pannello fermo) si misura come prima.
+_campione_cpu: tuple[float, Any] | None = None     # (monotonic, psutil.cpu_times())
+_ultima_cpu = 0.0                                   # il carico calcolato con quel campione
+_lucchetto_cpu = threading.Lock()
+CAMPIONE_MIN_S = 0.1     # piu' vicino di cosi' il conto e' rumore
+CAMPIONE_MAX_S = 30.0    # piu' lontano sarebbe una media, non "adesso"
+MISURA_S = 0.2           # la misura di riserva, quella di prima
+
+
+def _occupata(prima: Any, dopo: Any) -> float:
+    """Percentuale di CPU occupata fra due psutil.cpu_times() di sistema.
+
+    Lo stesso conto di psutil: tempo totale trascorso meno quello a riposo.
+    """
+    trascorso = [max(0.0, b - a) for a, b in zip(prima, dopo, strict=True)]
+    totale = sum(trascorso)
+    if totale <= 0:
+        return 0.0
+    riposo = max(0.0, dopo.idle - prima.idle)
+    return round(min(100.0, max(0.0, 100.0 * (totale - riposo) / totale)), 1)
+
+
+def cpu_adesso() -> float:
+    """Il carico della CPU di tutto il sistema, da qualunque thread."""
+    global _campione_cpu, _ultima_cpu
+    with _lucchetto_cpu:
+        campione = _campione_cpu
+        eta = time.monotonic() - campione[0] if campione is not None else -1.0
+        if campione is not None and eta < CAMPIONE_MIN_S:
+            # Appena misurato da un altro: vale ancora, e nessuno aspetta.
+            return _ultima_cpu
+        if campione is None or eta > CAMPIONE_MAX_S:
+            # Sotto il lucchetto apposta: due letture insieme senza campione
+            # ne fanno una sola, e la seconda trova il valore della prima.
+            campione = (time.monotonic(), psutil.cpu_times())
+            time.sleep(MISURA_S)
+        dopo = psutil.cpu_times()
+        _campione_cpu = (time.monotonic(), dopo)
+        _ultima_cpu = _occupata(campione[1], dopo)
+        return _ultima_cpu
 
 DEFAULT_THRESHOLDS = {
     "cpu":  90.0,
@@ -594,13 +648,12 @@ def _adl_recenti() -> tuple[float | None, float | None]:
 def get_metrics_snapshot() -> dict:
     """Le cinque misure del pannello, prese senza far aspettare nessuno.
 
-    Diversa da get_system_status(): quella misura la CPU fermandosi per
-    due decimi di secondo, che va bene una volta ogni tanto ma non ogni
-    paio di secondi dietro a un pannello che si aggiorna. Qui la lettura
-    e' istantanea, riferita all'intervallo dalla chiamata precedente.
+    La CPU e' riferita all'intervallo dalla lettura precedente (vedi
+    cpu_adesso): chiamata ogni due secondi, tiene fresco il campione da cui
+    anche get_system_status() legge senza fermarsi.
     """
     try:
-        cpu = psutil.cpu_percent(interval=None)
+        cpu = cpu_adesso()
         ram = psutil.virtual_memory().percent
     except Exception:
         cpu = ram = 0.0
@@ -616,7 +669,7 @@ def get_metrics_snapshot() -> dict:
 
 def get_system_status() -> dict:
     """Snapshot of current system metrics for the system_status tool."""
-    cpu = psutil.cpu_percent(interval=0.2)
+    cpu = cpu_adesso()
     ram = psutil.virtual_memory()
     
     # Forza la lettura della temperatura usando la nostra funzione
@@ -663,7 +716,7 @@ class SystemMonitor:
 
     def check(self) -> str | None:
         try:
-            cpu  = psutil.cpu_percent(interval=None)
+            cpu  = cpu_adesso()
             ram  = psutil.virtual_memory().percent
             temp = _get_cpu_temp()
             gpu  = _get_gpu_usage()
@@ -717,7 +770,7 @@ class SystemMonitor:
 def get_detailed_diagnostics() -> str:
     """ Raccoglie i dati correnti del sistema e restituisce un report testuale per l'IA. """
     # 1. Recupero dati CPU e RAM
-    cpu_usage = psutil.cpu_percent()
+    cpu_usage = cpu_adesso()
     ram_usage = psutil.virtual_memory().percent
 
     # 2. Recupero Temperatura
