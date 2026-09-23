@@ -40,6 +40,16 @@ from config import get_config
 # vedi "E SE CAMBIA LA CHIAVE" qui sopra.
 _client: dict[tuple[str, int | None], Any] = {}
 
+# QUANTO RESTA APERTA UNA CONNESSIONE FERMA
+# httpx la chiude dopo 5 s, e gli strumenti che chiamano Gemini arrivano a
+# minuti o decine di secondi l'uno dall'altro: ognuno rifaceva da capo la
+# stretta di mano TLS. Misurato il 2026-09-23 verso
+# generativelanguage.googleapis.com: 115 ms una connessione nuova, 46 ms una
+# riusata, e il server la tiene aperta ferma almeno 60 s (riusata a 10, 30 e
+# 60 s). Oltre non e' verificato, quindi non si va oltre; e se il server la
+# chiude prima, httpx se ne accorge prima di riusarla e ne apre un'altra.
+CONNESSIONE_FERMA_S = 60.0
+
 # Si arriva qui da piu' thread insieme — i tool girano nel pool di
 # esecuzione, e adesso anche in parallelo fra loro. Senza lucchetto due
 # thread che chiedono il primo client insieme ne costruirebbero due, che
@@ -63,10 +73,13 @@ def client_genai(timeout_ms: int | None = None) -> Any:
     with _lucchetto:
         cliente = _client.get(indice)
         if cliente is None:
+            import httpx
             from google import genai
             from google.genai import types as gt
 
-            opzioni = gt.HttpOptions(timeout=timeout_ms) if timeout_ms else None
+            opzioni = gt.HttpOptions(
+                timeout=timeout_ms or None,
+                client_args={"limits": httpx.Limits(keepalive_expiry=CONNESSIONE_FERMA_S)})
             cliente = genai.Client(api_key=indice[0], http_options=opzioni)
             _client[indice] = cliente
         return cliente

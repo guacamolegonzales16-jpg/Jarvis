@@ -724,5 +724,73 @@ finally:
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nConnessioni HTTPS: una ferma da qualche secondo si riusa")
+# ══════════════════════════════════════════════════════════════════════
+# httpx chiude una connessione ferma dopo 5 s, e ogni strumento rifaceva la
+# stretta di mano TLS (115 ms contro 46 verso Gemini, 189 contro ~90 verso
+# ClasseViva). Qui i client VERI, contro un server locale che conta le
+# connessioni: due richieste a 6 s di distanza devono usarne una sola.
+import http.server as _hs  # noqa: E402
+import socketserver as _ss  # noqa: E402
+
+connessioni: list[int] = []
+
+
+class _Risponde(_hs.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def setup(self) -> None:
+        connessioni.append(1)
+        super().setup()
+
+    def do_GET(self) -> None:  # noqa: N802 — nome imposto da http.server
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, format: str, *args: object) -> None: ...  # noqa: A002
+
+
+class _Server(_ss.ThreadingMixIn, _hs.HTTPServer):
+    daemon_threads = True
+
+
+_srv = _Server(("127.0.0.1", 0), _Risponde)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+_url = f"http://127.0.0.1:{_srv.server_address[1]}/"
+
+from core import client_ia as _CIA  # noqa: E402
+import actions.classeviva_control as _CV  # noqa: E402
+
+# La configurazione di questa suite e' finta e senza chiave: ne basta una
+# qualunque, la richiesta va al server locale.
+_chiave_prima = os.environ.get("GEMINI_API_KEY")
+os.environ["GEMINI_API_KEY"] = "chiave-finta-di-prova"
+_config_vero._dimentica_cache()
+_CIA.dimentica()
+_client_gemini = _CIA.client_genai(20_000)._api_client._httpx_client
+_trasporto_cv = _CV._trasporto
+_CV._trasporto = None                                # il trasporto vero, non quello delle prove
+try:
+    for nome, cliente in (("Gemini", _client_gemini), ("ClasseViva", _CV._client())):
+        connessioni.clear()
+        cliente.get(_url)
+        time.sleep(6.0)
+        cliente.get(_url)
+        check(f"{nome}: dopo 6 s ferma la connessione si riusa", len(connessioni) == 1,
+              f"({len(connessioni)} connessioni)")
+finally:
+    _CV._trasporto = _trasporto_cv
+    _CIA.dimentica()
+    if _chiave_prima is None:
+        os.environ.pop("GEMINI_API_KEY", None)
+    else:
+        os.environ["GEMINI_API_KEY"] = _chiave_prima
+    _config_vero._dimentica_cache()
+    _srv.shutdown()
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

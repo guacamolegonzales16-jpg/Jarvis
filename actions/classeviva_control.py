@@ -64,6 +64,12 @@ INTESTAZIONI = {
 # thread degli strumenti: stessa ragione di TIMEOUT_COMANDI_S in main.py.
 TIMEOUT = 20
 
+# httpx chiude una connessione ferma dopo 5 s, e le domande sul registro
+# arrivano a decine di secondi l'una dall'altra: ognuna rifaceva la stretta
+# di mano TLS. Misurato il 2026-09-23: 189 ms una connessione nuova, ~90 ms
+# una riusata, e web.spaggiari.eu la tiene aperta ferma almeno 60 s.
+CONNESSIONE_FERMA_S = 60.0
+
 # Il token dura un paio d'ore; lo si rinnova un po' prima che scada, cosi'
 # una richiesta partita all'ultimo minuto non muore a meta'.
 MARGINE_TOKEN = timedelta(minutes=5)
@@ -198,6 +204,7 @@ def _client() -> httpx.Client:
     if _client_condiviso is None or _client_trasporto is not _trasporto:
         vecchio, _client_condiviso = _client_condiviso, httpx.Client(
             base_url=BASE, headers=INTESTAZIONI, timeout=TIMEOUT,
+            limits=httpx.Limits(keepalive_expiry=CONNESSIONE_FERMA_S),
             transport=_trasporto)
         _client_trasporto = _trasporto
         if vecchio is not None:
