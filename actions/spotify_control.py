@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +85,30 @@ class SpotifyError(RuntimeError):
     """Errore con un messaggio già comprensibile all'utente."""
 
 
+# UNA CONNESSIONE SOLA, RIUSATA
+# `requests.request` crea una sessione nuova a ogni chiamata, cioè una
+# connessione nuova: TCP e stretta di mano TLS con api.spotify.com da capo,
+# ogni volta. Misurato il 2026-09-23 su /me/player/devices: 118 ms di
+# mediana così, 48 ms riusando la connessione (12 prove per parte, gli
+# intervalli non si toccano). Un comando a voce fa due o tre chiamate di
+# fila, e all'avvio i nomi per il vocabolario sono altre tre.
+_sessione: requests.Session | None = None
+_lucchetto_sessione = threading.Lock()
+# Un rinnovo del token alla volta: le chiamate ora possono partire insieme
+# (known_names), e tre rinnovi paralleli sarebbero tre richieste e tre
+# scritture dello stesso file.
+_lucchetto_token = threading.Lock()
+
+
+def _http() -> requests.Session:
+    """La sessione HTTP condivisa (urllib3 tiene il pool, thread-safe)."""
+    global _sessione
+    with _lucchetto_sessione:
+        if _sessione is None:
+            _sessione = requests.Session()
+        return _sessione
+
+
 # ══════════════════════════════════════════════════════════════════════
 #  Credenziali e token
 # ══════════════════════════════════════════════════════════════════════
@@ -112,7 +138,7 @@ def is_linked() -> bool:
 
 
 def _refresh(refresh_token: str) -> dict:
-    r = requests.post(
+    r = _http().post(
         TOKEN_URL,
         data={
             "grant_type": "refresh_token",
@@ -145,7 +171,12 @@ def access_token() -> str:
             "Spotify non è ancora collegato. Lancia: python setup_spotify.py"
         )
     if time.time() >= float(tok.get("expires_at", 0)):
-        tok = _refresh(tok["refresh_token"])
+        with _lucchetto_token:
+            # Riletto dentro il lucchetto: chi aspettava qui trova il token
+            # appena rinnovato da un altro thread, e non ne chiede un altro.
+            tok = _load_tokens()
+            if time.time() >= float(tok.get("expires_at", 0)):
+                tok = _refresh(tok["refresh_token"])
     return tok["access_token"]
 
 
@@ -202,7 +233,7 @@ def _api(method: str, path: str, **kw) -> Any:
     headers = {"Authorization": f"Bearer {access_token()}"}
     headers.update(kw.pop("headers", {}))
 
-    r = requests.request(method, url, headers=headers, timeout=15, **kw)
+    r = _http().request(method, url, headers=headers, timeout=15, **kw)
 
     if r.status_code == 204:
         return None
@@ -671,24 +702,27 @@ def known_names(limit: int = 60) -> list[str]:
     """
     if not is_linked():
         return []
-    nomi: list[str] = []
-    try:
-        top = _api("GET", "/me/top/artists", params={"limit": 30}) or {}
-        nomi += [a.get("name", "") for a in (top.get("items") or [])]
-    except Exception:
-        pass
-    try:
-        seguiti = _api("GET", "/me/following",
-                       params={"type": "artist", "limit": 30}) or {}
-        nomi += [a.get("name", "") for a in
-                 ((seguiti.get("artists") or {}).get("items") or [])]
-    except Exception:
-        pass
-    try:
-        pl = _api("GET", "/me/playlists", params={"limit": 30}) or {}
-        nomi += [p.get("name", "") for p in (pl.get("items") or [])]
-    except Exception:
-        pass
+    # Le tre richieste non dipendono l'una dall'altra: in fila si pagava la
+    # somma dei tre viaggi, insieme si paga il piu' lento. L'ordine dei nomi
+    # resta quello di prima (map lo conserva).
+    richieste: tuple[tuple[str, dict[str, Any], Any], ...] = (
+        ("/me/top/artists", {"limit": 30},
+         lambda d: [a.get("name", "") for a in (d.get("items") or [])]),
+        ("/me/following", {"type": "artist", "limit": 30},
+         lambda d: [a.get("name", "") for a in ((d.get("artists") or {}).get("items") or [])]),
+        ("/me/playlists", {"limit": 30},
+         lambda d: [p.get("name", "") for p in (d.get("items") or [])]),
+    )
+
+    def _una(richiesta: tuple[str, dict[str, Any], Any]) -> list[str]:
+        percorso, parametri, estrai = richiesta
+        try:
+            return estrai(_api("GET", percorso, params=parametri) or {})
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=len(richieste), thread_name_prefix="nomi-spotify") as ex:
+        nomi = [n for parte in ex.map(_una, richieste) for n in parte]
 
     visti: set[str] = set()
     fuori: list[str] = []

@@ -82,6 +82,25 @@ def _finto_request(method, url, **kw):
 
 
 S.requests.request = _finto_request           # type: ignore[assignment]
+
+
+class _SessioneFinta:
+    """Al posto della sessione HTTP condivisa di spotify_control.
+
+    Il modulo non chiama piu' `requests.request` ma una sessione riusata
+    (una connessione sola): senza questa, gli stub su `S.requests` qui
+    sotto non vedrebbero nessuna chiamata e le prove parlerebbero con
+    Spotify vero. Delega a quello che c'e' in `S.requests` in quel momento,
+    cosi' ogni prova che cambia lo stub continua a funzionare com'era."""
+
+    def request(self, *a: Any, **k: Any) -> Any:
+        return S.requests.request(*a, **k)
+
+    def post(self, *a: Any, **k: Any) -> Any:
+        return S.requests.post(*a, **k)
+
+
+S._sessione = _SessioneFinta()                # type: ignore[assignment]
 S.access_token = lambda: "token-finto"        # type: ignore[assignment]
 # Le prove da 1 a 12 verificano il percorso con Spotify collegato: senza
 # questo stub cadrebbero tutte nel ripiego.

@@ -12,6 +12,8 @@ Uso:
 from __future__ import annotations
 
 import sys
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -27,6 +29,11 @@ from core.mic_preprocess import (
 )
 from core.wake_word import WakeWordDetector
 from core.console import assicura_utf8
+
+# Prima di qualunque prova: i nomi di Spotify "per il prossimo avvio" si
+# scrivono in una cartella usa e getta. Quelli veri li legge l'avvio di
+# V.O.I.D., e un nome finto finirebbe nel suo prompt.
+M.NOMI_SPOTIFY_PATH = Path(tempfile.mkdtemp(prefix="void-test-hearing-")) / "nomi_spotify.json"
 
 # Prima di qualunque print: i messaggi hanno emoji.
 assicura_utf8()
@@ -283,6 +290,55 @@ live2._vocab_cache = None
 cfg = M.VoidLive._build_config(live2)
 check("arriva nel prompt di sistema",
       "NOMI CONOSCIUTI" in str(cfg.system_instruction))
+
+print("--- 10b. all'avvio i nomi dell'ultima volta, senza aspettare Spotify ---")
+# La prima connessione aspettava i nomi freschi (tre chiamate di rete,
+# ~0,5 s sul percorso dell'avvio). Adesso parte con quelli salvati.
+import threading as _th  # noqa: E402
+import time as _t  # noqa: E402
+from concurrent.futures import Future as _Future  # noqa: E402
+
+check("senza file, nessun nome salvato", M._nomi_spotify_salvati() == [])
+M._salva_nomi_spotify([])
+check("un elenco vuoto non si salva", not M.NOMI_SPOTIFY_PATH.exists())
+M._salva_nomi_spotify(["Artista Salvato Zeta", "Måneskin"])
+check("i nomi si salvano e si rileggono",
+      M._nomi_spotify_salvati() == ["Artista Salvato Zeta", "Måneskin"], str(M._nomi_spotify_salvati()))
+
+
+def _vivo_con(futuro: _Future[list[str]]) -> Any:
+    v: Any = M.VoidLive.__new__(M.VoidLive)
+    v._vocab_cache = None
+    v._nomi_spotify = futuro
+    return v
+
+
+sp_in_attesa: _Future[list[str]] = _Future()      # Spotify che non ha ancora risposto
+sp_avvio = _vivo_con(sp_in_attesa)
+_t0 = _t.perf_counter()
+sp_hint = M.VoidLive._vocabulary_hint(sp_avvio)
+_attesa_ms = (_t.perf_counter() - _t0) * 1000
+check("non aspetta Spotify", _attesa_ms < 300, f"({_attesa_ms:.0f} ms)")
+check("usa i nomi dell'ultima volta", "Artista Salvato Zeta" in sp_hint, sp_hint[-80:])
+check("e la connessione dopo li richiede", sp_avvio._vocab_cache is None)
+sp_in_attesa.set_result(["Artista Salvato Zeta", "Nuovo Artista Kappa"])
+sp_hint2 = M.VoidLive._vocabulary_hint(sp_avvio)
+check("la connessione dopo ha quelli freschi", "Nuovo Artista Kappa" in sp_hint2)
+check("e da li' in poi resta fisso", sp_avvio._vocab_cache == sp_hint2)
+
+# Il primo avvio in assoluto non ha niente di salvato: si aspetta come prima.
+M.NOMI_SPOTIFY_PATH.unlink()
+sp_in_ritardo: _Future[list[str]] = _Future()
+_th.Timer(0.2, lambda: sp_in_ritardo.set_result(["Artista Fresco Omega"])).start()
+check("senza nomi salvati aspetta quelli freschi",
+      "Artista Fresco Omega" in M.VoidLive._vocabulary_hint(_vivo_con(sp_in_ritardo)))
+
+# Spotify che risponde vuoto (limite di richieste): restano quelli di prima.
+M._salva_nomi_spotify(["Artista Salvato Zeta"])
+sp_vuoto: _Future[list[str]] = _Future()
+sp_vuoto.set_result([])
+check("se Spotify risponde vuoto restano i nomi salvati",
+      "Artista Salvato Zeta" in M.VoidLive._vocabulary_hint(_vivo_con(sp_vuoto)))
 
 print("--- 11. l'istruzione sui nomi propri ---")
 prompt = open("core/prompt.txt", encoding="utf-8").read()

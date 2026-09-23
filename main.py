@@ -183,6 +183,9 @@ def get_base_dir():
 BASE_DIR        = get_base_dir()
 API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
+# I nomi di Spotify dell'ultima volta: la prima connessione parte con questi
+# invece di aspettare la rete (vedi _vocabulary_hint).
+NOMI_SPOTIFY_PATH = BASE_DIR / ".cache" / "nomi_spotify.json"
 # Dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il turno
 # subito dopo una tool_call e risponde in un turno nuovo: vedi
 # _turno_fermo_sul_tool in _receive_audio. La sessione della vista
@@ -312,6 +315,38 @@ def _load_system_prompt() -> str:
             "Be concise, direct, and always use the provided tools to complete tasks. "
             "Never simulate or guess results — always call the appropriate tool."
         )
+
+
+def _nomi_spotify_salvati() -> list[str]:
+    """I nomi di Spotify salvati all'avvio di prima, o [] se non ce ne sono."""
+    import json
+    try:
+        dati = json.loads(NOMI_SPOTIFY_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [n for n in dati if isinstance(n, str)] if isinstance(dati, list) else []
+
+
+def _salva_nomi_spotify(nomi: list[str]) -> None:
+    """Tiene da parte i nomi per il prossimo avvio.
+
+    Un elenco vuoto non si salva: di solito vuol dire che Spotify non ha
+    risposto (limite di richieste, rete giu'), non che i gusti sono spariti,
+    e buttare via i nomi buoni per quello farebbe ripartire l'attesa.
+    Scrittura atomica: un avvio che legge a meta' scrittura trova il file
+    vecchio intero, non mezzo file.
+    """
+    import json
+    if not nomi or nomi == _nomi_spotify_salvati():
+        return
+    try:
+        NOMI_SPOTIFY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        provvisorio = NOMI_SPOTIFY_PATH.with_suffix(".tmp")
+        provvisorio.write_text(json.dumps(nomi, ensure_ascii=False), encoding="utf-8")
+        os.replace(provvisorio, NOMI_SPOTIFY_PATH)
+    except OSError as e:
+        print(f"[VOID] Nomi di Spotify non salvati per il prossimo avvio: {e}")
+
 
 def _testo_errore(e: BaseException) -> str:
     """Il testo degli errori veri, anche dentro un ExceptionGroup del TaskGroup."""
@@ -1954,9 +1989,12 @@ class VoidLive:
 
         def _chiedi_nomi() -> None:
             try:
-                self._nomi_spotify.set_result(known_names())
+                nomi = known_names()
             except Exception as e:
                 self._nomi_spotify.set_exception(e)
+                return
+            self._nomi_spotify.set_result(nomi)
+            _salva_nomi_spotify(nomi)
 
         threading.Thread(target=_chiedi_nomi, daemon=True, name="nomi-spotify").start()
         self._proactive        = ProactiveEngine()
@@ -2368,7 +2406,24 @@ class VoidLive:
         in_arrivo: Future[list[str]] | None = getattr(self, "_nomi_spotify", None)
         completo = True
         try:
-            voci += in_arrivo.result(timeout=5) if in_arrivo is not None else known_names()
+            if in_arrivo is None:
+                voci += known_names()
+            elif in_arrivo.done():
+                # Vuoto quando Spotify ha rifiutato (limite di richieste):
+                # i nomi di ieri valgono piu' di nessun nome.
+                voci += in_arrivo.result() or _nomi_spotify_salvati()
+            elif ricordati := _nomi_spotify_salvati():
+                # IL PERCORSO DELL'AVVIO. Aspettare Spotify qui teneva ferma
+                # la prima connessione ~0,5 s (misurato il 2026-09-23: da
+                # "Connecting" a "Connected" 1,35 s, di cui la connessione
+                # vera ~0,6). I nomi dell'ultima volta sono quasi sempre gli
+                # stessi: si parte con quelli, e la connessione dopo prende
+                # quelli freschi (la cache resta vuota apposta, come quando
+                # Spotify e' in ritardo). Se sono uguali, il prompt non cambia.
+                voci += ricordati
+                completo = False
+            else:
+                voci += in_arrivo.result(timeout=5)
         except TimeoutError:
             # Spotify e' lento: questa connessione parte senza i suoi nomi,
             # la prossima li avra' (la cache resta vuota apposta).
