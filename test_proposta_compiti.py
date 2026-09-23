@@ -58,7 +58,8 @@ def esercizio(espressione: str, risultato_proposto: str, passi: list[str] | None
               azione: str = "disequazione") -> C.Esercizio:
     es = C.Esercizio("1131", "491", testo=f"Risolvi {espressione}", trovato=True,
                      conti=[{"azione": azione, "espressione": espressione}],
-                     proposta=passi if passi is not None else ["tutto a primo membro", "studio del segno"],
+                     proposta=C.passi_da(passi if passi is not None
+                                         else ["tutto a primo membro", "studio del segno"]),
                      risultato_proposto=risultato_proposto)
     C.calcola_esercizio(es)
     return es
@@ -69,7 +70,10 @@ print("--- 1. il calcolo conferma: si tiene la proposta ---")
 es = esercizio("x^2-5x+6>0", "x < 2 ∨ x > 3")
 check("il calcolo è riuscito", es.verificato, es.calcolo[:60])
 check("la proposta è accettata", C.accetta_proposta(es))
-check("lo svolgimento è quello proposto", es.svolgimento == ["tutto a primo membro", "studio del segno"])
+# I passaggi sono oggetti (spiegazione + espressione, vedi
+# actions/verifica_passaggi.py); una frase sola diventa la spiegazione.
+check("lo svolgimento è quello proposto",
+      [p.spiegazione for p in es.svolgimento] == ["tutto a primo membro", "studio del segno"])
 check("il risultato è quello del calcolatore, non la copia del modello",
       es.risultato == ";  ".join(es.esatte) and bool(es.esatte), f"({es.risultato})")
 
@@ -97,7 +101,7 @@ for sbagliata in ("x < 3 ∨ x > 2", "2 < x < 3", "x > 3", "nessuna soluzione", 
 print("--- 4. senza calcolo verificato non si tiene niente ---")
 # Un esercizio che il calcolatore non sa fare (teoria, problema a parole).
 es = C.Esercizio("1131", "492", testo="Dimostra il teorema di Rolle", trovato=True, conti=[],
-                 proposta=["per ipotesi f è continua", "quindi esiste c"], risultato_proposto="c.v.d.")
+                 proposta=C.passi_da(["per ipotesi f è continua", "quindi esiste c"]), risultato_proposto="c.v.d.")
 C.calcola_esercizio(es)
 check("il calcolo non ha verificato niente", not es.verificato)
 check("la proposta NON si tiene: va alla richiesta dedicata", not C.accetta_proposta(es))
@@ -123,7 +127,8 @@ print("--- 6. senza una riga «Soluzione» dal calcolatore non si tiene niente -
 es = C.Esercizio("1131", "493", testo="a) e b)", trovato=True,
                  conti=[{"punto": "a", "azione": "risolvi", "espressione": "x^2-4=0"},
                         {"punto": "b", "azione": "risolvi", "espressione": "x^2-9=0"}],
-                 proposta=["a) x=±2", "b) x=±3"], risultato_proposto="Punto a: x=±2;  Punto b: x=±3")
+                 proposta=C.passi_da(["a) x=±2", "b) x=±3"]),
+                 risultato_proposto="Punto a: x=±2;  Punto b: x=±3")
 C.calcola_esercizio(es)
 check("il calcolo è riuscito", es.verificato)
 check("ma non lascia una riga «Soluzione»", es.esatte == [], str(es.esatte))
@@ -149,10 +154,11 @@ check("la proposta si valuta dopo il calcolo",
 
 print("--- 9. la lettura chiede davvero anche lo svolgimento ---")
 check("le istruzioni lo chiedono", "'svolgimento' e 'risultato': risolvilo anche" in sorgente)
-check("lo schema lo prevede", '"svolgimento": gt.Schema(type=gt.Type.ARRAY, items=testo)' in sorgente)
+check("lo schema lo prevede, a passaggi strutturati",
+      '"svolgimento": gt.Schema(type=gt.Type.ARRAY, items=_schema_passo(gt))' in sorgente)
 check("ma non è obbligatorio (se non sa, lascia vuoto)",
       'required=["numero", "testo", "completo", "conti"]' in sorgente)
-check("e leggi_esercizi lo raccoglie", "proposta=[str(r).strip() for r in e.get(\"svolgimento\")" in sorgente)
+check("e leggi_esercizi lo raccoglie", 'proposta=passi_da(e.get("svolgimento"))' in sorgente)
 
 print("--- 10. la vecchia strada esiste ancora, per chi ne ha bisogno ---")
 check("scrivi_soluzioni c'è ancora", callable(C.scrivi_soluzioni))
