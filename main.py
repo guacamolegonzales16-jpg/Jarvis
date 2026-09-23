@@ -4329,13 +4329,19 @@ class VoidLive:
     # ── Saluto d'avvio ──────────────────────────────────────────────────────────
 
     async def _send_startup_greeting(self) -> None:
-        """Saluto immediato all'avvio: una frase, nessun tool, nessuna attesa."""
-        await asyncio.sleep(0.3)
+        """Saluto immediato all'avvio: una frase, nessun tool, nessuna attesa.
+
+        Qui c'era un `sleep(0.3)` arrivato col primo commit, senza un perche':
+        il ricevitore e' gia' partito (run() lo crea prima di questo), e il
+        websocket tiene in coda quello che arriva. Erano 300 ms in piu' prima
+        di sentire la voce, a ogni accensione.
+        """
         if not self.session:
             return
 
         # ── memory ───────────────────────────────────────────────────────────
-        memory   = load_memory()
+        # In un thread: e' una lettura di SQLite, e il ciclo non si blocca.
+        memory   = await asyncio.to_thread(load_memory)
         identity = memory.get("identity", {})
 
         def _val(k: str) -> str:

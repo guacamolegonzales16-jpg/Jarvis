@@ -171,6 +171,39 @@ check("la lingua ha un valore di riserva",
       'lang or "Italian"' in _saluto)
 check("e non chiama strumenti", "Nessuno strumento" in _saluto)
 
+# E parte subito: c'era un sleep(0.3) arrivato col primo commit, 300 ms in
+# piu' prima di sentire la voce a ogni accensione.
+import asyncio as _asyncio  # noqa: E402
+import time as _time  # noqa: E402
+
+
+class _SessioneSaluto:
+    def __init__(self) -> None:
+        self.mandati: list[tuple[float, str]] = []
+
+    async def send_realtime_input(self, text: str = "", **_k: Any) -> None:
+        self.mandati.append((_time.perf_counter(), text))
+
+
+async def _saluta() -> tuple[list[tuple[float, str]], float]:
+    v: Any = M.VoidLive.__new__(M.VoidLive)
+    v.session = _SessioneSaluto()
+    v.ui = type("U", (), {"write_log": lambda self, t: None})()
+    t0 = _time.perf_counter()
+    await v._send_startup_greeting()
+    return v.session.mandati, t0
+
+
+_memoria_vera = M.load_memory
+M.load_memory = lambda: {}  # type: ignore[assignment]
+try:
+    _mandati, _t0 = _asyncio.run(_saluta())
+finally:
+    M.load_memory = _memoria_vera  # type: ignore[assignment]
+check("il saluto parte subito, senza attese fisse",
+      len(_mandati) == 1 and _mandati[0][0] - _t0 < 0.1 and "[STARTUP_GREETING]" in _mandati[0][1],
+      f"({(_mandati[0][0] - _t0) * 1000:.0f} ms)" if _mandati else "(niente mandato)")
+
 _prompt = _P("core/prompt.txt").read_text(encoding="utf-8")
 _unito = " ".join(_prompt.split())
 check("il prompt sa cos'è l'etichetta", "STARTUP GREETING:" in _prompt)
