@@ -53,6 +53,7 @@ _PRODUZIONE = (
     ".cache/copertine",                 # le copertine dei libri imparate
     "config/libri.json",                # i libri della libreria
     "logs/conferme.log",                # le conferme chieste davvero all'utente
+    ".cache/ripasso.json",              # fin dove V.O.I.D. ha riletto il diario
 )
 
 

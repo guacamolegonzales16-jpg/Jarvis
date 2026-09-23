@@ -220,7 +220,8 @@ def format_memory_for_prompt(memory: dict | None) -> str:
     # "notes" piu' tutte le categorie libere create dai tool MCP (che hanno
     # "general" come default): prima finivano nel database e non arrivavano
     # mai al prompt, quindi V.O.I.D. salvava e poi non sapeva.
-    altre = [c for c in memory if c not in BASE_CATEGORIES]
+    # Le lezioni no: hanno il loro blocco, con i loro controlli (core/lezioni.py).
+    altre = [c for c in memory if c not in BASE_CATEGORIES and c != "lezioni"]
     note_righe = []
     for categoria in ["notes", *sorted(altre)]:
         voci = memory.get(categoria, {})

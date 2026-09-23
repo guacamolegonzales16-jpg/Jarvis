@@ -108,6 +108,7 @@ from google.genai import types
 from config import VOICE_NAME
 from core import conferma, registro_tool
 from core import azioni_irreversibili, errori_tool
+from core import lezioni, ripasso
 from core.background import in_sottofondo
 from core.console import assicura_utf8
 from core.diario import diario
@@ -1810,6 +1811,11 @@ TOOL_DECLARATIONS = [
 }
 ]
 
+# Le lezioni: come vuole l'utente che V.O.I.D. si comporti (core/lezioni.py).
+# Aggiunta qui e non dentro l'elenco, che le prove leggono come testo
+# (ast.literal_eval in test_identity, test_spotify, test_studio_libro).
+TOOL_DECLARATIONS.append(lezioni.DICHIARAZIONE)
+
 # --- Plugin system ---
 
 
@@ -2338,6 +2344,7 @@ class VoidLive:
     def speak(self, text: str):
         if not self._loop or not self.session:
             return
+        lezioni.ingresso("un testo da dire")
         asyncio.run_coroutine_threadsafe(
             self.session.send_realtime_input(text=text),
             self._loop
@@ -2372,7 +2379,10 @@ class VoidLive:
 
         # Anche la memoria contiene nomi propri (citta', persone).
         try:
-            for categoria in load_memory().values():
+            for nome_categoria, categoria in load_memory().items():
+                # Una lezione corta ("Usa Spotify, non YouTube.") non e' un nome.
+                if nome_categoria == lezioni.CATEGORIA:
+                    continue
                 if isinstance(categoria, dict):
                     for voce in categoria.values():
                         val = (voce.get("value") if isinstance(voce, dict)
@@ -2426,6 +2436,9 @@ class VoidLive:
         parts = [time_ctx]
         if mem_str:
             parts.append(mem_str)
+        # Le regole imparate dagli sbagli, e come se ne aggiungono: il blocco
+        # c'e' anche senza lezioni, perche' dice a Gemini quando chiamare impara.
+        parts.append(lezioni.per_il_prompt())
 
         vocab = self._vocabulary_hint()
         if vocab:
@@ -2825,6 +2838,16 @@ class VoidLive:
                 id=fc.id, name=name,
                 response={"result": "ok", "silent": True}
             )
+        if name == "impara":
+            # Chi puo' insegnare lo decide core/lezioni.py guardando cosa e'
+            # arrivato al modello dopo l'ultima voce dell'utente. Nel pool:
+            # scrive nel database della memoria.
+            autonoma = getattr(self, "_autonomous_context", False)
+            risposta = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: lezioni.esegui(args, autonoma))
+            if not self.ui.muted:
+                self.ui.set_state(self._stato_a_riposo())
+            return types.FunctionResponse(id=fc.id, name=name, response=risposta)
         self._auto_step_count = getattr(self, "_auto_step_count", 0) + 1
         if self._auto_step_count > 12:
             self._auto_step_count = 0
@@ -3453,6 +3476,11 @@ class VoidLive:
             self._tool_annullati.discard(r.id)
         if not valide:
             return
+        # Il risultato di uno strumento che porta testo da fuori (una pagina,
+        # una mail, lo schermo): da qui a quando l'utente riparla, niente
+        # lezioni (core/lezioni.py). Gli errori strutturati sono testo nostro.
+        for r in valide:
+            lezioni.ingresso(r.name, r.response)
         if sessione is not self.session:
             # La connessione e' cambiata mentre il tool girava.
             await self._riferisci_dopo_ricollegamento(chiamate, valide)
@@ -3502,6 +3530,22 @@ class VoidLive:
             "ecco cosa hanno risposto:\n" + "\n".join(righe),
             "risultato degli strumenti")
 
+    async def _ripasso_quotidiano(self) -> None:
+        """Una volta al giorno rilegge le conversazioni e si segna le correzioni.
+
+        Vedi core/ripasso.py. Tutto nei thread: legge il diario, chiede a un
+        modello di testo e scrive nella memoria, e la voce non deve sentirlo.
+        Un guasto (quota, rete) non ferma niente: si riprova al giro dopo.
+        """
+        await asyncio.sleep(ripasso.DOPO_AVVIO_S)
+        while True:
+            try:
+                if await asyncio.to_thread(ripasso.da_fare):
+                    await asyncio.to_thread(ripasso.esegui)
+            except Exception as e:
+                print(f"[Ripasso] ⚠️  Non riuscito, riprovo fra un'ora: {type(e).__name__}: {e}")
+            await asyncio.sleep(ripasso.OGNI_S)
+
     async def _manda_al_modello(self, testo: str, cosa: str, attesa_s: float = 20.0) -> bool:
         """Manda un messaggio di servizio a Gemini, anche a connessione in cambio.
 
@@ -3512,6 +3556,8 @@ class VoidLive:
         aspetta la connessione nuova (fino a `attesa_s`), e se l'invio
         fallisce su una connessione che muore si riprova sulla successiva.
         """
+        # [COMPITI], [RIASSUNTO], [RISULTATO]...: testo che non ha detto l'utente.
+        lezioni.ingresso(cosa)
         scadenza = time.monotonic() + attesa_s
         fallita: Any = None
         while True:
@@ -3935,6 +3981,8 @@ class VoidLive:
                                 # sullo schermo, ne' generato dal modello.
                                 # Vedi core/conferma.py.
                                 conferma.concedi(txt, "voce")
+                                # Lo stesso canale fidato per le lezioni.
+                                lezioni.voce_utente()
                                 in_buf.append(txt)
                                 self._ascoltato_ora = " ".join(in_buf)
                                 self._last_user_speech = time.monotonic()
@@ -4049,6 +4097,7 @@ class VoidLive:
                                 img_b, mime_t, question, angle = self._pending_vision
                                 self._pending_vision = None
                                 print(f"[Vision] 📤 {len(img_b):,} bytes (angle={angle}) → main session")
+                                lezioni.ingresso("un'immagine dello schermo o della telecamera")
                                 await self.session.send_realtime_input(
                                     video=types.Blob(data=img_b, mime_type=mime_t)
                                 )
@@ -4444,6 +4493,8 @@ class VoidLive:
 
             attesa = asyncio.get_running_loop().create_future()
             self._risposta_testo = attesa
+            # Discord non e' un canale fidato, come per le conferme.
+            lezioni.ingresso("un messaggio da Discord")
             try:
                 await self.session.send_realtime_input(text=testo)
                 self.ui.write_log(f"[Testo]: {testo[:60]}")
@@ -4462,6 +4513,7 @@ class VoidLive:
                 # L'altro canale fidato per le conferme: la casella della
                 # dashboard la scrive l'utente, non il modello.
                 conferma.concedi(text, "dashboard")
+                lezioni.voce_utente()
                 # Wait up to 8s for session to become ready after a wake
                 for _ in range(80):
                     if self.session:
@@ -4590,6 +4642,7 @@ class VoidLive:
         in_sottofondo(self._play_audio(), "voce")
         in_sottofondo(self._listen_audio(), "microfono")
         in_sottofondo(self._watch_listen_window(), "finestra-ascolto")
+        in_sottofondo(self._ripasso_quotidiano(), "ripasso")
 
         # Vero quando la connessione di prima e' finita normalmente e si
         # riapre subito: all'utente non si dice e non si mostra niente.

@@ -91,6 +91,7 @@ _SEGNI_DI_RIFIUTO = (
     "Non so fare",             # azione fuori dall'elenco chiuso (desktop)
     "Chiedigli il permesso",   # azione rischiosa decisa in autonomia
     "non è una delle cose che posso fare",
+    "LEZIONE NON",             # impara senza la voce dell'utente, o una lezione che non passa
 )
 _SEGNI_DI_ERRORE = (
     "failed:",

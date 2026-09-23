@@ -71,6 +71,7 @@ TITOLI = {
     "people": "Persone (dagli strumenti)",
     "wishes": "Desideri e piani",
     "notes": "Note",
+    "lezioni": "Lezioni imparate",
 }
 
 

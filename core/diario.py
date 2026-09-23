@@ -170,6 +170,21 @@ class Diario:
         except sqlite3.Error:
             return []
 
+    def dopo(self, da_id: int, limite: int = 2000) -> list[dict]:
+        """Le battute venute dopo `da_id`, con il loro numero, dalla piu' vecchia.
+
+        Il numero serve al ripasso (core/ripasso.py): ogni lezione deve citare
+        la battuta dell'utente da cui nasce, e il codice la ricontrolla qui.
+        """
+        try:
+            with self._lock:
+                righe = self._conn.execute(
+                    "SELECT id, quando, chi, testo FROM scambi WHERE id > ? "
+                    "ORDER BY id DESC LIMIT ?", (da_id, limite)).fetchall()
+            return [dict(r) for r in reversed(righe)]
+        except sqlite3.Error:
+            return []
+
     def quante(self) -> int:
         try:
             with self._lock:
