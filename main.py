@@ -4443,6 +4443,22 @@ class VoidLive:
 
     # ── Dashboard ───────────────────────────────────────────────────────────────
 
+    # Senza connessione (rete giu', quota finita) quello che era stato
+    # rimandato parte lo stesso dopo questo tempo: la dashboard serve anche
+    # a vedere che V.O.I.D. non si connette.
+    RINVIO_MASSIMO_S = 15.0
+
+    async def _dopo_la_prima_connessione(self) -> None:
+        """Indice dei programmi, dashboard e client della memoria, a V.O.I.D. online."""
+        try:
+            await asyncio.wait_for(self._prima_connessione.wait(), timeout=self.RINVIO_MASSIMO_S)
+        except TimeoutError:
+            print(f"[VOID] Nessuna connessione in {self.RINVIO_MASSIMO_S:.0f} s: "
+                  "avvio lo stesso indice, dashboard e memoria")
+        self._memoria_via.set()
+        avvia_indicizzazione()
+        await self._avvia_dashboard()
+
     async def _avvia_dashboard(self) -> None:
         """Importa e costruisce la dashboard in un thread, poi la mette in servizio.
 
@@ -4662,14 +4678,23 @@ class VoidLive:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
-        # L'elenco dei programmi installati: si costruisce adesso in un
-        # thread suo e si rinfresca da solo ogni mezz'ora. Torna subito,
-        # quindi non ritarda di nulla la connessione alla sessione.
-        avvia_indicizzazione()
-
-        # La dashboard (facoltativa) si prepara in sottofondo, mentre ci si
-        # connette: vedi _avvia_dashboard.
-        in_sottofondo(self._avvia_dashboard(), "avvio-dashboard")
+        # QUELLO CHE NON SERVE PER PARLARE ASPETTA LA PRIMA CONNESSIONE.
+        # L'indice dei programmi (~1,7 s in un thread), la dashboard (import
+        # di FastAPI e uvicorn, ~0,3 s) e il client della memoria (import di
+        # fastmcp, ~0,8 s) partivano insieme alla connessione, e le
+        # rubavano la CPU: col GIL, ogni passo della stretta di mano con
+        # Gemini aspettava il suo turno dietro di loro. Misurato il
+        # 2026-09-23 su un server Live finto (niente rete, solo lavoro
+        # locale): la connessione costava ~0,7 s a freddo contro 35 ms a
+        # caldo, e rimandando questi tre la fase da "Connecting" a
+        # "Connected" e' scesa da 633 a 264 ms di mediana (5 avvii per parte,
+        # alternati, intervalli che non si toccano). Nessuno dei tre serve
+        # prima che V.O.I.D. sia online: il
+        # primo "apri X" avvia e aspetta l'indice da se' (prova_lancio), e
+        # una chiamata di memoria aspetta il client entro il suo timeout.
+        self._prima_connessione = asyncio.Event()
+        self._memoria_via = threading.Event()
+        in_sottofondo(self._dopo_la_prima_connessione(), "avvio-differito")
 
         # Il bot Discord: un altro modo di scrivere a V.O.I.D., accanto
         # alla dashboard. Vive fuori dal TaskGroup della sessione, come
@@ -4686,7 +4711,7 @@ class VoidLive:
         # una volta sola, nel suo thread, e lo tiene aperto: le
         # riconnessioni qui sotto non lo toccano. Non solleva mai: senza
         # memoria V.O.I.D. parte lo stesso.
-        await self._memory_bridge.start()
+        await self._memory_bridge.start(rimanda=self._memoria_via)
 
         # La voce, il microfono e la finestra d'ascolto vivono quanto il
         # programma: una connessione che si chiude — la Live API ne chiude
@@ -4882,6 +4907,11 @@ class VoidLive:
         self._ultimo_audio_inviato = time.monotonic()   # il conto dell'inattivita' riparte
         self._auto_step_count = 0
         self._autonomous_context = False
+        # Online: parte quello che era stato rimandato (vedi run()). Con
+        # getattr perche' le prove costruiscono VoidLive senza run().
+        for segnale in (getattr(self, "_prima_connessione", None), getattr(self, "_memoria_via", None)):
+            if segnale is not None:
+                segnale.set()
         if self._scambio_aperto:
             self._armed_until = max(self._armed_until, time.monotonic() + LISTEN_WINDOW_S)
         else:

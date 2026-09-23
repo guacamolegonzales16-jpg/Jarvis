@@ -343,6 +343,53 @@ async def main() -> int:
         sys.modules["memory_mcp_server"] = modulo_vero
         B._leggi_cache = cache_vera
 
+    print("--- 8b. il client si apre a voce connessa ---")
+    # main.py passa un segnale: con la cache, l'import di fastmcp (~0,8 s di
+    # CPU) aspetta che V.O.I.D. sia online invece di rubare la CPU alla
+    # connessione con Gemini (misurato: da 633 a 264 ms la fase di
+    # connessione, sommato agli altri due rinvii).
+    via = threading.Event()
+    rimandato = B.MemoryMCPBridge()
+    with contextlib.redirect_stdout(io.StringIO()):
+        ok = await rimandato.start(rimanda=via)
+        await asyncio.sleep(0.4)
+    vr = rimandato._vita
+    assert vr is not None
+    check("con la cache start() riesce subito", ok is True and bool(rimandato.declarations))
+    check("e il client aspetta il segnale", vr.client is None and not vr.aperto.is_set())
+    via.set()
+    with contextlib.redirect_stdout(io.StringIO()):
+        aperto = await _aspetta(lambda: vr.client is not None)
+        r3 = await rimandato.call("memory_search", {"query": "x"})
+    check("al segnale il client si apre", aperto)
+    check("e la memoria risponde", "result" in r3, str(r3)[:60])
+    await rimandato.stop()
+
+    fermo = B.MemoryMCPBridge()
+    with contextlib.redirect_stdout(io.StringIO()):
+        await fermo.start(rimanda=threading.Event())      # il segnale non arrivera' mai
+    vf = fermo._vita
+    t0 = time.perf_counter()
+    await fermo.stop()
+    durata = time.perf_counter() - t0
+    check("spegnersi durante l'attesa non aspetta il segnale",
+          durata < 1.0 and vf is not None and not vf.thread.is_alive(), f"({durata * 1000:.0f} ms)")
+
+    # Senza cache il segnale non conta: le dichiarazioni servono prima della
+    # connessione. La cache vera non si riscrive (_scrivi_cache spento).
+    scrivi_vera = B._scrivi_cache
+    B._leggi_cache = lambda: ([], {})
+    B._scrivi_cache = lambda *a, **k: None  # type: ignore[assignment]
+    try:
+        senza = B.MemoryMCPBridge()
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = await asyncio.wait_for(senza.start(rimanda=threading.Event()), timeout=10)
+        check("senza cache il segnale non conta: si apre subito", ok is True and bool(senza.declarations))
+        await senza.stop()
+    finally:
+        B._leggi_cache = cache_vera
+        B._scrivi_cache = scrivi_vera
+
     print("--- 9. spegnimento ---")
     await ponte.stop()
     await ponte.stop()   # idempotente

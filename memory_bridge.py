@@ -52,6 +52,9 @@ _CALL_TIMEOUT_S = 5.0
 # client prima della prima connessione: import di fastmcp ~1,4 s, apertura
 # meno di 0,1 s. Oltre questo si parte senza memoria.
 _AVVIO_S = 20.0
+# Quanto al massimo l'apertura del client aspetta il segnale di start(rimanda=...):
+# senza connessione a Gemini la memoria si apre lo stesso.
+_RINVIO_MASSIMO_S = 15.0
 
 # I nomi che Gemini vede. I tool del server lo hanno gia'; uno aggiunto
 # domani senza prefisso potrebbe chiamarsi come un tool nativo
@@ -257,6 +260,9 @@ class _Vita:
         # chi la aspetta resterebbe appeso fino al timeout.
         self.porta = threading.Lock()
         self.chiusa = False
+        # Se c'e', il client si apre solo quando questo segnale scatta (o
+        # dopo _RINVIO_MASSIMO_S): vedi start(rimanda=...).
+        self.rimanda: threading.Event | None = None
         self.thread = threading.Thread(target=self._gira, name="memoria-mcp", daemon=True)
 
     def _gira(self) -> None:
@@ -289,8 +295,19 @@ class _Vita:
             return asyncio.run_coroutine_threadsafe(self.chiama(nome_mcp, args), self.ciclo)
 
     async def _vivi(self) -> None:
-        inizio = time.perf_counter()
         try:
+            if self.rimanda is not None:
+                # Le dichiarazioni vengono dalla cache, quindi a Gemini non
+                # manca niente: l'import aspetta che la voce sia connessa,
+                # invece di contenderle la CPU proprio mentre si connette.
+                # Guardando anche `fine`: uno stop() in questo momento non
+                # deve aspettare il segnale (lo spegnimento ha un tetto).
+                scadenza = time.monotonic() + _RINVIO_MASSIMO_S
+                while not (self.rimanda.is_set() or self.fine.is_set()) and time.monotonic() < scadenza:
+                    await asyncio.sleep(0.05)
+                if self.fine.is_set():
+                    return                # fermato mentre si aspettava
+            inizio = time.perf_counter()
             # Importati qui, nel thread della memoria: sono ~1 s di CPU che
             # nel ciclo della voce lo fermerebbero per tutto quel tempo.
             from fastmcp import Client
@@ -347,7 +364,7 @@ class MemoryMCPBridge:
 
     # ------------------------------------------------------------------ ciclo di vita
 
-    async def start(self) -> bool:
+    async def start(self, rimanda: threading.Event | None = None) -> bool:
         """Apre il client MCP nel suo thread e prepara le FunctionDeclaration.
 
         Restituisce True se ci sono tool di memoria da offrire a Gemini.
@@ -356,12 +373,18 @@ class MemoryMCPBridge:
         Con la cache valida torna subito, con le dichiarazioni dal disco, e
         il client si apre intanto nel suo thread. Senza, aspetta il client
         (al massimo _AVVIO_S) e scrive la cache.
+
+        `rimanda`: con la cache valida, il client si apre solo quando questo
+        segnale scatta (main.py lo fa a voce connessa). Senza cache non conta:
+        le dichiarazioni servono prima della connessione.
         """
         if self._vita is not None:
             return bool(self.declarations)
         try:
             vita = _Vita()
             vita.dichiarazioni, vita.nomi = _leggi_cache()
+            if vita.dichiarazioni:
+                vita.rimanda = rimanda
             self._vita = vita
             vita.thread.start()
             if vita.dichiarazioni:

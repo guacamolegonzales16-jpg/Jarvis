@@ -678,5 +678,51 @@ finally:
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\nAvvio: quello che non serve per parlare aspetta la prima connessione")
+# ══════════════════════════════════════════════════════════════════════
+# Indice dei programmi, dashboard e client della memoria partivano insieme
+# alla connessione e le rubavano la CPU (sul server Live finto, il
+# 2026-09-23: da 633 a 264 ms la fase di connessione). Qui l'ordine, non
+# il tempo: il tempo sta nel banco.
+partiti: list[str] = []
+_indicizza_vera = M.avvia_indicizzazione
+_rinvio_vero = M.VoidLive.RINVIO_MASSIMO_S
+M.avvia_indicizzazione = lambda: partiti.append("indice")  # type: ignore[assignment]
+
+
+async def _rinvio(connessa: bool) -> tuple[list[str], bool, list[str], bool]:
+    v = M.VoidLive.__new__(M.VoidLive)
+
+    async def _dashboard_finta() -> None:
+        partiti.append("dashboard")
+
+    v._avvia_dashboard = _dashboard_finta  # type: ignore[method-assign]
+    v._prima_connessione = asyncio.Event()
+    v._memoria_via = threading.Event()
+    partiti.clear()
+    compito = asyncio.create_task(v._dopo_la_prima_connessione())
+    await asyncio.sleep(0.2)
+    prima, memoria_prima = list(partiti), v._memoria_via.is_set()
+    if connessa:
+        v._prima_connessione.set()                 # come fa _apri_connessione
+    await asyncio.wait_for(compito, timeout=5)
+    return prima, memoria_prima, list(partiti), v._memoria_via.is_set()
+
+
+try:
+    prima, memoria_prima, dopo, memoria_dopo = asyncio.run(_rinvio(connessa=True))
+    check("prima della connessione non parte niente", prima == [] and not memoria_prima, str(prima))
+    check("connessa, partono indice e dashboard", dopo == ["indice", "dashboard"], str(dopo))
+    check("e il client della memoria", memoria_dopo)
+    M.VoidLive.RINVIO_MASSIMO_S = 0.5
+    _, _, dopo, memoria_dopo = asyncio.run(_rinvio(connessa=False))
+    check("senza connessione partono lo stesso, dopo il tetto",
+          dopo == ["indice", "dashboard"] and memoria_dopo, str(dopo))
+finally:
+    M.avvia_indicizzazione = _indicizza_vera  # type: ignore[assignment]
+    M.VoidLive.RINVIO_MASSIMO_S = _rinvio_vero
+
+
+# ══════════════════════════════════════════════════════════════════════
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

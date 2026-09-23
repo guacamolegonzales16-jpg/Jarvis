@@ -474,6 +474,14 @@ async def _connessioni() -> dict[str, object]:
     p._is_speaking = True
     p._apri_connessione(ripresa=True, silenziosa=True)
     esiti["parla_resta"] = p.ui.stati == []
+
+    # Online: quello che run() aveva rimandato (indice, dashboard, client
+    # della memoria) riceve il via.
+    r = nuovo_void()
+    r._prima_connessione = asyncio.Event()
+    r._memoria_via = threading.Event()
+    r._apri_connessione(ripresa=False, silenziosa=False)
+    esiti["via_rimandati"] = r._prima_connessione.is_set() and r._memoria_via.is_set()
     return esiti
 
 c = asyncio.run(_connessioni())
@@ -487,6 +495,7 @@ check("fuori da uno scambio resta dormiente", c["dorme"] is True)
 check("e l'HUD dice DORMIENTE, non IN ASCOLTO", c["stato_dorme"] == "DORMANT", str(c["stato_dorme"]))
 check("dopo un guasto 'online' si dice ancora", c["online_detto"] is True)
 check("se sta finendo una frase, l'HUD resta su SPEAKING", c["parla_resta"] is True)
+check("connessa, parte quello che l'avvio aveva rimandato", c["via_rimandati"] is True)
 
 
 # ══════════════════════════════════════════════════════════════════════
