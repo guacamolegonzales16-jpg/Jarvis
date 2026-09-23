@@ -320,6 +320,70 @@ check("il turn_complete chiude l'attesa", e["turno_chiude_l_attesa"])
 check("dopo la risposta la finestra scade come prima", e["poi_scade_come_sempre"])
 
 
+async def _turno_chiuso_sul_tool() -> dict[str, bool]:
+    """gemini-3.8-live: tool_call, turn_complete SUBITO, e la voce in un turno nuovo.
+
+    Con 3.1 il turno restava aperto fino alla risposta. Con 3.8 (misurato il
+    2026-09-23) il turn_complete arriva un attimo dopo la tool_call, prima
+    che lo strumento finisca: preso per buono, _play_audio decideva che
+    V.O.I.D. aveva finito di parlare e la finestra scadeva a strumento in
+    corso.
+    """
+    v = nuovo_void()
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 0.3
+    v.session = _Sessione([INIZIO, 0.3, FINE, 0.2, chiamata("t1"), FINE_TURNO, 1.5, audio(2), FINE_TURNO])
+
+    async def _strumento(fc):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(1.0)
+        return T.FunctionResponse(id=fc.id, name=fc.name, response={"result": "fatto"})
+    v._tool_in_corsia = _strumento  # type: ignore[method-assign]
+
+    esito: dict[str, bool] = {}
+    ricevi = asyncio.create_task(v._receive_audio())
+    guarda = asyncio.create_task(v._watch_listen_window())
+    await asyncio.sleep(0.9)                  # turno chiuso sulla tool_call, strumento al lavoro
+    esito["voce_non_finita"] = not v._turn_done_event.is_set()
+    esito["turno_aperto"] = v._turno_in_corso and v._attesa_fino > time.monotonic()
+    await asyncio.sleep(0.8)                  # la finestra da 0,3 s e' passata da un pezzo
+    esito["finestra_aperta"] = v._scambio_aperto
+    await asyncio.sleep(1.0)                  # voce e secondo turn_complete arrivati
+    esito["fine_vera"] = (v._turn_done_event.is_set() and v._attesa_fino == 0.0
+                          and not v._turno_in_corso and v.session.risposte == [["t1"]])
+    ricevi.cancel()
+    guarda.cancel()
+    return esito
+
+
+async def _turno_chiuso_e(annullato: bool) -> bool:
+    """Il turn_complete chiude il turno se lo strumento e' annullato, o se dopo ha parlato."""
+    v = nuovo_void()
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 5
+    dopo = ([T.LiveServerMessage(tool_call_cancellation=T.LiveServerToolCallCancellation(ids=["t2"]))]
+            if annullato else [audio(1)])
+    v.session = _Sessione([chiamata("t2"), *dopo, FINE_TURNO])
+
+    async def _strumento(fc):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(2.0)
+        return T.FunctionResponse(id=fc.id, name=fc.name, response={"result": "fatto"})
+    v._tool_in_corsia = _strumento  # type: ignore[method-assign]
+    ricevi = asyncio.create_task(v._receive_audio())
+    await asyncio.sleep(0.3)
+    chiuso = v._turn_done_event.is_set() and not v._turno_in_corso
+    ricevi.cancel()
+    return chiuso
+
+
+e = asyncio.run(_turno_chiuso_sul_tool())
+check("3.8: un turn_complete subito dopo la tool_call non fa finire la risposta",
+      e["voce_non_finita"] and e["turno_aperto"])
+check("e la finestra non scade mentre lo strumento lavora", e["finestra_aperta"])
+check("il turno si chiude con la risposta vera, a strumento finito", e["fine_vera"])
+check("uno strumento annullato non tiene aperto il turno", asyncio.run(_turno_chiuso_e(annullato=True)))
+check("e nemmeno uno dopo cui Gemini ha gia' parlato", asyncio.run(_turno_chiuso_e(annullato=False)))
+
+
 async def _niente() -> bool:
     v = nuovo_void()
     v._scambio_aperto = True

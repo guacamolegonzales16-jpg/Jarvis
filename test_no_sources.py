@@ -151,8 +151,10 @@ import re  # noqa: E402
 # Gli ultimi tre sono la catena di riserva di actions/riassunto.py:
 # verificati nell'elenco dei modelli dell'API il 2026-09-14, e
 # gemini-3-flash-preview ha fatto davvero i riassunti di prova.
+# gemini-3.8-live (la voce, dal 2026-09-23) e' nell'elenco dei modelli
+# Live della chiave, verificato quel giorno.
 ESISTENTI = {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.1-flash-lite",
-             "gemini-3.1-flash-live-preview", "gemini-3.1-pro-preview",
+             "gemini-3.8-live", "gemini-3.1-pro-preview",
              "gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.5-flash"}
 usati = set()
 for root, dirs, files in os.walk("."):

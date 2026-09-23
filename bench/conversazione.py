@@ -464,10 +464,30 @@ class Pilota:
         fine = ultimo[1][1] if ultimo else 0.0
         return (not parla and v.audio_in_queue.empty() and adesso() > fine + 0.15)
 
+    @staticmethod
+    def _fine_risposta(t0: float) -> float | None:
+        """Il turn_complete che chiude davvero la risposta, se e' arrivato.
+
+        gemini-3.8-live chiude il turno subito dopo una tool_call e risponde
+        in un turno nuovo, a strumento finito: il primo turn_complete dopo
+        la domanda non e' la fine della risposta. Conta quello che arriva
+        dopo la voce seguita all'ultima tool_call (con 3.1 e' lo stesso
+        turn_complete di sempre).
+        """
+        chiusure = [t for t, _ in REG.dopo(t0, "turn_complete")]
+        tool = [t for t, _ in REG.dopo(t0, "tool_call")]
+        if not chiusure:
+            return None
+        if not tool:
+            return chiusure[0]
+        voce = [t for t, _ in REG.dopo(tool[-1], "audio_ricevuto")]
+        dopo = [t for t in chiusure if voce and t > voce[0]]
+        return dopo[0] if dopo else None
+
     def aspetta_fine_turno(self, t0: float, limite_s: float = 60.0) -> bool:
         scadenza = adesso() + limite_s
         while adesso() < scadenza:
-            if REG.primo(t0, "turn_complete") and self._riproduzione_finita():
+            if self._fine_risposta(t0) and self._riproduzione_finita():
                 return True
             time.sleep(0.05)
         return False
@@ -500,7 +520,7 @@ class Pilota:
         primo_chunk = REG.primo(fine_voce, "chunk_riproduzione")
         scritti = REG.dopo(fine_voce, "write")
         primo_write = scritti[0][0] if scritti else None
-        tc = REG.primo(fine_voce, "turn_complete")
+        tc = self._fine_risposta(fine_voce) or REG.primo(fine_voce, "turn_complete")
         tool = [d for _, d in REG.dopo(fine_voce, "tool_call")]
         return {
             "domanda": testo,

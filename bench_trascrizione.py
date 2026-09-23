@@ -64,7 +64,7 @@ from core.wake_word import WakeWordDetector
 
 assicura_utf8()
 
-MODELLO = "gemini-3.1-flash-live-preview"
+MODELLO = "gemini-3.8-live"       # quello di main.LIVE_MODEL
 BLOCCO = 512                      # come CHUNK_SIZE in main.py
 
 # Le strategie da confrontare per decidere da dove l'audio va a Gemini

@@ -31,6 +31,17 @@ from typing import Any
 RADICE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RADICE))
 
+# I ricordi in una cartella usa e getta, prima di importare il bridge (il
+# server MCP apre get_shared_db()). Nel database vero il ricordo di prova
+# finiva anche nella nota del vault Obsidian, che e' sincronizzata sul
+# server e sul PC di un'altra persona: una verifica non deve spedire
+# ricordi finti a nessuno.
+import tempfile  # noqa: E402
+
+import memory_db as _memory_db  # noqa: E402
+
+_memory_db._shared_db = _memory_db.MemoryDB(Path(tempfile.mkdtemp(prefix="void-verifica-memoria-")) / "memoria.db")
+
 from google import genai  # noqa: E402
 from google.genai import types  # noqa: E402
 
@@ -115,9 +126,13 @@ async def main() -> int:
             risposte: list[dict] = []
             parlato: list[str] = []
             audio = 0
+            # Voce arrivata dopo la risposta del bridge: gemini-3.8-live chiude
+            # il turno subito dopo la tool_call e risponde in un turno nuovo,
+            # quindi il turn_complete che conta e' quello dopo questa voce.
+            audio_dopo = 0
 
             async def giro() -> None:
-                nonlocal audio
+                nonlocal audio, audio_dopo
                 # receive() finisce a ogni fine turno: si ricomincia finche'
                 # non si chiude un turno dopo la ricerca in memoria.
                 while True:
@@ -141,7 +156,9 @@ async def main() -> int:
                                 for parte in sc.model_turn.parts or []:
                                     if parte.inline_data and parte.inline_data.data:
                                         audio += len(parte.inline_data.data)
-                            if sc.turn_complete and "memory_search" in chiamate:
+                                        if risposte:
+                                            audio_dopo += len(parte.inline_data.data)
+                            if sc.turn_complete and "memory_search" in chiamate and audio_dopo > 0:
                                 return
 
             inizio = time.monotonic()

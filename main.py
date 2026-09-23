@@ -182,7 +182,11 @@ def get_base_dir():
 BASE_DIR        = get_base_dir()
 API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
-LIVE_MODEL = "gemini-3.1-flash-live-preview"
+# Dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il turno
+# subito dopo una tool_call e risponde in un turno nuovo: vedi
+# _turno_fermo_sul_tool in _receive_audio. La sessione della vista
+# (actions/screen_processor.py) usa lo stesso modello, per la stessa voce.
+LIVE_MODEL = "gemini-3.8-live"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
@@ -1831,6 +1835,10 @@ class VoidLive:
         # suo turn_complete: un'interruzione scarta il resto solo di un turno
         # ancora aperto (vedi interrupt()).
         self._turno_in_corso       = False
+        # Vero se l'ultima cosa arrivata nel turno e' una tool_call: il
+        # turn_complete che la segue non chiude la risposta, che arrivera' a
+        # strumento finito (vedi _receive_audio).
+        self._turno_fermo_sul_tool = False
         # Fino a quando la finestra d'ascolto non scade perche' qualcosa e'
         # in corso: l'utente sta parlando, o una risposta sta arrivando
         # (vedi _tieni_aperto).
@@ -3891,6 +3899,7 @@ class VoidLive:
 
                     if response.data:
                         self._domanda_da = 0.0
+                        self._turno_fermo_sul_tool = False
                         if self._interrupted:
                             pass  # discard: interrupted
                         else:
@@ -3956,7 +3965,27 @@ class VoidLive:
                             self.set_speaking(False)
                             self.ui.silence_voice()
 
-                        if sc.turn_complete:
+                        # gemini-3.8-live chiude il turno subito dopo la
+                        # tool_call, e la risposta arriva in un turno nuovo,
+                        # a strumento finito (3.1 teneva il turno aperto:
+                        # tool_call, risposta, voce, turn_complete). Preso per
+                        # buono, quel turn_complete diceva a _play_audio che
+                        # V.O.I.D. aveva finito di parlare: l'HUD passava a IN
+                        # ASCOLTO mentre lo strumento lavorava, e la finestra
+                        # d'ascolto ripartiva e scadeva a strumento in corso.
+                        # Qui il turno resta aperto finche' la risposta non
+                        # arriva, come con 3.1. Solo se lo strumento e' ancora
+                        # in volo e Gemini lo vuole: uno annullato non
+                        # rispondera' mai, e aspettarlo terrebbe il turno aperto
+                        # per niente.
+                        fermo_sul_tool = (
+                            sc.turn_complete
+                            and getattr(self, "_turno_fermo_sul_tool", False)
+                            and bool(self._tool_in_volo - self._tool_annullati))
+                        if fermo_sul_tool:
+                            print("[VOID] ⏳ Turno chiuso sulla tool_call: la risposta arriva a strumento finito")
+                        if sc.turn_complete and not fermo_sul_tool:
+                            self._turno_fermo_sul_tool = False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
                             # La risposta e' tutta arrivata: da qui la
@@ -4046,6 +4075,7 @@ class VoidLive:
                         # Una risposta arrivera', quando lo strumento avra'
                         # finito: fino ad allora l'ascolto resta aperto.
                         self._turno_in_corso = True
+                        self._turno_fermo_sul_tool = True
                         self._domanda_da = 0.0
                         self._tieni_aperto(self.ATTESA_TOOL_S)
                         # In un compito a parte, non qui: vedi _avvia_tool.
@@ -4767,6 +4797,7 @@ class VoidLive:
         chiuso. Quello che e' gia' in coda si dice fino in fondo.
         """
         self._turno_in_corso = False
+        self._turno_fermo_sul_tool = False
         self._domanda_da = 0.0
         self._attesa_fino = 0.0
         with self._speaking_lock:
