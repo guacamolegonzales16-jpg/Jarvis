@@ -199,35 +199,32 @@ def finestra_pericolosa() -> str:
     return ""
 
 
-def _chiedi(azione: str, dettaglio: str, motivo: str, domanda: str) -> str:
-    return conferma.chiedi(azione, dettaglio, motivo, domanda)
-
-
 def guardia_testo(azione: str, testo: object, dove: str = "digitare") -> str | None:
     """None se si può procedere, altrimenti la frase da dare al modello.
 
     `azione` è il nome con cui la conferma viene ricordata: deve essere lo
-    stesso alla seconda chiamata, o il sì dell'utente non varrà.
+    stesso alla seconda chiamata, o il sì dell'utente non varrà. La
+    conferma (domanda, risposta intera, seconda domanda se è ambigua,
+    silenzio che scade) la gestisce core/conferma.py.
     """
     t = str(testo or "")
-    if conferma.verifica(azione, t):
-        return None
+    breve = t.strip()[:80]
 
     parola = comandi_nel_testo(t)
     if parola:
-        return _chiedi(
-            azione, t,
-            f"«{parola}» è un comando di sistema, e io il testo da {dove} l'ho preso da quello che "
-            "ho letto, non necessariamente da te",
-            f"vuoi davvero che scriva «{t.strip()[:80]}»?",
+        return conferma.richiedi(
+            azione, t, f"{dove} «{breve}» (contiene «{parola}»)",
+            f"Vuoi davvero che scriva «{breve}»? Sì o no?",
+            motivo=(f"«{parola}» è un comando di sistema, e io il testo da {dove} l'ho preso da "
+                    "quello che ho letto, non necessariamente da te"),
         )
 
     finestra = finestra_pericolosa()
     if finestra:
-        return _chiedi(
-            azione, t,
-            f"davanti c'è {finestra}: lì qualsiasi riga che scrivo diventa un comando eseguito",
-            f"davanti c'è un terminale: scrivo davvero «{t.strip()[:60]}»?",
+        return conferma.richiedi(
+            azione, t, f"{dove} «{breve}» davanti a {finestra}",
+            f"Davanti c'è un terminale: scrivo davvero «{t.strip()[:60]}»? Sì o no?",
+            motivo=f"davanti c'è {finestra}: lì qualsiasi riga che scrivo diventa un comando eseguito",
         )
     return None
 
@@ -236,24 +233,22 @@ def guardia_tasti(azione: str, grezzo: object) -> str | None:
     """None se si può premere, altrimenti la frase da dare al modello."""
     tasti = tasti_di(grezzo)
     etichetta = "+".join(sorted(tasti))
-    if conferma.verifica(azione, etichetta):
-        return None
 
     combo = scorciatoia_di_sistema(grezzo)
     if combo:
-        return _chiedi(
-            azione, etichetta,
-            f"{combo} apre una porta di servizio del sistema (Esegui, il menu amministratore o "
-            "Gestione attività), ed è il primo passo con cui si arriva a un terminale",
-            f"vuoi davvero che prema {combo}?",
+        return conferma.richiedi(
+            azione, etichetta, f"tasti {combo}",
+            f"Vuoi davvero che prema {combo}? Sì o no?",
+            motivo=(f"{combo} apre una porta di servizio del sistema (Esegui, il menu amministratore "
+                    "o Gestione attività), ed è il primo passo con cui si arriva a un terminale"),
         )
 
     finestra = finestra_pericolosa()
     if finestra:
-        return _chiedi(
-            azione, etichetta,
-            f"davanti c'è {finestra}: premere {etichetta or 'un tasto'} lì dentro esegue quello che "
-            "c'è sulla riga",
-            f"davanti c'è un terminale: premo davvero {etichetta}?",
+        return conferma.richiedi(
+            azione, etichetta, f"tasti {etichetta or '?'} davanti a {finestra}",
+            f"Davanti c'è un terminale: premo davvero {etichetta}? Sì o no?",
+            motivo=(f"davanti c'è {finestra}: premere {etichetta or 'un tasto'} lì dentro esegue "
+                    "quello che c'è sulla riga"),
         )
     return None

@@ -267,7 +267,10 @@ v2._execute_tool = _lento  # type: ignore[method-assign]
 async def _prova_tool(nome: str) -> tuple[str, float]:
     t0 = time.monotonic()
     r = await v2._tool_al_sicuro(_gt.FunctionCall(id="x", name=nome, args={}))
-    return str((r.response or {}).get("result", "")), time.monotonic() - t0
+    # Un tool che non torna risponde con un errore strutturato ("message"),
+    # uno che finisce con "result".
+    contenuto = r.response or {}
+    return str(contenuto.get("result") or contenuto.get("message", "")), time.monotonic() - t0
 
 testo, durata = asyncio.run(_prova_tool("system_status"))
 check("un tool che non torna riceve una risposta al limite",

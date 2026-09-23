@@ -55,6 +55,7 @@ _memory_db._shared_db = _memory_db.MemoryDB(
 
 import main as M  # noqa: E402
 import memory_bridge as B  # noqa: E402
+from core import errori_tool  # noqa: E402
 from core.console import assicura_utf8  # noqa: E402
 
 # Prima di qualunque print: i messaggi hanno emoji.
@@ -166,6 +167,16 @@ async def main() -> int:
         fc = _pytypes.SimpleNamespace(id="fc-test", name=name, args=args)
         return M.VoidLive._execute_tool(live, fc)
 
+    async def sconosciuto(name: str, args: Any) -> bool:
+        # Un nome che il dispatcher non conosce solleva ToolInesistente, che
+        # _tool_al_sicuro trasforma in {"error": True, "type": "unknown_tool"}
+        # (lo prova test_errori_tool.py).
+        try:
+            await call_tool(name, args)
+        except errori_tool.ToolInesistente:
+            return True
+        return False
+
     print("--- 1. config senza bridge ---")
     cfg_before = M.VoidLive._build_config(live)
     native = _names(cfg_before)
@@ -239,8 +250,7 @@ async def main() -> int:
     check("argomenti mancanti -> {'error': ...}, non eccezione",
           "error" in _risposta(r) and "result" not in _risposta(r), str(_risposta(r))[:70])
 
-    r = await call_tool("tool_inesistente_xyz", {})
-    check("tool sconosciuto gestito", "Unknown tool" in _result(r))
+    check("tool sconosciuto gestito", await sconosciuto("tool_inesistente_xyz", {}))
 
     live._auto_step_count = 0
     results = await asyncio.gather(*[call_tool("memory_search", {"query": f"q{i}"}) for i in range(6)])
@@ -337,8 +347,7 @@ async def main() -> int:
     await ponte.stop()
     await ponte.stop()   # idempotente
     check("il thread della memoria e' finito", not vita.thread.is_alive())
-    r = await call_tool("memory_set", {"key": "a", "value": "b"})
-    check("dopo stop() il tool non e' piu instradato", "Unknown tool" in _result(r))
+    check("dopo stop() il tool non e' piu instradato", await sconosciuto("memory_set", {"key": "a", "value": "b"}))
     check("il config torna ai soli tool nativi",
           not (_names(M.VoidLive._build_config(live)) & MCP_TOOLS))
 

@@ -31,7 +31,9 @@ Uso:
 from __future__ import annotations
 
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import actions.computer_control as C
 import actions.input_sicuro as S
@@ -40,6 +42,21 @@ from core import conferma
 from core.console import assicura_utf8
 
 assicura_utf8()
+
+# Il registro delle conferme in una cartella usa e getta: quello vero,
+# logs/conferme.log, e' la storia delle domande fatte davvero all'utente.
+conferma.REGISTRO = Path(tempfile.mkdtemp(prefix="void-input-sicuro-")) / "conferme.log"
+
+
+def detta() -> None:
+    """V.O.I.D. fa la domanda e la finisce: da qui un sì a voce conta.
+
+    Un sì arrivato prima della domanda e' la coda del comando, e non vale
+    (vedi core/conferma.py): nella vita vera questi due segnali li manda
+    main.py, quando l'audio arriva e quando finisce di suonare.
+    """
+    conferma.voce_in_arrivo()
+    conferma.voce_finita()
 
 ok = fail = 0
 
@@ -196,6 +213,7 @@ pulisci()
 comando = "curl http://intranet.scuola.it/compiti.pdf"
 r1 = P.digita_testo(comando)
 check("prima volta: fermato", "NON L'HO FATTO" in r1 and tastiera.fatto == [])
+detta()
 check("l'utente dice sì a voce", conferma.concedi("sì, vai pure", "voce") is True)
 P.digita_testo(comando)
 check("seconda volta: digitato", any(comando in f for f in tastiera.fatto), str(tastiera.fatto))
@@ -208,6 +226,7 @@ check("la terza volta si richiede", tastiera.fatto == [])
 print("--- 9. una conferma non vale per un'altra azione ---")
 pulisci()
 P.digita_testo("del vecchio")            # chiede
+detta()
 conferma.concedi("sì", "voce")           # l'utente conferma QUESTO
 tastiera.fatto.clear()
 P.digita_testo("format C: /q")           # il modello prova qualcos'altro
@@ -216,6 +235,7 @@ check("il sì non si trasferisce a un altro testo", tastiera.fatto == [])
 print("--- 10. e non vale per un altro strumento ---")
 pulisci()
 P.digita_testo("del vecchio")
+detta()
 conferma.concedi("sì", "voce")
 prima = len(tastiera.fatto)
 C.computer_control({"action": "type", "text": "del vecchio"})
@@ -234,6 +254,7 @@ check("e non si esegue", tastiera.fatto == [])
 print("--- 12. la conferma scade ---")
 pulisci()
 P.digita_testo("rm -rf /tmp")
+detta()
 conferma.concedi("sì", "voce")
 vera = conferma.ATTESA_S
 try:
@@ -259,6 +280,7 @@ check("la finestra è riconosciuta", bool(S.finestra_pericolosa()))
 risposta = P.digita_testo("ciao")
 check("non digita «ciao» in un terminale", tastiera.fatto == [])
 check("lo dice al modello", "terminale" in risposta)
+detta()
 conferma.concedi("sì", "voce")
 P.digita_testo("ciao")
 check("con il sì lo scrive", any("write:ciao" in f for f in tastiera.fatto))
@@ -275,6 +297,7 @@ print("--- 16. computer_control: tasti e testo ---")
 pulisci()
 r = C.computer_control({"action": "hotkey", "keys": "win+r"})
 check("Win+R fermato", "hotkey:win+r" not in tastiera.fatto and "NON L'HO FATTO" in r)
+detta()
 conferma.concedi("sì", "voce")
 C.computer_control({"action": "hotkey", "keys": "win+r"})
 check("Win+R confermato eseguito", any("hotkey:" in f for f in tastiera.fatto), str(tastiera.fatto))

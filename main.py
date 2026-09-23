@@ -107,6 +107,7 @@ from google import genai
 from google.genai import types
 from config import VOICE_NAME
 from core import conferma, registro_tool
+from core import azioni_irreversibili, errori_tool
 from core.background import in_sottofondo
 from core.console import assicura_utf8
 from core.diario import diario
@@ -678,13 +679,15 @@ TOOL_DECLARATIONS = [
             "per le email: quello è automazione della tastiera su "
             "WhatsApp e Telegram, cioè scrive in una finestra, non "
             "spedisce davvero.\n"
-            "CONFERMA PRIMA DI INVIARE. 'send' è l'unica azione che esce "
-            "dal computer e non si può disfare: rileggi all'utente "
-            "destinatario, oggetto e testo, e aspetta un sì esplicito. Il "
-            "fatto che abbia dettato il testo NON è il permesso di "
-            "spedirlo — la dettatura è la bozza. Se manca l'indirizzo o "
-            "l'oggetto, chiedilo: non inventarlo e non ricavarlo dalla "
-            "memoria.\n"
+            "LA CONFERMA LA CHIEDE IL TOOL. 'send' è l'unica azione che "
+            "esce dal computer e non si può disfare, quindi non spedisce "
+            "subito: ti restituisce la domanda esatta da fare all'utente, e "
+            "spedisce solo dopo il suo sì a voce. Chiamalo appena hai "
+            "destinatario, oggetto e testo, e non chiedere tu 'la invio?' "
+            "prima: sarebbe una domanda in più. Se il testo è lungo, "
+            "rileggilo all'utente prima di chiamarlo (la domanda del tool "
+            "ripete solo quello corto). Se manca l'indirizzo o l'oggetto, "
+            "chiedilo: non inventarlo e non ricavarlo dalla memoria.\n"
             "Per 'search', scrivi 'query' nella sintassi di Gmail, non in "
             "italiano: 'from:amazon', 'subject:fattura', 'is:unread', "
             "'has:attachment', 'newer_than:7d', 'after:2026/01/01'. "
@@ -776,11 +779,12 @@ TOOL_DECLARATIONS = [
             "chiamare il tool, che accetta solo date scritte "
             "('2026-09-14 15:00'). Se il giorno è ambiguo chiediglielo: un "
             "appuntamento nel giorno sbagliato è peggio di una domanda.\n"
-            "CONFERMA PRIMA DI CANCELLARE. 'delete' è l'unica azione che "
-            "distrugge qualcosa che l'utente aveva messo in agenda: "
-            "rileggi ad alta voce quale impegno stai per cancellare e "
-            "aspetta un sì. Vale anche per 'move' quando sposta un "
-            "impegno con altre persone.\n"
+            "CANCELLARE CHIEDE CONFERMA DA SÉ. Con 'delete' il tool non "
+            "cancella subito: ti restituisce la domanda da fare, e cancella "
+            "solo dopo il sì a voce dell'utente. Prima di chiamarlo di' "
+            "quale impegno è (titolo e giorno), ma non chiedere tu 'lo "
+            "cancello?': ci pensa il tool. Per 'move' di un impegno con "
+            "altre persone, invece, rileggi e aspetta tu un sì.\n"
             "'move' e 'delete' agiscono sull'ULTIMO elenco mostrato: "
             "'cancella il secondo' → event_id='2', senza richiamare prima "
             "list. Senza un elenco appena mostrato, richiama action='list'. "
@@ -2068,6 +2072,9 @@ class VoidLive:
             return max(0.2, scadenza - time.monotonic())
 
         print("[VOID] 🔴 Spegnimento…")
+        # Una domanda di conferma rimasta senza risposta si chiude qui, e
+        # nel registro delle conferme resta scritto perche'.
+        conferma.annulla("spegnimento di V.O.I.D.")
         time.sleep(min(self.SALUTO_S, rimasto()))      # il tempo di salutare
 
         for cosa, chiudi in (("controllo remoto", lambda: self.tailscale_alla_chiusura(min(4.0, rimasto()))),
@@ -2210,6 +2217,7 @@ class VoidLive:
         # veniva buttata via intera, senza un suono.
         self._interrupted = getattr(self, "_turno_in_corso", True)
         self._attesa_fino = 0.0
+        conferma.voce_interrotta()
         q = self.audio_in_queue
         if q is not None:
             try:
@@ -2326,11 +2334,6 @@ class VoidLive:
             self.session.send_realtime_input(text=text),
             self._loop
         )
-
-    def speak_error(self, tool_name: str, error: str):
-        short = str(error)[:120]
-        self.ui.write_log(f"ERR: {tool_name} — {short}")
-        self.speak(f"Signore, {tool_name} ha dato un errore. {short}")
 
     def _vocabulary_hint(self) -> str:
         """Nomi propri noti, da dare a chi trascrive la voce.
@@ -2635,6 +2638,12 @@ class VoidLive:
         gli altri non partivano nemmeno. Adesso partono tutti insieme,
         quindi ognuno risponde per se' — anche quando e' un errore, e
         anche quando non risponde affatto (vedi ATTESA_TOOL_S).
+
+        Da qui un errore non esce mai: diventa una risposta strutturata,
+        {"error": True, "type": ..., "message": ...} (core/errori_tool.py),
+        cosi' Gemini sa che il tool e' fallito e decide lui se dirlo
+        all'utente o provare un'altra strada. Prima gli arrivava il testo
+        dell'eccezione dentro "result", e lo leggeva ad alta voce.
         """
         limite = self.ATTESA_TOOL_LUNGO_S if fc.name in self._TOOL_LUNGHI else self.ATTESA_TOOL_S
         # Il registro delle chiamate passa da qui perche' e' l'unico punto
@@ -2642,47 +2651,120 @@ class VoidLive:
         # non costa niente al ciclo (una riga in coda, vedi
         # core/registro_tool.py) e non registra nessun parametro.
         _inizio = time.monotonic()
+        tentativi = [0]
 
         def _registra_esito(risposta: types.FunctionResponse | None, esito: str | None = None) -> None:
             durata = (time.monotonic() - _inizio) * 1000.0
             if esito is None:
-                contenuto = (risposta.response or {}).get("result") if risposta else ""
-                esito = registro_tool.esito_di(contenuto)
+                contenuto = (risposta.response or {}) if risposta else {}
+                # {"error": ...} e' un fallimento anche senza eccezioni: la
+                # memoria risponde cosi' (memory_bridge.py).
+                esito = (registro_tool.ERRORE if contenuto.get("error")
+                         else registro_tool.esito_di(contenuto.get("result")))
             registro_tool.registra(fc.name, esito, durata, dict(fc.args or {}))
 
         try:
-            risposta = await asyncio.wait_for(self._execute_tool(fc), timeout=limite)
+            # Il limite copre anche le riprove: tutte insieme non tengono
+            # Gemini in attesa piu' di un tentativo solo.
+            risposta = await asyncio.wait_for(self._tool_con_riprove(fc, tentativi), timeout=limite)
             _registra_esito(risposta)
             return risposta
         except TimeoutError:
+            # Solo il limite qui sopra: un TimeoutError del tool arriva
+            # avvolto in ToolFallito (vedi _tool_con_riprove).
             _registra_esito(None, registro_tool.ERRORE)
             print(f"[VOID] ⏱️  {fc.name} non ha risposto in {limite:.0f}s: smetto di aspettarlo")
             self.ui.write_log(f"SYS: {fc.name} non ha risposto in {limite:.0f}s.")
             if fc.name in ("screen_process", "homework_help"):
                 # Come per un errore: una vista a meta' non deve lasciare
                 # la vista bloccata per il resto della sessione.
-                self._pending_vision = None
-                self._vision_busy = False
-                self._vision_cam_active = False
-                self._vision_close_pending = False
-                self._scanning_active = False
+                self._libera_vista()
             if not self.ui.muted:
                 self.ui.set_state(self._stato_a_riposo())
             return types.FunctionResponse(
                 id=fc.id, name=fc.name,
-                response={"result": (
-                    f"Il tool '{fc.name}' non ha risposto entro {limite:.0f} secondi e "
-                    "potrebbe essere ancora in corso. Dillo all'utente in una frase "
-                    "breve, senza inventare il risultato."
-                )},
+                response=errori_tool.risposta_di_errore(
+                    fc.name, errori_tool.TIMEOUT, max(1, tentativi[0]), fc.args, ancora_in_corso_s=limite),
             )
         except Exception as e:
             _registra_esito(None, registro_tool.ERRORE)
+            return self._risposta_di_errore(fc, e)
+
+    async def _tool_con_riprove(self, fc, tentativi: list[int]) -> types.FunctionResponse:
+        """`_execute_tool`, ripetuto se l'errore e' passeggero e il tool innocuo.
+
+        Si riprova solo un errore recuperabile (rete, timeout, limite di
+        richieste, servizio fuori uso) di un tool che legge e basta
+        (`errori_tool.ripetibile`): una mail, un clic o una finestra chiusa
+        non si ripetono mai da soli, perche' il primo tentativo puo' essere
+        andato a segno prima di fallire. Ogni tentativo riparte da
+        `_execute_tool` intero, quindi i controlli che stanno in cima (le
+        azioni rischiose decise in autonomia, il tetto dei passaggi) si
+        rifanno ogni volta: nessuna riprova ci passa accanto.
+
+        Se l'ultimo tentativo fallisce solleva ToolFallito, con l'errore vero
+        e quanti tentativi. `tentativi` e' una lista di un elemento perche'
+        chi chiama lo legga anche se il limite di tempo ferma tutto a meta'.
+        """
+        inizio = time.monotonic()
+        while True:
+            tentativi[0] += 1
+            try:
+                return await self._execute_tool(fc)
+            except Exception as e:
+                tipo = errori_tool.classifica(e)
+                riprova = tentativi[0]
+                if (tipo not in errori_tool.RECUPERABILI
+                        or not errori_tool.ripetibile(fc.name, fc.args)
+                        or riprova > errori_tool.RIPROVE_MAX
+                        or time.monotonic() - inizio > errori_tool.RIPROVA_ENTRO_S
+                        # Gemini non vuole piu' la risposta, o si sta spegnendo.
+                        or fc.id in getattr(self, "_tool_annullati", ())
+                        or getattr(self, "_spegnendo", False)):
+                    raise errori_tool.ToolFallito(e, tipo, tentativi[0]) from e
+                attesa = errori_tool.attesa_prima_di_riprovare(tipo, riprova)
+                print(f"[VOID] 🔁 {fc.name}: {tipo} ({type(e).__name__}: {e}), "
+                      f"riprovo fra {attesa:g}s ({riprova}/{errori_tool.RIPROVE_MAX})")
+                self.ui.write_log(f"SYS: {fc.name} — {errori_tool.per_il_log(tipo)}, riprovo.")
+                await asyncio.sleep(attesa)
+
+    def _risposta_di_errore(self, fc, errore: BaseException) -> types.FunctionResponse:
+        """Un tool fallito: tutto nel log, a Gemini e all'HUD solo cosa e' successo.
+
+        Il testo dell'eccezione e il traceback restano qui (logs/void.log
+        sotto pythonw): dentro ci sono percorsi, indirizzi, pezzi di risposta
+        di un server, e quello che arriva a Gemini finisce detto a voce.
+        """
+        if isinstance(errore, errori_tool.ToolFallito):
+            originale, tipo, tentativi = errore.originale, errore.tipo, errore.tentativi
+        else:
+            originale, tipo, tentativi = errore, errori_tool.classifica(errore), 1
+        print(f"[VOID] ❌ {fc.name} fallito ({tipo}, tentativi: {tentativi}): "
+              f"{type(originale).__name__}: {originale}")
+        traceback.print_exception(originale)
+        try:
+            self.ui.write_log(f"ERR: {fc.name} — {errori_tool.per_il_log(tipo)}")
+            if not self.ui.muted and not getattr(self, "_scanning_active", False):
+                self.ui.set_state(self._stato_a_riposo())
+        except Exception:
+            # Un HUD che non si aggiorna non deve togliere a Gemini la risposta.
             traceback.print_exc()
-            return types.FunctionResponse(
-                id=fc.id, name=fc.name,
-                response={"result": f"Tool '{fc.name}' failed: {e}"},
-            )
+        return types.FunctionResponse(
+            id=fc.id, name=fc.name,
+            response=errori_tool.risposta_di_errore(fc.name, tipo, tentativi, fc.args),
+        )
+
+    def _libera_vista(self) -> None:
+        """Una vista rimasta a meta' (errore o tempo scaduto) non blocca le prossime.
+
+        Senza, _vision_busy restava True per sempre e screen_process e
+        homework_help restavano spenti per il resto della sessione.
+        """
+        self._pending_vision = None
+        self._vision_busy = False
+        self._vision_cam_active = False
+        self._vision_close_pending = False
+        self._scanning_active = False
 
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
@@ -2690,24 +2772,37 @@ class VoidLive:
 
         print(f"[VOID] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
-        _risky = False
-        if name == "send_message":
-            _risky = True
-        elif name == "computer_control":
-            _keys = str(args.get("keys", "")).lower()
-            _action = str(args.get("action", "")).lower()
-            if "alt+f4" in _keys or _action in ("close", "close_window"):
-                _risky = True
 
-        if _risky and getattr(self, "_autonomous_context", False):
-            return types.FunctionResponse(
-                id=fc.id, name=name,
-                response={"result": (
-                    "Questa azione (chiudere qualcosa o mandare un messaggio) l'hai decisa tu autonomamente, "
-                "non te l'ha chiesta l'utente in questo momento. Chiedigli il permesso a voce, con una "
-                "frase breve e chiara, e NON eseguirla finché non conferma."
-                )}
-            )
+        # Le azioni che non si disfano (core/azioni_irreversibili.py) partono
+        # solo dopo un sì a voce dell'utente (core/conferma.py): sempre,
+        # dentro e fuori la modalita' autonoma. Prima qui c'era un blocco
+        # solo per la modalita' autonoma, e solo per send_message e Alt+F4:
+        # fuori da li' una mail, un messaggio o un'app chiusa partivano
+        # senza chiedere, e dentro bastava che l'utente dicesse una cosa
+        # qualsiasi. Sta qui, dentro _tool_al_sicuro, perche' passi dalla
+        # stessa gestione degli errori di tutto il resto: ogni tentativo la
+        # rifa' da capo (e queste azioni errori_tool non le riprova mai).
+        # Gli altri tool non pagano niente: `TOOL` e' un insieme.
+        if name in azioni_irreversibili.TOOL:
+            fuori = asyncio.get_running_loop()
+            prepara = azioni_irreversibili.da_preparare(name, args)
+            if prepara is not None:
+                # computer_settings con la sola descrizione: l'azione la
+                # ricava un modello, e senza non si vedrebbe una chiusura.
+                args = await fuori.run_in_executor(None, prepara, args)
+            # Nel thread del pool: guarda chi c'e' in primo piano.
+            irreversibile = await fuori.run_in_executor(None, azioni_irreversibili.trova, name, args)
+            if irreversibile is not None:
+                fermati = await fuori.run_in_executor(None, lambda: conferma.richiedi(
+                    irreversibile.chiave, irreversibile.dettaglio, irreversibile.descrizione,
+                    irreversibile.domanda,
+                    motivo=(f"«{irreversibile.descrizione}» non si può disfare, e parte solo "
+                            "con un sì dell'utente"),
+                    autonoma=getattr(self, "_autonomous_context", False)))
+                if fermati:
+                    if not self.ui.muted:
+                        self.ui.set_state(self._stato_a_riposo())
+                    return types.FunctionResponse(id=fc.id, name=name, response={"result": fermati})
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -3272,20 +3367,17 @@ class VoidLive:
                           "e non chiamare altri strumenti.")
 
             else:
-                result = f"Unknown tool: {name}"
+                raise errori_tool.ToolInesistente(name)
 
-        except Exception as e:
-            result = f"Tool '{name}' failed: {e}"
-            traceback.print_exc()
-            # Un errore durante una cattura vision lasciava _vision_busy=True per sempre,
-            # disattivando definitivamente screen_process/homework_help per la sessione.
+        except Exception:
+            # L'errore non diventa piu' una frase qui: sale a _tool_al_sicuro,
+            # che lo classifica, decide se riprovare e risponde a Gemini con
+            # un errore strutturato. Qui resta solo quello che sa questo
+            # punto: una cattura della vista a meta' non deve spegnere
+            # screen_process e homework_help per il resto della sessione.
             if name in ("screen_process", "homework_help"):
-                self._pending_vision       = None
-                self._vision_busy          = False
-                self._vision_cam_active    = False
-                self._vision_close_pending = False
-                self._scanning_active      = False
-            self.speak_error(name, str(e))
+                self._libera_vista()
+            raise
 
         if not self.ui.muted and not getattr(self, "_scanning_active", False):
             self.ui.set_state(self._stato_a_riposo())
@@ -3337,10 +3429,17 @@ class VoidLive:
         # lenta. E conserva l'ordine, che e' quello che Gemini si aspetta di
         # ritrovare in `send_tool_response`.
         try:
-            risposte = await asyncio.gather(*(self._tool_in_corsia(fc) for fc in chiamate))
+            esiti = await asyncio.gather(*(self._tool_in_corsia(fc) for fc in chiamate),
+                                         return_exceptions=True)
         finally:
             for fc in chiamate:
                 self._tool_in_volo.discard(fc.id)
+        # _tool_al_sicuro non lascia uscire errori, ma se ne sfuggisse uno
+        # (un guasto qui intorno, non nel tool) diventa la risposta di quel
+        # tool e basta. Senza return_exceptions il gather perdeva le
+        # risposte di tutto il turno, e Gemini restava muto ad aspettarle.
+        risposte = [self._risposta_di_errore(fc, esito) if isinstance(esito, BaseException) else esito
+                    for fc, esito in zip(chiamate, esiti, strict=True)]
         valide = [r for r in risposte if r.id not in self._tool_annullati]
         for r in risposte:
             self._tool_annullati.discard(r.id)
@@ -3378,7 +3477,12 @@ class VoidLive:
             contenuto = r.response or {}
             if contenuto.get("silent"):
                 continue            # save_memory: non c'e' niente da dire
-            esito = contenuto.get("result", contenuto.get("error", ""))
+            if contenuto.get("error") is True:
+                # Un errore strutturato (core/errori_tool.py): il messaggio e'
+                # gia' scritto per Gemini, senza dettagli interni.
+                esito = f"ERRORE ({contenuto.get('type', '')}): {contenuto.get('message', '')}"
+            else:
+                esito = contenuto.get("result", contenuto.get("error", ""))
             fc = per_id.get(r.id)
             argomenti = ", ".join(f"{k}={v!r}" for k, v in dict(fc.args or {}).items())[:300] if fc else ""
             righe.append(f"{r.name}({argomenti}): {str(esito)[:4000]}")
@@ -3618,6 +3722,11 @@ class VoidLive:
         while True:
             await asyncio.sleep(0.4)
             self._avvisa_se_gemini_tace()
+            # Il silenzio dopo una domanda di conferma non arriva come
+            # evento: ci si accorge qui che e' scaduta, e V.O.I.D. lo dice.
+            for avviso in conferma.scadute():
+                in_sottofondo(self._manda_al_modello(f"[CONFERMA] {avviso}", "conferma scaduta"),
+                              "conferma-scaduta")
             with self._speaking_lock:
                 sta_parlando = self._is_speaking
             if sta_parlando:
@@ -3785,6 +3894,9 @@ class VoidLive:
                         if self._interrupted:
                             pass  # discard: interrupted
                         else:
+                            # Se c'e' una conferma in sospeso, questa e' la
+                            # domanda: da qui in poi una risposta conta.
+                            conferma.voce_in_arrivo()
                             self._turno_in_corso = True
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
@@ -3831,6 +3943,9 @@ class VoidLive:
                             # della risposta NUOVA verrebbe scartato.
                             self._interrupted = False
                             self._turno_in_corso = False
+                            # Una domanda di conferma a meta' non e' stata
+                            # sentita tutta: un sì detto sopra non vale.
+                            conferma.voce_interrotta()
                             q = self.audio_in_queue
                             while q is not None and not q.empty():
                                 try:
@@ -4053,6 +4168,11 @@ class VoidLive:
                         # davvero, non solo generata. E' questo l'istante
                         # da cui contare.
                         self._riapri_dopo_risposta()
+                        if conferma.voce_finita():
+                            # Era una domanda di conferma: l'ascolto resta
+                            # aperto finche' la risposta puo' arrivare,
+                            # o il sì cadrebbe a finestra chiusa.
+                            self._tieni_aperto(conferma.ATTESA_RISPOSTA_S)
                     continue
                 self.set_speaking(True)
                 self._send_voice_envelope(chunk)

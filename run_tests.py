@@ -52,6 +52,7 @@ _PRODUZIONE = (
     ".env",                             # i segreti
     ".cache/copertine",                 # le copertine dei libri imparate
     "config/libri.json",                # i libri della libreria
+    "logs/conferme.log",                # le conferme chieste davvero all'utente
 )
 
 

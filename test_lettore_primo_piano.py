@@ -32,6 +32,7 @@ Uso:
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 import actions.input_sicuro as S
@@ -40,6 +41,11 @@ from core import conferma
 from core.console import assicura_utf8
 
 assicura_utf8()
+
+# Qui si prova anche che digita_testo, con un terminale davanti, chiede
+# conferma: quella domanda va in un registro usa e getta, non in
+# logs/conferme.log, che e' la storia delle domande fatte davvero.
+conferma.REGISTRO = Path(tempfile.mkdtemp(prefix="void-lettore-")) / "conferme.log"
 
 ok = fail = 0
 

@@ -569,7 +569,9 @@ ACTION_MAP: dict[str, Callable[..., Any]] = {
     "shutdown":            shutdown_computer,
 }
 
-_DANGEROUS_ACTIONS = {"restart", "shutdown"}
+# Riavvio, spegnimento e chiusure chiedono conferma a voce prima di arrivare
+# qui: vedi core/azioni_irreversibili.py. Prima c'era un `confirmed=yes`
+# da passare nella chiamata, cioe' una conferma che scriveva il modello.
 
 
 
@@ -608,6 +610,26 @@ Rules:
         print(f"[Settings] Intent detection failed: {e}")
         return {"action": description.lower().replace(" ", "_"), "value": None}
 
+
+def risolvi_azione(params: dict) -> dict:
+    """I parametri con `action` (e `value`) ricavati dalla descrizione, se mancavano.
+
+    main.py la chiama prima di decidere se serve una conferma
+    (core/azioni_irreversibili.py): con la sola descrizione, "chiudi
+    Discord" non si sarebbe riconosciuto come una chiusura, e sarebbe
+    passato senza domanda. computer_settings() trova poi l'azione gia'
+    scritta e non la ricava una seconda volta.
+    """
+    params = dict(params or {})
+    description = str(params.get("description", "") or "").strip()
+    if str(params.get("action", "") or "").strip() or not description:
+        return params
+    detected = _detect_action(description)
+    params["action"] = detected.get("action", "")
+    if params.get("value") is None:
+        params["value"] = detected.get("value")
+    return params
+
 def computer_settings(
     parameters: dict | None = None,
     response=None,
@@ -636,14 +658,6 @@ def computer_settings(
     print(f"[Settings] Action: {action}  Value: {value}  OS: {_OS}")
     if player:
         player.write_log(f"[Settings] {action}")
-
-    if action in _DANGEROUS_ACTIONS:
-        confirmed = str(params.get("confirmed", "")).lower()
-        if confirmed not in ("yes", "true", "1", "confirm"):
-            return (
-                f"Sto per {action} il computer. "
-                f"Se è giusto, richiamami con confirmed=yes."
-            )
 
     if action == "volume_set":
         try:

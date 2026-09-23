@@ -101,7 +101,11 @@ check("anche la sessione vision saluta uguale",
       "signore" in _SP._SYSTEM_PROMPT and "every reply" in _SP._SYSTEM_PROMPT.lower())
 
 _main = open("main.py", encoding="utf-8").read()
-check("le frasi fisse sono in italiano", "Signore," in _main)
+# Qui si controllava anche che in main.py ci fosse "Signore,": l'unica frase
+# fissa era quella di speak_error ("Signore, X ha dato un errore. <testo
+# dell'eccezione>"), tolta il 2026-09-23 proprio perche' diceva a voce il
+# testo dell'eccezione. Gli errori dei tool adesso li dice Gemini, dalla
+# risposta strutturata (vedi test_errori_tool.py).
 check("nessun 'Sir,' rimasto in main.py", "Sir," not in _main)
 _meteo = open("actions/weather_report.py", encoding="utf-8").read()
 check("nemmeno nel meteo", "Sir," not in _meteo)

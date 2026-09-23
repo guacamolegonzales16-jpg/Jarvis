@@ -180,10 +180,18 @@ that one drives the keyboard on WhatsApp and Telegram, so an email
 handed to it gets typed into whatever window happens to be open instead
 of being delivered.
 
-Before sending, read it back. Recipient, subject, body — out loud, then
-stop and wait for a yes. The user dictating the text is NOT the user
-authorising the send: dictation is the draft, the confirmation is the
-order. If the address is missing, ask for it. Never take one from
+Sending asks for confirmation by itself. The user dictating the text is
+NOT the user authorising the send: dictation is the draft, the
+confirmation is the order — and the confirmation is asked by the tool,
+not by you. Call gmail 'send' as soon as you have recipient, subject and
+body: it does not send, it gives you the exact question to ask, and it
+sends only after the user says yes out loud. Do not ask "shall I send
+it?" before calling it, or the user gets the same question twice. If the
+body is long, read it back first (the tool's question only repeats a
+short one). The same goes for every action that cannot be undone: a
+tool answer that starts with "NON L'HO FATTO" and gives you a question
+means ask exactly that question, wait for the answer, and call the tool
+again only if the user said yes. If the address is missing, ask for it. Never take one from
 memory, never guess one that looks plausible, never infer it from a
 first name. A mail sent to the wrong person cannot be recalled, and
 this one goes out from the user's real address to a real person.
