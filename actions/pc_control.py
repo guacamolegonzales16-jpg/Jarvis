@@ -8,6 +8,7 @@ import webbrowser
 import pyperclip
 
 from actions.input_sicuro import guardia_testo
+from core.tastiera import scrivi
 
 def digita_testo(testo: str):
     """
@@ -27,9 +28,14 @@ def digita_testo(testo: str):
     # Diamo un secondo di tempo prima di iniziare a digitare
     time.sleep(1)
 
-    # Scrive il testo simulando la tastiera
-    pyautogui.write(testo, interval=0.05) # L'intervallo simula la velocità di scrittura umana
-    
+    # Il testo intero in un colpo, accenti compresi (core/tastiera.py).
+    # Prima era pyautogui.write a 50 ms per carattere, che le lettere
+    # accentate le saltava in silenzio: "perché è così" → "perch  cos".
+    try:
+        scrivi(testo)
+    except OSError as e:
+        return f"Non sono riuscito a digitare: {e}."
+
     # Preme il tasto Invio
     pyautogui.press('enter')
     return f"Ho digitato per te: '{testo}'"

@@ -118,6 +118,11 @@ C.pyautogui = tastiera            # type: ignore[assignment]
 C.pyperclip = appunti             # type: ignore[assignment]
 C._PYAUTOGUI = True               # type: ignore[assignment]
 C._PYPERCLIP = True               # type: ignore[assignment]
+# Il testo si scrive con core/tastiera.scrivi (SendInput), non piu' con
+# pyautogui.write: senza questa riga le prove premerebbero tasti VERI nella
+# finestra in primo piano.
+P.scrivi = tastiera.write         # type: ignore[assignment]
+C.scrivi = tastiera.write         # type: ignore[assignment]
 
 # Di base nessun terminale davanti: le prove che ne vogliono uno se lo
 # mettono da sole.

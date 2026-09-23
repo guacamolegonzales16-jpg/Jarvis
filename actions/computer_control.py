@@ -19,6 +19,7 @@ from typing import Any, cast
 # pyautogui pesa 174 ms all'avvio e serve solo se si clicca davvero:
 # si carica al primo uso. FAILSAFE e PAUSE stanno in core/pigro.py.
 from core.pigro import PYAUTOGUI_C_E as _PYAUTOGUI, pyautogui
+from core.tastiera import scrivi
 
 try:
     import pyperclip
@@ -152,9 +153,12 @@ def _user_profile() -> dict:
     return {}
 
 def _type(text: str, interval: float = 0.03) -> str:
+    # `interval` resta nella firma per chi lo passa, ma non serve piu':
+    # core/tastiera.py manda la frase intera, accenti compresi (typewrite
+    # le lettere accentate le saltava in silenzio).
     _require_pyautogui()
     time.sleep(0.3)
-    pyautogui.typewrite(text, interval=interval)
+    scrivi(text)
     return f"Typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
@@ -171,7 +175,7 @@ def _smart_type(text: str, clear_first: bool = True) -> str:
         pyautogui.hotkey(paste_key, "v")
         return f"Smart-typed (clipboard): {text[:60]}{'…' if len(text) > 60 else ''}"
 
-    pyautogui.typewrite(text, interval=0.04)
+    scrivi(text)
     return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
