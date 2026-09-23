@@ -1511,6 +1511,31 @@ _in_corso = threading.Lock()
 # I tempi dell'ultimo lavoro, per chi li vuole in tabella (bench/compiti_tempi.py).
 ultimi_tempi: Tempi | None = None
 
+# Quello che servira' DOPO lo sfogliare, e costa caricarlo la prima volta:
+# SymPy per il calcolo (il primo "calcolo simbolico" costava 600-750 ms
+# contro i 60-90 dei successivi, bench/compiti_tempi.py del 2026-09-21),
+# python-docx e fpdf2 per i file (la prima "risposta finale" 360-919 ms,
+# di cui ~150 e ~480 di import). Mentre il lettore apre il libro si
+# aspetta lo schermo per secondi: e' tempo libero, e ogni attesa lascia il
+# GIL al thread che carica.
+PRECARICA = ("actions.matematica", "docx", "fpdf")
+
+
+def _precarica(moduli: tuple[str, ...] = PRECARICA) -> threading.Thread:
+    """Importa `moduli` in un thread, e torna subito (anche studio_libro, per il Word)."""
+    import importlib
+
+    def _importa() -> None:
+        for modulo in moduli:
+            try:
+                importlib.import_module(modulo)
+            except Exception:  # noqa: BLE001 — chi lo usa dopo lo reimporta e vede l'errore vero
+                pass
+
+    filo = threading.Thread(target=_importa, name="compiti-precarica", daemon=True)
+    filo.start()
+    return filo
+
 
 def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
     """Il testo dei compiti di quella materia, dal registro.
@@ -1631,6 +1656,7 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None,
     if not _in_corso.acquire(blocking=False):
         return "Sto già facendo dei compiti: aspetta che finisca quelli."
     tempi = ultimi_tempi = Tempi()
+    _precarica()
     try:
         lettore = Lettore(prep.materia, prep.motore, tempi=tempi, libro=prep.libro, avvisa=a_voce,
                           fermati=fermati)

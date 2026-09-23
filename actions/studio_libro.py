@@ -38,7 +38,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from actions.compiti_libro import (_CLAUDE, CompitiError, _in_corso, _maiuscola, apri_file,
+from actions.compiti_libro import (_CLAUDE, CompitiError, _in_corso, _maiuscola, _precarica, apri_file,
                                    cartella_documenti, chiedi_json, consegne_dal_registro, motore_detto)
 from actions.libri import LibriError
 from actions.libri import scegli as scegli_libro
@@ -598,6 +598,8 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) ->
 
     if not _in_corso.acquire(blocking=False):
         return "Sto già usando il libro per un altro lavoro: aspetta che finisca."
+    # python-docx (~150 ms di import) si carica mentre il libro si apre, come nei compiti.
+    _precarica(("docx",))
     try:
         # `libro` = quello di libri.json (vedi prepara). `avvisa` porta i
         # messaggi del lettore dove li vede l'utente: fra quelli c'e'

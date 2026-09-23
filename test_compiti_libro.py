@@ -661,5 +661,42 @@ try:
 except C.CompitiError as e:
     check("troppi esercizi: chiede quali", "troppi" in str(e))
 
+print("--- il calcolo e i file si caricano mentre il libro si apre ---")
+# SymPy, python-docx e fpdf2 costavano ~1,2 s al primo compito, dentro il
+# lavoro: si caricano in sottofondo appena comincia, prima del lettore.
+import importlib as _il  # noqa: E402
+
+import actions.lettore_libri as _LL  # noqa: E402
+
+ordine: list[str] = []
+_precarica_vera, _lettore_vero = C._precarica, _LL.Lettore
+
+
+class _LettoreChePartePiano:
+    def __init__(self, *a: Any, **k: Any) -> None:
+        ordine.append("lettore")
+        raise _LL.LettoreError("prova: il libro non si apre")
+
+
+C._precarica = lambda: ordine.append("precarica")  # type: ignore[assignment]
+_LL.Lettore = _LettoreChePartePiano  # type: ignore[assignment,misc]
+try:
+    risposta = C.esegui(C.Preparato(materia="matematica", consegna="pag 5 n 1", giorno=None, esercizi=1))
+finally:
+    C._precarica, _LL.Lettore = _precarica_vera, _lettore_vero  # type: ignore[assignment,misc]
+check("il precaricamento parte prima del lettore", ordine == ["precarica", "lettore"], str(ordine))
+check("e un guasto del lettore resta un messaggio", "il libro non si apre" in risposta, risposta[:80])
+
+importati: list[str] = []
+_importa_vero = _il.import_module
+_il.import_module = lambda nome, *a, **k: importati.append(nome)  # type: ignore[assignment]
+try:
+    filo = C._precarica()
+    filo.join(5)
+finally:
+    _il.import_module = _importa_vero  # type: ignore[assignment]
+check("carica calcolo, Word e PDF, in un thread", importati == ["actions.matematica", "docx", "fpdf"]
+      and filo.daemon, str(importati))
+
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)
