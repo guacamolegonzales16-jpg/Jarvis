@@ -117,13 +117,12 @@ check("senza risultato: no", not C.accetta_proposta(es))
 es = esercizio("x^2-5x+6>0", "x < 2 ∨ x > 3", passi=[])
 check("senza passaggi: no", not C.accetta_proposta(es))
 
-print("--- 6. senza una riga «Soluzione» dal calcolatore non si tiene niente ---")
-# matematica scrive "Soluzione: ..." per le disequazioni, ma per «risolvi»
-# scrive "Soluzioni di ... in x:" con i valori nelle righe sotto: es.esatte
-# resta vuoto, e senza quello non c'è il risultato esatto da mettere nel
-# file. Allora la proposta si scarta e si passa dalla strada di sempre.
-# Vuol dire che il risparmio vale per le disequazioni — che sono il grosso
-# dei compiti veri — e non ancora per le equazioni.
+print("--- 6. anche le equazioni lasciano una riga «Soluzione» ---")
+# Fino al 2026-09-24 matematica scriveva "Soluzione: ..." solo per le
+# disequazioni; per «risolvi» c'era "Soluzioni di ... in x:" con i valori
+# nelle righe sotto, es.esatte restava vuoto e la proposta di un'equazione
+# si buttava sempre, anche giusta: una richiesta in piu' a Gemini, e nel
+# file il risultato ricopiato dal modello invece di quello del calcolo.
 es = C.Esercizio("1131", "493", testo="a) e b)", trovato=True,
                  conti=[{"punto": "a", "azione": "risolvi", "espressione": "x^2-4=0"},
                         {"punto": "b", "azione": "risolvi", "espressione": "x^2-9=0"}],
@@ -131,9 +130,23 @@ es = C.Esercizio("1131", "493", testo="a) e b)", trovato=True,
                  risultato_proposto="Punto a: x=±2;  Punto b: x=±3")
 C.calcola_esercizio(es)
 check("il calcolo è riuscito", es.verificato)
-check("ma non lascia una riga «Soluzione»", es.esatte == [], str(es.esatte))
-check("quindi la proposta si scarta", not C.accetta_proposta(es))
-check("e l'esercizio va alla richiesta dedicata", es.svolgimento == [])
+check("e lascia la sua riga «Soluzione», punto per punto",
+      es.esatte == ["Punto a: x = -2  oppure  x = 2", "Punto b: x = -3  oppure  x = 3"], str(es.esatte))
+check("con piu' conti il confronto e' sul testo: «±» non passa, la proposta si scarta",
+      not C.accetta_proposta(es) and es.svolgimento == [])
+
+# Un conto solo: il confronto lo fa SymPy, e una proposta giusta si tiene.
+# E' la prima equazione dei compiti veri del 2026-09-25.
+es = C.Esercizio("1182", "340", testo="|x^2-4x|-5=0", trovato=True,
+                 conti=[{"punto": "", "azione": "risolvi", "espressione": "|x^2-4x|-5=0"}],
+                 proposta=C.passi_da([{"spiegazione": "", "espressione": "|x^2-4x|-5=0"},
+                                      {"spiegazione": "Due casi", "espressione": "x^2-4x=5 ∨ x^2-4x=-5"},
+                                      {"spiegazione": "Unisco", "espressione": "x=-1 ∨ x=5"}]),
+                 risultato_proposto="x=-1 ∨ x=5")
+C.calcola_esercizio(es)
+check("un'equazione col valore assoluto: calcolo verificato", es.verificato, es.calcolo[:120])
+check("la sua proposta giusta si tiene, senza richiederla", C.accetta_proposta(es) and len(es.svolgimento) == 3)
+check("e nel file il risultato e' quello del calcolo", es.risultato == "x = -1  oppure  x = 5", es.risultato)
 
 print("--- 7. il confronto non si fa sugli spazi e sui simboli ---")
 n = C._normalizza_risultato

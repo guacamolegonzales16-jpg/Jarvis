@@ -317,6 +317,7 @@ Per ognuno trascrivi il testo ESATTAMENTE com'e' scritto:
 - 'svolgimento' e 'risultato': risolvilo anche, gia' che lo stai leggendo,
   col metodo che si usa a scuola (per le disequazioni: tutto a primo membro,
   scomposizione, zeri, studio del segno, soluzione). {regole_passaggi}
+  {regola_metodo}
   In 'risultato' la sola soluzione finale. Se non sai risolverlo o il testo
   e' incompleto, lascia vuoti tutti e due invece di inventare: verranno
   richiesti a parte.
@@ -331,16 +332,23 @@ legge; 'pagina_visibile_2' quello della seconda, se c'e'."""
 # era +1, sotto un risultato giusto con la spunta verde.
 _REGOLE_PASSAGGI = """Lo svolgimento e' un elenco di passaggi, e ogni
   passaggio ha:
-  * 'spiegazione': cosa fai e perche', a parole, con la matematica
-    leggibile (x², √x, ≤, ≥, frazioni come (x+1)/(x−2)); niente markdown;
+  * 'spiegazione': cosa fai e PERCHE', come lo spiegheresti a un compagno
+    che non ha capito. Nomina la regola o la proprieta' che usi (legge di
+    annullamento del prodotto; |A| = k con k > 0 equivale ad A = k oppure
+    A = -k; regola dei segni; condizione di esistenza...) e, quando scarti
+    o accetti una soluzione, di' perche'. Frasi brevi, la matematica
+    leggibile (x², √x, ≤, ≥, frazioni come (x+1)/(x−2)), niente markdown.
+    NON ripetere in fondo la formula a cui arrivi: e' quella di
+    'espressione', e nel file viene stampata sotto la spiegazione;
   * 'espressione': il problema INTERO come e' dopo quel passaggio, in
     notazione lineare per un calcolatore: x^2, sqrt(x), (x+1)/(x-2), |x|,
     <=, >=, != ; piu' condizioni vere insieme separate da ';', alternative
     con ∨. Ogni espressione deve essere EQUIVALENTE alla precedente: il
-    primo passaggio e' il testo dell'esercizio in questa notazione,
-    l'ultimo e' la soluzione (per esempio x < -2 ∨ x > 2, x = 3 ∨ x = -1,
-    impossibile, per ogni x reale). Verra' controllata col calcolo
-    simbolico, passaggio per passaggio;
+    primo passaggio e' il testo dell'esercizio in questa notazione, con la
+    spiegazione VUOTA (nel file il testo c'e' gia', e il ragionamento
+    generale va in 'metodo'); l'ultimo e' la soluzione (per esempio
+    x < -2 ∨ x > 2, x = 3 ∨ x = -1, impossibile, per ogni x reale). Verra'
+    controllata col calcolo simbolico, passaggio per passaggio;
   * 'a_parte': true per un conto fatto a parte, che non e' il problema
     intero: gli zeri di un fattore e TUTTO lo studio del segno (N >= 0,
     D > 0, x-3 >= 0, x^2+2x+4 > 0 sono condizioni su un fattore, non il
@@ -355,6 +363,17 @@ _REGOLE_PASSAGGI = """Lo svolgimento e' un elenco di passaggi, e ogni
   Se un passaggio e' solo un ragionamento senza formula (teoria, una
   dimostrazione, un problema da impostare a parole), lascia vuota
   l'espressione: non inventarne una."""
+
+# Il "come si ragiona" di ogni esercizio. I passaggi dicono cosa si fa
+# riga per riga; senza l'idea d'insieme chi li legge sa ricopiarli, ma non
+# sa rifare un esercizio uguale con altri numeri — ed e' per quello che i
+# compiti si fanno. Prima quest'idea finiva, quando c'era, nel primo
+# passaggio: "1. Scrivo l'equazione nella notazione lineare".
+_REGOLA_METODO = """'metodo': prima dei passaggi, in due o tre frasi, che tipo
+  di esercizio e', quale strategia si usa e perche' funziona, e l'errore
+  tipico da non fare (per esempio dimenticare di controllare le soluzioni
+  di ogni caso, o non cambiare verso moltiplicando per un numero
+  negativo). E' quello che serve per saperne rifare uno uguale."""
 
 
 def _schema_passo(gt: Any) -> Any:
@@ -387,6 +406,7 @@ def _schema_lettura(gt: Any) -> Any:
                 properties={"numero": testo, "testo": testo, "consegna_gruppo": testo,
                             "risultato_libro": testo, "completo": gt.Schema(type=gt.Type.BOOLEAN),
                             "immagine": gt.Schema(type=gt.Type.INTEGER), "conti": _schema_conti(gt),
+                            "metodo": testo,
                             "svolgimento": gt.Schema(type=gt.Type.ARRAY, items=_schema_passo(gt)),
                             "risultato": testo},
                 required=["numero", "testo", "completo", "conti"])),
@@ -422,6 +442,10 @@ class Esercizio:
     # stato confrontato col calcolo: vedi accetta_proposta().
     proposta: list[Passo] = field(default_factory=list)
     risultato_proposto: str = ""
+    # Come si ragiona: tipo di esercizio, strategia, errore da evitare. Lo
+    # scrive il modello leggendo la pagina, e di nuovo quando scrive lo
+    # svolgimento (vince il secondo: e' quello dei passaggi nel file).
+    metodo: str = ""
     # La verifica dei passaggi (actions/verifica_passaggi.py): quante
     # stesure ha avuto la catena, cosa non tornava nell'ultima (da dire al
     # modello se si richiede), e se l'ultimo passaggio arriva al risultato.
@@ -482,7 +506,7 @@ def leggi_esercizi(png: bytes, pagina: str, numeri: list[str],
     parti.append(_ISTRUZIONI_LETTURA.format(
         immagini=immagini, numeri=", ".join(numeri),
         regole_conti=_REGOLE_CONTI.format(azioni=", ".join(_AZIONI_CALCOLO)),
-        regole_passaggi=_REGOLE_PASSAGGI))
+        regole_passaggi=_REGOLE_PASSAGGI, regola_metodo=_REGOLA_METODO))
     dati = chiedi_json(motore, parti, _schema_lettura, _FORMA_LETTURA, 0.0, veloce=True, alta_risoluzione=True)
     _numero_stampato(dati, "pagina_visibile", pagina)
     if accanto is not None:
@@ -501,7 +525,8 @@ def leggi_esercizi(png: bytes, pagina: str, numeri: list[str],
                 risultato_libro=str(e.get("risultato_libro") or "").strip(),
                 conti=_conti_validi(e["conti"]) if "conti" in e else None,
                 proposta=passi_da(e.get("svolgimento")),
-                risultato_proposto=str(e.get("risultato") or "").strip())
+                risultato_proposto=str(e.get("risultato") or "").strip(),
+                metodo=str(e.get("metodo") or "").strip())
     return trovati
 
 
@@ -515,7 +540,8 @@ _ISTRUZIONI_PIANO = """Esercizio di {materia}.
 Decidi quali conti servono per risolverlo: {regole_conti}"""
 
 _ISTRUZIONI_SOLUZIONE = """Scrivi lo svolgimento completo di {quali} di {materia}, come
-lo scriverebbe sul quaderno un bravo studente di liceo italiano.
+lo scriverebbe sul quaderno un bravo studente di liceo italiano, e
+spiegato in modo che chi lo legge capisca il perche' di ogni passaggio.
 {indicazioni}
 {esercizi}
 
@@ -524,6 +550,7 @@ Regole:
 - il metodo e' quello che si usa a scuola (per le disequazioni: tutto a
   primo membro, scomposizione, zeri, studio del segno, soluzione);
 - {regole_passaggi}
+- {regola_metodo}
 - dove ci sono risultati ESATTI del calcolatore, il risultato finale DEVE
   essere esattamente quello, riscritto in notazione leggibile: non
   cambiarlo e non ricalcolarlo;
@@ -533,8 +560,8 @@ Regole:
 
 
 _FORMA_PIANO = '{"conti": [{"punto": "", "azione": "disequazione", "espressione": "..."}]}'
-_FORMA_SOLUZIONI = ('{"esercizi": [{"numero": "286", "svolgimento": [{"spiegazione": "Porto tutto a primo '
-                    'membro", "espressione": "x^2-4>0", "a_parte": false, "punto": ""}, {"spiegazione": "...", '
+_FORMA_SOLUZIONI = ('{"esercizi": [{"numero": "286", "metodo": "...", "svolgimento": [{"spiegazione": "", '
+                    '"espressione": "x^2-4>0", "a_parte": false, "punto": ""}, {"spiegazione": "...", '
                     '"espressione": "x<-2 ∨ x>2", "a_parte": false, "punto": ""}], "risultato": "..."}]}')
 
 
@@ -546,9 +573,10 @@ def _schema_soluzioni(gt: Any) -> Any:
     return gt.Schema(type=gt.Type.OBJECT, properties={
         "esercizi": gt.Schema(type=gt.Type.ARRAY, items=gt.Schema(type=gt.Type.OBJECT, properties={
             "numero": gt.Schema(type=gt.Type.STRING),
+            "metodo": gt.Schema(type=gt.Type.STRING),
             "svolgimento": gt.Schema(type=gt.Type.ARRAY, items=_schema_passo(gt)),
             "risultato": gt.Schema(type=gt.Type.STRING)},
-            required=["numero", "svolgimento", "risultato"]))},
+            required=["numero", "metodo", "svolgimento", "risultato"]))},
         required=["esercizi"])
 
 
@@ -657,7 +685,8 @@ def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str =
     quali = "questo esercizio" if len(esercizi) == 1 else "questi esercizi"
     risposta = chiedi_json(motore, [_ISTRUZIONI_SOLUZIONE.format(
         quali=quali, materia=materia or "matematica", indicazioni=_indicazioni(indicazioni),
-        esercizi="\n".join(_blocco(es) for es in esercizi), regole_passaggi=_REGOLE_PASSAGGI)],
+        esercizi="\n".join(_blocco(es) for es in esercizi), regole_passaggi=_REGOLE_PASSAGGI,
+        regola_metodo=_REGOLA_METODO)],
         # Chi ha gia' il risultato esatto deve solo spiegarlo: pensa poco.
         _schema_soluzioni, _FORMA_SOLUZIONI, 0.2,
         veloce=not ripensa and all(es.verificato for es in esercizi), paziente=paziente)
@@ -675,6 +704,8 @@ def scrivi_soluzioni(esercizi: list[Esercizio], materia: str, indicazioni: str =
             continue
         es.svolgimento = passi
         es.difetti = []            # detti al modello: sono serviti
+        if metodo := str(s.get("metodo") or "").strip():
+            es.metodo = metodo
         es.risultato = str(s.get("risultato") or "").strip()
         # Dove il calcolo ha scritto la sua riga "Soluzione", il risultato
         # del file e' quella, non la ricopiatura del modello: le istruzioni
@@ -890,7 +921,95 @@ def formula_leggibile(testo: str) -> str:
     t = leggibile(testo)
     t = re.sub(r"\s*\*\s*", "·", t)
     t = re.sub(r"(?<=[\d)²³⁴⁵⁶⁷⁸⁹¹⁰])·(?=[A-Za-z(√|])", "", t)
-    return t.replace(";", " ;")
+    return re.sub(r"\s*;\s*", " ; ", _graffe(t))
+
+
+def _graffe(t: str) -> str:
+    """Le condizioni vere insieme, come un sistema: fra graffe.
+
+    Per il calcolatore sono separate da ';' ("x<-1/3 ; 3-x=-2x-1"), e
+    un gruppo fra parentesi e' un caso ("(x<-1/3 ; ...) ∨ (x>=1 ; ...)").
+    Stampato cosi' nel file era una riga da programmatore; sul quaderno e'
+    un sistema, e la graffa lo dice a colpo d'occhio.
+    """
+    if ";" not in t:
+        return t
+    pezzi = list(t)
+    aperte: list[list[Any]] = []          # [posizione della "(", c'e' un ';' dentro]
+    fuori = False                         # un ';' fuori da ogni parentesi
+    for i, c in enumerate(pezzi):
+        if c == "(":
+            aperte.append([i, False])
+        elif c == ")" and aperte:
+            inizio, sistema = aperte.pop()
+            if sistema:
+                pezzi[inizio], pezzi[i] = "{ ", " }"
+        elif c == ";":
+            if aperte:
+                aperte[-1][1] = True
+            else:
+                fuori = True
+    t = "".join(pezzi)
+    return f"{{ {t} }}" if fuori else t
+
+
+def _confrontabile(testo: str) -> str:
+    """Una formula ridotta all'osso, per dire se due scritture sono la
+    stessa: x^2 e x², − e -, ≤ e <=, "oppure" e ∨, spazi e punto finale."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", leggibile(testo).replace("oppure", "∨")).lower()
+    for da, a in (("−", "-"), ("–", "-"), ("≤", "<="), ("≥", ">="), ("≠", "!="),
+                  ("·", ""), ("*", ""), ("^", "")):
+        t = t.replace(da, a)
+    return "".join(c for c in t if not c.isspace()).rstrip(".;:")
+
+
+# Spiegazioni che non spiegano: il primo passaggio e' il testo riscritto
+# per il calcolatore, e il modello lo accompagnava con frasi come queste.
+_DI_SERVIZIO = re.compile(r"notazione|riscriv|trascriv|\bscrivo\b|testo dell", re.IGNORECASE)
+
+
+def passi_mostrati(es: Esercizio) -> list[tuple[int, Passo]]:
+    """I passaggi da stampare, con il numero che hanno nel file.
+
+    Il primo passaggio e' il testo dell'esercizio in forma di calcolo: alla
+    verifica serve (la catena parte da li'), a chi legge no, perche' il
+    testo e' stampato appena sopra. Nei compiti del 2026-09-25 compariva
+    in tutti e quattro gli esercizi come "1. Scrivo l'equazione nella
+    notazione lineare". Si toglie quando e' solo il testo — formula
+    uguale e nessuna spiegazione vera — e mai se non e' verificato: un
+    testo letto male e' proprio quello che si deve vedere.
+    """
+    passi = [p for p in es.svolgimento if isinstance(p, Passo)]
+    if (passi and passi[0].stato != NON_VERIFICATO and passi[0].espressione
+            and _confrontabile(passi[0].espressione) == _confrontabile(es.testo)
+            and (not passi[0].spiegazione.strip() or _DI_SERVIZIO.search(passi[0].spiegazione))):
+        passi = passi[1:]
+    return list(enumerate(passi, 1))
+
+
+def righe_passo(n: int, passo: Passo, testo_esercizio: str = "") -> list[Riga]:
+    """Un passaggio nel file: la spiegazione, e sotto la formula col segno
+    della verifica.
+
+    Prima erano una riga sola, "spiegazione:  formula", e siccome il
+    modello scriveva gia' la formula in fondo alla spiegazione, ogni
+    formula compariva due volte ("…al secondo membro: |x²−4x|=5.:
+    |x²-4x|=5"). Adesso la formula sta sotto, da sola; se la spiegazione
+    finisce gia' con lei (o e' il testo dell'esercizio) non si ripete, e il
+    segno va in fondo alla spiegazione.
+    """
+    tipo = _TIPO_PASSO.get(passo.stato, "passo")
+    spiegazione = leggibile(passo.spiegazione).strip().rstrip(":").strip()
+    formula = formula_leggibile(passo.espressione) if passo.espressione else ""
+    if formula and spiegazione:
+        f = _confrontabile(passo.espressione)
+        if _confrontabile(spiegazione).endswith(f) or f == _confrontabile(testo_esercizio):
+            formula = ""
+    if spiegazione and formula:
+        return [("passo", f"{n}. {spiegazione}"), (tipo.replace("passo", "formula"), formula)]
+    return [(tipo, f"{n}. {spiegazione or formula}")]
 
 
 def testo_passo(passo: Passo | str) -> str:
@@ -984,11 +1103,14 @@ def _plurale(n: int, uno: str, tanti: str) -> str:
 
 def _note_passaggi(es: Esercizio) -> list[Riga]:
     """Com'e' andata la verifica dei passaggi di un esercizio, in una o due righe."""
-    passi = [p for p in es.svolgimento if isinstance(p, Passo)]
-    if not passi:
+    # Contati e numerati come sono stampati (passi_mostrati), non come li
+    # ha scritti il modello: "passaggio 3" deve essere il terzo del file.
+    mostrati = passi_mostrati(es)
+    if not mostrati:
         return []
+    passi = [p for _, p in mostrati]
     ok = sum(p.stato == VERIFICATO for p in passi)
-    sbagliati = [str(n) for n, p in enumerate(passi, 1) if p.stato == NON_VERIFICATO]
+    sbagliati = [str(n) for n, p in mostrati if p.stato == NON_VERIFICATO]
     ignoti = sum(p.stato == NON_VERIFICABILE for p in passi)
     fuori: list[Riga] = []
     if sbagliati:
@@ -1038,11 +1160,12 @@ def righe_documento(esercizi: list[Esercizio], materia: str, consegna: str,
         if es.problema:
             righe.append(("nota_attenzione", es.problema))
             continue
+        if es.metodo:
+            righe.append(("metodo", f"Come si ragiona: {leggibile(es.metodo)}"))
         righe.append(("sottosezione", "Svolgimento"))
-        for n, passo in enumerate(es.svolgimento, 1):
-            stato = passo.stato if isinstance(passo, Passo) else ""
-            righe.append((_TIPO_PASSO.get(stato, "passo"), f"{n}. {testo_passo(passo)}"))
-            if stato == NON_VERIFICATO:
+        for n, passo in passi_mostrati(es):
+            righe.extend(righe_passo(n, passo, es.testo))
+            if passo.stato == NON_VERIFICATO:
                 # Non si cancella e non si nasconde: si dice cosa non torna.
                 righe.append(("nota_errore", f"⚠ Passaggio {n} non verificato: {passo.perche}. "
                                              "Ricontrollalo prima di ricopiarlo."))
@@ -1077,7 +1200,7 @@ def _scrivi_docx(righe: list[Riga], percorso: Path) -> Path:
             doc.add_heading(testo, level=1)
         elif tipo == "sottosezione":
             doc.add_heading(testo, level=2)
-        elif tipo in ("campo", "risultato"):
+        elif tipo in ("campo", "risultato", "metodo"):
             # "Consegna: ..." — l'etichetta in neretto, il resto no (il
             # risultato invece e' tutto in neretto: e' quello che conta).
             etichetta, _, resto = testo.partition(": ")
@@ -1086,13 +1209,17 @@ def _scrivi_docx(righe: list[Riga], percorso: Path) -> Path:
             p.add_run(resto).bold = tipo == "risultato"
         elif tipo == "testo":
             doc.add_paragraph().add_run(testo).italic = True
-        elif tipo.startswith("passo"):
+        elif tipo.startswith(("passo", "formula")):
             # Il numero e' scritto nel testo, non dato dallo stile "List
             # Number": quello continuava la numerazione da un esercizio
             # all'altro, e "passaggio 3" nelle note non era il terzo.
+            # La formula sta sotto la sua spiegazione, piu' rientrata.
             p = doc.add_paragraph()
-            p.paragraph_format.left_indent = Pt(18)
+            p.paragraph_format.left_indent = Pt(40 if tipo.startswith("formula") else 18)
+            if tipo.startswith("formula"):
+                p.paragraph_format.space_before = Pt(0)
             p.add_run(testo)
+            tipo = tipo.replace("formula", "passo")
             if tipo in _SEGNO_PASSO:
                 segno, colore = _SEGNO_PASSO[tipo]
                 run = p.add_run(segno)
@@ -1122,6 +1249,8 @@ _STILE_PDF = {
     "risultato": (11, "B", 0.0), "nota_ok": (9, "I", 0.0), "nota_attenzione": (9, "I", 0.0),
     "nota_errore": (9, "I", 0.0), "legenda": (9, "I", 0.0),
     "passo_ok": (11, "", 6.0), "passo_errore": (11, "", 6.0), "passo_nv": (11, "", 6.0),
+    "formula": (11, "", 14.0), "formula_ok": (11, "", 14.0), "formula_errore": (11, "", 14.0),
+    "formula_nv": (11, "", 14.0), "metodo": (11, "", 0.0),
 }
 
 
@@ -1171,16 +1300,25 @@ def scrivi_pdf(righe: list[Riga], percorso: Path) -> Path | None:
             pdf.ln(3)
         pdf.set_font(nome, stile, dimensione)
         pdf.set_text_color(*_COLORI.get(tipo, (0, 0, 0)))
-        if tipo in _SEGNO_PASSO:
-            # Il passaggio in nero e, sulla stessa riga, il segno colorato
-            # della verifica. write() va a capo da solo: il rientro si ottiene
-            # spostando il margine per il tempo della riga.
+        segnato = tipo.replace("formula", "passo")
+        if tipo == "metodo":
+            # Come nel Word: l'etichetta in neretto, poi il testo.
+            etichetta, _, resto = testo.partition(": ")
+            pdf.set_font(nome, "B", dimensione)
+            pdf.write(dimensione * 0.55, f"{etichetta}: ")
+            pdf.set_font(nome, "", dimensione)
+            pdf.write(dimensione * 0.55, resto)
+            pdf.ln(dimensione * 0.55)
+        elif segnato in _SEGNO_PASSO:
+            # Il passaggio (o la sua formula) in nero e, sulla stessa riga,
+            # il segno colorato della verifica. write() va a capo da solo:
+            # il rientro si ottiene spostando il margine per il tempo della riga.
             margine = pdf.l_margin
             pdf.set_left_margin(margine + rientro)
             pdf.set_x(margine + rientro)
             pdf.write(dimensione * 0.55, testo)
-            segno, colore = _SEGNO_PASSO[tipo]
-            pdf.set_font(nome, "B" if tipo == "passo_errore" else "I", 9)
+            segno, colore = _SEGNO_PASSO[segnato]
+            pdf.set_font(nome, "B" if segnato == "passo_errore" else "I", 9)
             pdf.set_text_color(*colore)
             pdf.write(dimensione * 0.55, segno)
             pdf.ln(dimensione * 0.55)
@@ -1461,20 +1599,51 @@ def svolgi(consegna: str, materia: str, giorno: date | None, fotografa_pagina: F
     if problemi:
         riassunto += ". Problemi: " + "; ".join(problemi)
     file = f"{pdf.name} e {percorso.name}" if pdf is not None else percorso.name
-    return percorso, f"{riassunto}. Ho salvato {file} nella cartella Documenti\\{CARTELLA}."
+    return percorso, (f"{riassunto}. Ho salvato {file} nella cartella Documenti\\{CARTELLA}."
+                      + _spiegazioni_dette(fatti))
+
+
+# Quanto di ogni "come si ragiona" va nel messaggio a voce: e' la traccia
+# per spiegarlo se l'utente lo chiede, non il testo da leggere.
+METODO_A_VOCE = 400
+
+
+def _spiegazioni_dette(fatti: list[Esercizio]) -> str:
+    """Metodo e risultato di ogni esercizio, in coda al messaggio [COMPITI].
+
+    Prima al modello della voce arrivavano solo i conti ("4 esercizi, 0
+    verificati"): se l'utente chiedeva "spiegami il 340", V.O.I.D. non
+    aveva niente da spiegare, e poteva solo inventare o rimandare al file.
+    Con l'idea di ogni esercizio e il suo risultato lo spiega a voce,
+    e i passaggi riga per riga restano nel file. Il prompt gli dice di non
+    leggere questa parte finche' non gliela si chiede.
+    """
+    righe = []
+    for e in fatti:
+        if not (e.metodo or e.risultato):
+            continue
+        metodo = " ".join(leggibile(e.metodo).split())
+        if len(metodo) > METODO_A_VOCE:
+            metodo = metodo[:METODO_A_VOCE].rsplit(" ", 1)[0] + "…"
+        risultato = f"Risultato: {risultato_leggibile(e.risultato)}." if e.risultato else ""
+        righe.append(f"Esercizio {e.numero} (pagina {e.pagina}): " + " ".join(p for p in (metodo, risultato) if p))
+    if not righe:
+        return ""
+    return "\nPer spiegarli, se l'utente lo chiede:\n" + "\n".join(righe)
 
 
 def _passaggi_detti(fatti: list[Esercizio]) -> str:
     """La verifica dei passaggi, per il riassunto detto a voce."""
-    passi = [p for e in fatti for p in e.svolgimento if isinstance(p, Passo)]
+    passi = [p for e in fatti for _, p in passi_mostrati(e)]
     if not passi:
         return ""
     ok = sum(p.stato == VERIFICATO for p in passi)
     ignoti = sum(p.stato == NON_VERIFICABILE for p in passi)
     detto = (f"; passaggi: {_plurale(ok, 'verificato', 'verificati')}"
              + (f", {_plurale(ignoti, 'non verificabile', 'non verificabili')}" if ignoti else ""))
-    sbagliati = [f"{e.numero} (passaggio {', '.join(str(n) for n, p in enumerate(e.svolgimento, 1) if p.stato == NON_VERIFICATO)})"
-                 for e in fatti if any(p.stato == NON_VERIFICATO for p in e.svolgimento)]
+    # Con i numeri del file: e' li' che l'utente li andra' a cercare.
+    sbagliati = [f"{e.numero} (passaggio {', '.join(str(n) for n, p in passi_mostrati(e) if p.stato == NON_VERIFICATO)})"
+                 for e in fatti if any(p.stato == NON_VERIFICATO for _, p in passi_mostrati(e))]
     if sbagliati:
         detto += (f"; ATTENZIONE, passaggi non verificati in {', '.join(sbagliati)}: il calcolo dice che non "
                   "tornano, sono segnati nel file e vanno ricontrollati")

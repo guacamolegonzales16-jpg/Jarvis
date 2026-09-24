@@ -317,6 +317,65 @@ check("a voce: chi non arriva al risultato", "i passaggi non arrivano al risulta
 
 
 # ══════════════════════════════════════════════════════════════════════
+print("\n7b. La spiegazione nel file: una formula sola, il metodo, niente passaggi di servizio")
+# ══════════════════════════════════════════════════════════════════════
+# L'esercizio 340 di pag 1182, con i passaggi come li aveva scritti il
+# modello per i compiti del 2026-09-25: ogni formula compariva due volte
+# ("…: |x²−4x|=5.:  |x²-4x|=5") e il primo passaggio era "Scrivo
+# l'equazione nella notazione lineare".
+vero = C.Esercizio("1182", "340", "|x^2-4x|-5=0", trovato=True, verificato=True,
+                   risultato="x = -1  oppure  x = 5",
+                   metodo="È un'equazione con un valore assoluto uguale a un numero positivo: |A| = k "
+                          "equivale ad A = k oppure A = −k. Errore tipico: dimenticare il caso negativo.")
+vero.svolgimento = [
+    Passo("Scrivo l'equazione nella notazione lineare: |x²−4x|−5=0.", "|x^2-4x|-5=0"),
+    Passo("Isolo il valore assoluto portando 5 al secondo membro: |x²−4x|=5.", "|x^2-4x|=5"),
+    Passo("Un valore assoluto vale 5 quando l'argomento vale 5 oppure −5", "x^2-4x=5 ∨ x^2-4x=-5"),
+    Passo("Le soluzioni sono quelle del primo caso", "x=-1 ∨ x=5"),
+]
+for passo in vero.svolgimento:
+    passo.stato = VERIFICATO
+righe = C.righe_documento([vero], "matematica", "pag 1182 n 340", None)
+testi = [x for _, x in righe]
+check("il passaggio di servizio sul testo non si stampa", not any("notazione lineare" in x for x in testi))
+check("e i passaggi ripartono da 1", any(x.startswith("1. Isolo il valore assoluto") for x in testi))
+check("una formula già scritta in fondo alla spiegazione non si ripete",
+      sum("|x²-4x|=5" in x or "|x²−4x|=5" in x for x in testi) == 1, str([x for x in testi if "=5" in x]))
+check("altrimenti la formula sta sotto, da sola, col segno della verifica",
+      ("passo", "2. Un valore assoluto vale 5 quando l'argomento vale 5 oppure −5") in righe
+      and ("formula_ok", "x²-4x=5 ∨ x²-4x=-5") in righe, str(righe[-8:]))
+tipi = [tipo for tipo, _ in righe]
+check("c'è il come si ragiona, prima dello svolgimento", tipi.index("metodo") < tipi.index("sottosezione"))
+check("un sistema si scrive con la graffa",
+      C.formula_leggibile("(x<-1/3 ; 3-x=-2x-1) ∨ (x>=1 ; x+1=4x+1)")
+      == "{ x<-1/3 ; 3-x=-2x-1 } ∨ { x≥1 ; x+1=4x+1 }"
+      and C.formula_leggibile("x<=2 ; x^2=4") == "{ x≤2 ; x²=4 }",
+      C.formula_leggibile("(x<-1/3 ; 3-x=-2x-1) ∨ (x>=1 ; x+1=4x+1)"))
+letto_male = C.Esercizio("1182", "340", "|x^2-4x|-5=0", trovato=True)
+letto_male.svolgimento = [Passo("Scrivo l'equazione", "|x^2-4x|-6=0"), Passo("Quindi", "x=-1 ∨ x=5")]
+letto_male.svolgimento[0].stato = NON_VERIFICATO
+check("ma un primo passaggio non verificato si stampa sempre", len(C.passi_mostrati(letto_male)) == 2)
+
+cartella_2 = Path(tempfile.mkdtemp(prefix="void_test_spiegazione_"))
+percorso_2, pdf_2 = C.scrivi_documento([vero], "matematica", "pag 1182 n 340", None, cartella_2)
+testo_2 = "\n".join(p.text for p in Document(str(percorso_2)).paragraphs)
+check("nel Word: il come si ragiona, e la formula sotto la spiegazione",
+      "Come si ragiona: È un'equazione" in testo_2 and "\nx²-4x=5 ∨ x²-4x=-5  ✓" in testo_2, testo_2[-400:])
+check("e il PDF si scrive con le righe nuove", pdf_2 is not None and pdf_2.stat().st_size > 1000)
+
+detto = C._spiegazioni_dette([vero])
+check("a voce, per spiegarlo se lo chiede: metodo e risultato",
+      "Per spiegarli" in detto and "Esercizio 340 (pagina 1182): È un'equazione" in detto
+      and "Risultato: x = -1  oppure  x = 5." in detto, detto)
+check("e il prompt dice di non leggerlo subito", "Per spiegarli" in Path("core/prompt.txt").read_text(encoding="utf-8"))
+check("il metodo si chiede al modello, ed è obbligatorio nello svolgimento",
+      "'metodo'" in C._ISTRUZIONI_SOLUZIONE.format(quali="", materia="", indicazioni="", esercizi="",
+                                                    regole_passaggi=C._REGOLE_PASSAGGI,
+                                                    regola_metodo=C._REGOLA_METODO)
+      and '"metodo"' in C._FORMA_SOLUZIONI)
+
+
+# ══════════════════════════════════════════════════════════════════════
 print("\n8. I tempi")
 # ══════════════════════════════════════════════════════════════════════
 # Esercizi del tipo di pag 1118-1119 (disequazioni intere e fratte), con

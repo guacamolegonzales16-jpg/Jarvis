@@ -208,7 +208,23 @@ def scrivi(espressione: Any) -> str:
     except Exception:
         testo = str(espressione)
     # Si torna alla notazione di chi scrive, non a quella di Python.
-    return testo.replace("**", "^").replace("*", "·")
+    return _barre(testo.replace("**", "^").replace("*", "·"))
+
+
+def _barre(testo: str) -> str:
+    """Abs(x - 1) → |x - 1|: a scuola il valore assoluto si scrive con le
+    barre, e "Abs" in un compito non lo scrive nessuno."""
+    while (inizio := testo.find("Abs(")) >= 0:
+        livello, fine = 0, -1
+        for i in range(inizio + 3, len(testo)):
+            livello += {"(": 1, ")": -1}.get(testo[i], 0)
+            if livello == 0:
+                fine = i
+                break
+        if fine < 0:
+            return testo              # parentesi spaiate: meglio com'e'
+        testo = testo[:inizio] + "|" + testo[inizio + 4:fine] + "|" + testo[fine + 1:]
+    return testo
 
 
 def _numero(espressione: Any, cifre: int = 6) -> str | None:
@@ -440,18 +456,35 @@ def risolvi(testo: str, variabile: str = "") -> list[str]:
     equazione: Any
     if membri:
         sinistra, destra = leggi(membri[0]), leggi(membri[1])
-        equazione = sp.Eq(sinistra, destra)
+        # Senza valutarla: |x-1| = -2 diventerebbe subito False, e si
+        # perderebbero i due membri da scrivere nella risposta.
+        equazione = sp.Eq(sinistra, destra, evaluate=False)
         f = sinistra - destra
     else:
         f = leggi(testo)
-        equazione = sp.Eq(f, 0)
+        equazione = sp.Eq(f, 0, evaluate=False)
 
     x = _variabile_scelta(f, variabile)
-    soluzioni = sp.solve(equazione, x, dict=False)
+    testa = f"{scrivi(equazione.lhs)} = {scrivi(equazione.rhs)}"
+    if f.has(sp.Abs):
+        # Con un valore assoluto sp.solve, su una x che per lui e'
+        # complessa, si arrende (NotImplementedError): fino al 2026-09-24
+        # nessuna equazione come |x^2-4x|-5=0 aveva il risultato verificato,
+        # e nei compiti ognuna finiva con "da ricontrollare". A scuola si
+        # risolvono nei reali, e li' solveset i casi li sa spezzare.
+        reale = sp.Symbol(x.name, real=True)
+        insieme = sp.solveset(f.subs(x, reale), reale, sp.S.Reals)
+        punti = _reali(insieme)
+        if punti is None:
+            # Non un elenco di valori: un intervallo (|x| = x vale per x ≥ 0).
+            parole, intervalli = insieme_leggibile(insieme, reale)
+            return [f"Equazione: {testa}", f"Soluzione: {parole}", f"   A intervalli: {intervalli}"]
+        f, x, soluzioni = f.subs(x, reale), reale, punti
+    else:
+        soluzioni = sp.solve(equazione, x, dict=False)
     if not isinstance(soluzioni, list):
         soluzioni = [soluzioni]
 
-    testa = f"{scrivi(equazione.lhs)} = {scrivi(equazione.rhs)}"
     if not soluzioni:
         return [f"L'equazione {testa} non ha soluzioni in {x}."]
 
@@ -462,6 +495,13 @@ def risolvi(testo: str, variabile: str = "") -> list[str]:
         if decimale:
             riga += f"   ≈ {decimale}"
         righe.append(riga)
+    if all(s.is_real for s in soluzioni):
+        # In una riga, come per le disequazioni: i compiti prendono da qui
+        # il risultato esatto (compiti_libro cerca la riga "Soluzione: ").
+        # Senza, per le equazioni il risultato del file era la ricopiatura
+        # del modello, e lo svolgimento scritto leggendo il libro non si
+        # poteva confrontare, quindi si buttava e si richiedeva.
+        righe.append(f"Soluzione: {insieme_leggibile(sp.FiniteSet(*soluzioni), x)[0]}")
 
     # Verifica: si sostituisce ogni soluzione e si controlla che annulli.
     verificate = []

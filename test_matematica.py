@@ -61,7 +61,7 @@ LETTURE = [
     ("arctg(x)",       "atan(x)"),
     ("√(x+1)",         "sqrt(x + 1)"),
     ("radice(4)",      "2"),
-    ("|x-3|",          "Abs(x - 3)"),
+    ("|x-3|",          "|x - 3|"),        # con le barre, come a scuola
     ("ln(x)",          "log(x)"),
     ("π",              "pi"),
     ("5!",             "120"),
@@ -153,6 +153,22 @@ check("segnala il dominio", "denominatore" in r.lower(), r[-90:])
 
 r = m(action="risolvi", expression="x^2 + 1 = 0")
 check("le soluzioni complesse ci sono", "I" in r, r.splitlines()[1])
+
+# Con il valore assoluto sp.solve si arrendeva (NotImplementedError): fino
+# al 2026-09-24 nessuna di queste aveva il risultato verificato, e nei
+# compiti ogni esercizio finiva "da ricontrollare". Le quattro dei compiti
+# veri di quel giorno, con le soluzioni del libro.
+for testo, attese in (("|x^2-4x|-5=0", ("x = -1", "x = 5")),
+                      ("|4-x^2|=4-2x", ("x = -4", "x = 0", "x = 2")),
+                      ("|2x+1|=|6-x|", ("x = -7", "x = 5/3")),
+                      ("2+|x-1|=x+|3x+1|", ("x = -4", "x = 2/5"))):
+    r = m(action="risolvi", expression=testo)
+    trovate = [riga.split("≈")[0].strip() for riga in r.splitlines() if riga.startswith("   x = ")]
+    check(f"valore assoluto: «{testo}»", sorted(trovate) == sorted(attese) and "Verificate" in r, str(trovate))
+r = m(action="risolvi", expression="|x-1|=-2")
+check("valore assoluto uguale a un negativo: nessuna soluzione", "non ha soluzioni" in r, r)
+r = m(action="risolvi", expression="|x|=x")
+check("valore assoluto vero su un intervallo: lo dice", "x ≥ 0" in r, r)
 
 r = m(action="sistema", expression="2x + y = 5; x - y = 1")
 check("sistema lineare", "x = 2" in r and "y = 1" in r, r.splitlines()[-1])
