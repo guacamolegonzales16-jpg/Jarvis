@@ -9,7 +9,8 @@ Composizione:
   - in basso un prompt senza bordo (`>` + testo + cursore a blocco) e una
     riga di stato; nell'angolo in basso a sinistra il tasto del controllo
     remoto, che si apre nel riquadro con chiave e QR e ci rientra
-    (EspansioneRemota);
+    (EspansioneRemota); in quello a destra il tasto che crea il
+    collegamento sul desktop (core/collegamento.py);
   - a destra, a meta' altezza, un tasto quadrato che fa scendere a
     tendina la chat di lato (PannelloChat): registro e prompt lasciano il
     fondo e ci entrano, e ci tornano quando si richiude;
@@ -1784,6 +1785,7 @@ class MainWindow(QMainWindow):
     _metrics_sig    = pyqtSignal(dict)
     _wake_sig       = pyqtSignal()
     _volto_sig      = pyqtSignal(bool)
+    _desktop_sig    = pyqtSignal(bool, str)
 
     # Etichette di stato: come V.O.I.D. si presenta all'utente.
     # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
@@ -1810,6 +1812,9 @@ class MainWindow(QMainWindow):
 
     # La scritta del tasto in basso a sinistra: scollegato, collegato.
     TASTO_REMOTO = {False: "CONTROLLO REMOTO", True: "SCOLLEGA REMOTO"}
+    # E quella del tasto in basso a destra: il collegamento sul desktop che
+    # avvia V.O.I.D. senza VS Code (core/collegamento.py). Manca, c'e'.
+    TASTO_DESKTOP = {False: "CREA COLLEGAMENTO", True: "SUL DESKTOP"}
 
     # La chat di lato scende come una tendina: svelta a partire, piano ad
     # arrivare (la stessa curva dell'espansione del remoto). Chiudendo
@@ -1920,6 +1925,17 @@ class MainWindow(QMainWindow):
         self._remote_btn.setStyleSheet(self._stile_tasto_remoto(False))
         self._remote_btn.clicked.connect(self._toggle_remote)
 
+        # --- collegamento sul desktop ---------------------------------
+        # Nell'angolo in basso a destra, gemello di quello del remoto.
+        # Prima della chat di lato: quando si apre, il pannello lo copre.
+        self._collegamento_in_corso = False
+        self._desktop_btn = QPushButton(self.TASTO_DESKTOP[False], root)
+        self._desktop_btn.setFont(mono(8, QFont.Weight.Normal, 2.2))
+        self._desktop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._desktop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._desktop_btn.setStyleSheet(self._stile_tasto_remoto(False))
+        self._desktop_btn.clicked.connect(self._crea_collegamento)
+
         # --- chat di lato ---------------------------------------------
         # Prima dei riquadri: il controllo remoto e il primo setup, che
         # stanno al centro, in una finestra stretta devono starle sopra.
@@ -1961,6 +1977,10 @@ class MainWindow(QMainWindow):
         )
         self._wake_sig.connect(self._mesh.surge)
         self._volto_sig.connect(self._mostra_volto)
+        self._desktop_sig.connect(self._segna_desktop)
+        # C'e' gia' il collegamento? Si guarda in un thread: leggerlo passa
+        # da COM, e il primo Dispatch non deve fermare la prima schermata.
+        self._guarda_collegamento(crea=False)
 
         # --- scorciatoie ----------------------------------------------
         for seq, slot in (
@@ -2019,6 +2039,8 @@ class MainWindow(QMainWindow):
         self._file_hint.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
         self._remote_btn.setFont(mono(max(7, int(8 * k)),
                                       QFont.Weight.Normal, 2.2 * k))
+        self._desktop_btn.setFont(mono(max(7, int(8 * k)),
+                                       QFont.Weight.Normal, 2.2 * k))
         self._prompt.riscala(k)
         self._riscala_pannello(k)
         self._pannello_chat.riscala(k)
@@ -2067,8 +2089,9 @@ class MainWindow(QMainWindow):
             # comunque: il volto deve sapere dove tornare, chiudendo.
             self._volto.aggiorna_sfera(*self._sfera_mesh())
 
-        # Prima della colonna in basso, che si misura sulla sua larghezza.
+        # Prima della colonna in basso, che si misura sulla loro larghezza.
         self._metti_tasto_remoto(w, h)
+        self._metti_tasto_desktop(w, h)
 
         # Anteprima camera a sinistra, appoggiata sopra il tasto del
         # controllo remoto: l'angolo in basso a sinistra e' suo, e quello
@@ -2100,6 +2123,24 @@ class MainWindow(QMainWindow):
               .horizontalAdvance(self._remote_btn.text()) + int(28 * k))
         bh = int(26 * k)
         self._remote_btn.setGeometry(margine, h - bh - margine, bw, bh)
+
+    def _metti_tasto_desktop(self, w: int | None = None, h: int | None = None) -> None:
+        """Nell'angolo in basso a destra, come il remoto in quello a sinistra.
+
+        Largo quanto la sua scritta: si rifa' quando cambia fra CREA
+        COLLEGAMENTO e SUL DESKTOP.
+        """
+        cw = self.centralWidget()
+        if cw is None:
+            return
+        w = cw.width() if w is None else w
+        h = cw.height() if h is None else h
+        k = self._k
+        margine = int(22 * k)
+        bw = (QFontMetrics(self._desktop_btn.font())
+              .horizontalAdvance(self._desktop_btn.text()) + int(28 * k))
+        bh = int(26 * k)
+        self._desktop_btn.setGeometry(w - bw - margine, h - bh - margine, bw, bh)
 
     def _disponi_chat(self, w: int | None = None, h: int | None = None) -> None:
         """Pannello della chat, il suo tasto e il riquadro dei contenuti.
@@ -2219,8 +2260,9 @@ class MainWindow(QMainWindow):
         # Sulla finestra di riferimento la colonna quasi non cambia; conta
         # nelle finestre strette. Il tasto sta a sinistra, quindi il
         # riquadro dei contenuti (a destra) non lo copre mai: la riserva
-        # resta anche col riquadro aperto.
-        riserva = self._remote_btn.width() + int(22 * k)
+        # resta anche col riquadro aperto. A destra c'e' il suo gemello,
+        # quello del collegamento: si tiene la riserva del piu' largo.
+        riserva = max(self._remote_btn.width(), self._desktop_btn.width()) + int(22 * k)
         if self._content_veil.isVisible():
             libero = max(280, self._content_veil.x() - 30)
 
@@ -2386,6 +2428,58 @@ class MainWindow(QMainWindow):
 
     def _toggle_fullscreen(self) -> None:
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    # ------------------------------------------- collegamento sul desktop
+
+    def _crea_collegamento(self) -> None:
+        """Il tasto in basso a destra: crea (o rifa') il collegamento che
+        avvia V.O.I.D. dal desktop, senza VS Code e senza console."""
+        self._guarda_collegamento(crea=True)
+
+    def _guarda_collegamento(self, crea: bool) -> None:
+        """Guarda se il collegamento c'e' e, con `crea`, lo fa. In un thread:
+        passa da COM (core/collegamento.py), e il primo Dispatch fermerebbe
+        la finestra un decimo di secondo. L'esito torna con _desktop_sig."""
+        if self._collegamento_in_corso:
+            return                  # un doppio clic non ne crea due
+        self._collegamento_in_corso = True
+
+        def lavoro() -> None:
+            from core import collegamento as CL
+
+            pronto, messaggio = False, ""
+            try:
+                if not CL.disponibile():
+                    if crea:
+                        messaggio = "SYS: Il collegamento sul desktop si crea solo su Windows."
+                elif not crea:
+                    pronto = CL.a_posto()
+                elif CL.a_posto():
+                    pronto, messaggio = True, "SYS: Il collegamento «V.O.I.D.» sul desktop c'è già, ed è a posto."
+                else:
+                    cera = CL.percorso().exists()
+                    CL.crea()
+                    pronto = CL.a_posto()
+                    messaggio = (f"SYS: Collegamento «V.O.I.D.» {'aggiornato' if cera else 'creato'} sul desktop: "
+                                 "avvia V.O.I.D. senza VS Code.")
+            except Exception as e:
+                messaggio = f"SYS: Collegamento non creato: {e}" if crea else ""
+            try:
+                self._desktop_sig.emit(pronto, messaggio)
+            except RuntimeError:
+                pass                # la finestra si e' chiusa nel frattempo
+
+        threading.Thread(target=lavoro, name="collegamento-desktop", daemon=True).start()
+
+    def _segna_desktop(self, pronto: bool, messaggio: str) -> None:
+        self._collegamento_in_corso = False
+        self._desktop_btn.setText(self.TASTO_DESKTOP[pronto])
+        self._desktop_btn.setStyleSheet(self._stile_tasto_remoto(pronto))
+        # La scritta ha cambiato larghezza: tasto e colonna in basso si rifanno.
+        self._metti_tasto_desktop()
+        self._layout_bottom()
+        if messaggio:
+            self._append_log(messaggio)
 
     # ------------------------------------------------------ chat di lato
 

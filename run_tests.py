@@ -73,6 +73,14 @@ def _produzione() -> list[str]:
             nomi.append(str(vault / CARTELLA_NOTA / nome_nota()))
     except Exception:
         pass
+    # Il collegamento sul desktop (core/collegamento.py): fuori dal repo, ed
+    # e' quello con cui l'utente avvia V.O.I.D. — un test che lo rifacesse
+    # lo farebbe puntare a quello che vuole lui.
+    try:
+        from core.collegamento import cartella_desktop, percorso
+        nomi.append(str(percorso(cartella_desktop())))
+    except Exception:
+        pass
     return nomi
 
 
