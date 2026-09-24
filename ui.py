@@ -7,9 +7,12 @@ Composizione:
     pulsa di continuo, e accelera quando l'utente scrive;
   - in alto un orologio testuale e il marchio;
   - in basso un prompt senza bordo (`>` + testo + cursore a blocco) e una
-    riga di stato; nell'angolo in basso a destra il tasto del controllo
+    riga di stato; nell'angolo in basso a sinistra il tasto del controllo
     remoto, che si apre nel riquadro con chiave e QR e ci rientra
     (EspansioneRemota);
+  - a destra, a meta' altezza, un tasto quadrato che fa scendere a
+    tendina la chat di lato (PannelloChat): registro e prompt lasciano il
+    fondo e ci entrano, e ci tornano quando si richiude;
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
@@ -642,6 +645,9 @@ class VoidPrompt(QWidget):
         self._text = ""
         self._k = 1.0
         self._font = mono(13, QFont.Weight.Light)
+        # In basso al centro la riga cresce dal centro; nella chat di lato
+        # parte da sinistra, come in qualunque chat (PannelloChat).
+        self._di_lato = False
         self._caret_on = True
         self._history: list[str] = []
         self._hist_idx = 0
@@ -655,6 +661,10 @@ class VoidPrompt(QWidget):
         self._k = k
         self._font = mono(max(9, int(13 * k)), QFont.Weight.Light)
         self.setFixedHeight(int(30 * k))
+        self.update()
+
+    def metti_di_lato(self, di_lato: bool) -> None:
+        self._di_lato = di_lato
         self.update()
 
     # ---------------------------------------------------------------- API
@@ -726,7 +736,12 @@ class VoidPrompt(QWidget):
         caret_w = ch * 0.62
         text_w = fm.horizontalAdvance(self._text)
         total = ch + gap + text_w + gap * 0.4 + caret_w
-        x = (self.width() - total) / 2.0
+        if self._di_lato:
+            # Il pannello e' stretto: quando la riga non ci sta piu' scorre
+            # a sinistra, e il cursore resta in vista invece di uscire.
+            x = min(0.0, self.width() - total)
+        else:
+            x = (self.width() - total) / 2.0
 
         p.setPen(C.DIM)
         p.drawText(QPointF(x, baseline), ">")
@@ -848,6 +863,8 @@ class Registro(QWidget):
         self._resto_rotella = 0
         self._font = mono(9, QFont.Weight.Light)
         self._font_avviso = mono(8, QFont.Weight.Normal, 2.2)
+        # Nella chat di lato: righe a sinistra e niente sbiadire.
+        self._di_lato = False
 
     # ────────────────────────────────────────────────────────────── API
 
@@ -899,12 +916,23 @@ class Registro(QWidget):
         self._font_avviso = mono(max(7, int(8 * k)), QFont.Weight.Normal, 2.2 * k)
         self._rispezza()
 
+    def metti_di_lato(self, di_lato: bool) -> None:
+        """Nella chat di lato si legge come in una chat: righe allineate a
+        sinistra, sulla larghezza del pannello, e tutte leggibili. Lo
+        sbiadire a riposo e' fatto per la striscia sotto la massa, che deve
+        lasciarla in vista; il pannello invece c'e' apposta per leggere."""
+        self._di_lato = di_lato
+        self._rispezza()
+
     # ─────────────────────────────────────────────────────────── misure
 
     def _passo_riga(self) -> int:
         return max(10, QFontMetrics(self._font).lineSpacing())
 
     def _larghezza_colonna(self) -> int:
+        if self._di_lato:
+            # I margini li ha gia' il pannello.
+            return max(120, self.width())
         return max(120, min(self.width() - int(40 * self._k),
                             int(REGISTRO_COLONNA_PX * self._k)))
 
@@ -969,13 +997,14 @@ class Registro(QWidget):
         # prima: con poche battute la chat parte da sotto, non da sopra.
         base = visibili * passo - len(mostrate) * passo
         in_lettura = self._indietro > 0
+        allinea = (Qt.AlignmentFlag.AlignLeft if self._di_lato
+                   else Qt.AlignmentFlag.AlignHCenter) | Qt.AlignmentFlag.AlignVCenter
         for i, riga in enumerate(mostrate):
             dal_fondo = len(mostrate) - 1 - i
-            alpha = REGISTRO_ALPHA_LETTURA if in_lettura else alpha_a_riposo(dal_fondo)
+            alpha = (REGISTRO_ALPHA_LETTURA if in_lettura or self._di_lato
+                     else alpha_a_riposo(dal_fondo))
             p.setPen(C.white(alpha))
-            p.drawText(QRectF(0, base + i * passo, w, passo),
-                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-                       riga)
+            p.drawText(QRectF(0, base + i * passo, w, passo), allinea, riga)
 
         if in_lettura:
             if self._nuove:
@@ -986,9 +1015,7 @@ class Registro(QWidget):
                 avviso = f"\u2193  ALTRE {self._indietro} RIGHE  \u00b7  PAG GI\u00d9"
             p.setFont(self._font_avviso)
             p.setPen(C.white(0.34))
-            p.drawText(QRectF(0, visibili * passo, w, passo),
-                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-                       avviso)
+            p.drawText(QRectF(0, visibili * passo, w, passo), allinea, avviso)
         p.end()
 
 
@@ -1523,6 +1550,153 @@ def _scalda_qr() -> None:
         pass                     # al clic lo dira' _make_qr, se non va
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  La chat di lato
+# ══════════════════════════════════════════════════════════════════════
+
+class TastoChat(QPushButton):
+    """Il quadrato a meta' altezza sul lato destro: apre e chiude la chat.
+
+    Disegnato a mano: in un quadrato di trenta pixel una parola non ci
+    sta, e un "‹" in monospazio esce piccolo e fuori centro. Chiuso mostra
+    un fumetto, aperto una freccia verso destra, cioe' da che parte se ne
+    andra' il pannello. Filo e alpha sono quelli del tasto del controllo
+    remoto (spento, acceso, sotto il mouse): i due tasti sono della stessa
+    famiglia.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        # Come il tasto del remoto: cliccarlo non toglie il cursore al prompt.
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        p = QPainter(self)
+        r = QRectF(self.rect())
+        testo, filo = (TASTO_REMOTO_SOPRA if self.underMouse()
+                       else TASTO_REMOTO_ALFA[self.isChecked()])
+        # Nero pieno sotto: col volto acceso il tasto gli sta sopra, e
+        # trasparente ci si vedrebbero passare dentro i suoi punti.
+        p.fillRect(r, C.VOID)
+        if self.isDown():
+            p.fillRect(r, QColor(255, 255, 255, 20))
+        _filo(p, r, filo / 255)
+
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        penna = QPen(_bianco(testo / 255))
+        penna.setWidthF(1.0)
+        penna.setCosmetic(True)
+        p.setPen(penna)
+        s = r.width()
+
+        def a(x: float, y: float) -> QPointF:
+            # Sul mezzo pixel: una linea di un pixel resta netta.
+            return QPointF(round(x * s) + 0.5, round(y * s) + 0.5)
+
+        if self.isChecked():
+            p.drawPolyline(QPolygonF([a(0.42, 0.32), a(0.58, 0.50), a(0.42, 0.68)]))
+        else:
+            # Il fumetto: un rettangolo, la sua punta, due righe di testo.
+            p.drawPolyline(QPolygonF([a(0.40, 0.64), a(0.27, 0.64), a(0.27, 0.30),
+                                      a(0.73, 0.30), a(0.73, 0.64), a(0.50, 0.64),
+                                      a(0.36, 0.75), a(0.40, 0.64)]))
+            p.drawLine(a(0.36, 0.42), a(0.64, 0.42))
+            p.drawLine(a(0.36, 0.52), a(0.55, 0.52))
+        p.end()
+
+
+class PannelloChat(Veil):
+    """La chat di lato: la stessa di sotto, portata qui dentro.
+
+    Non e' una copia. Registro e prompt sono gli stessi widget che stanno
+    in basso al centro: si spostano qui quando il pannello si apre e
+    tornano giu' quando si e' chiuso. Una chat sola vuol dire una storia
+    sola, lo stesso punto a cui si era scorso, e il testo scritto a meta'
+    che non si perde nel passaggio. Con due copie ogni riga andava scritta
+    in due posti, ogni comando (Invio, /clear, PagSu) andava mandato a
+    quella giusta, e prima o poi le due avrebbero detto cose diverse.
+
+    Il filo e il nero sono quelli di Veil; dentro, il titolo come quello
+    degli altri riquadri e due righe sottili che separano la chat dal
+    titolo e dal prompt.
+    """
+
+    TITOLO = "CHAT"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._k = 1.0
+        self._titolo = QLabel(self.TITOLO, self)
+        self._titolo.setStyleSheet("color: rgba(255,255,255,97);")
+        self._log: Registro | None = None
+        self._prompt: VoidPrompt | None = None
+        # Dove passano le due righe sottili, in pixel dall'alto.
+        self._righe = (0, 0)
+        self.riscala(1.0)
+
+    def riscala(self, k: float) -> None:
+        self._k = k
+        self._titolo.setFont(mono(max(7, int(9 * k)), QFont.Weight.Normal, 2.4 * k))
+        self._disponi()
+
+    def ospita(self, log: Registro, prompt: VoidPrompt) -> None:
+        """Prende registro e prompt dal fondo della finestra."""
+        self._log, self._prompt = log, prompt
+        for wdg in (log, prompt):
+            wdg.setParent(self)     # setParent nasconde: si rimostra
+            wdg.metti_di_lato(True)
+            wdg.show()
+        self._disponi()
+
+    def restituisci(self, dove: QWidget) -> tuple[Registro, VoidPrompt] | None:
+        """Li rimette in `dove`. Finiscono in cima agli altri figli (un
+        widget adottato va sopra ai fratelli): a rimetterli nella pila
+        giusta ci pensa chi li riprende, che sa cosa c'e' intorno."""
+        if self._log is None or self._prompt is None:
+            return None
+        coppia = (self._log, self._prompt)
+        self._log = self._prompt = None
+        for wdg in coppia:
+            wdg.setParent(dove)
+            wdg.metti_di_lato(False)
+            wdg.show()
+        return coppia
+
+    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+        super().resizeEvent(a0)
+        self._disponi()
+
+    def _disponi(self) -> None:
+        k = self._k
+        w, h = self.width(), self.height()
+        margine = int(20 * k)
+        largo = max(1, w - 2 * margine)
+        alto_titolo = int(16 * k)
+        self._titolo.setGeometry(margine, margine, largo, alto_titolo)
+        sopra = margine + alto_titolo + int(10 * k)
+        sotto = h - margine - int(30 * k) - int(8 * k)
+        if self._prompt is not None:
+            alto = self._prompt.height()
+            self._prompt.setGeometry(margine, h - margine - alto, largo, alto)
+            sotto = h - margine - alto - int(8 * k)
+        if self._log is not None:
+            cima = sopra + int(12 * k)
+            self._log.setGeometry(margine, cima, largo, max(1, sotto - int(10 * k) - cima))
+        self._righe = (sopra, sotto)
+        self.update()
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        # Nero e filo li disegna il foglio di stile, prima di arrivare qui.
+        p = QPainter(self)
+        margine = int(20 * self._k)
+        for y in self._righe:
+            p.fillRect(margine, y, max(0, self.width() - 2 * margine), 1, C.RULE)
+        p.end()
+
+
 class SetupVeil(Veil):
     """Primo avvio: chiave API e sistema operativo."""
 
@@ -1634,8 +1808,16 @@ class MainWindow(QMainWindow):
     LARGA_BASE = 1180
     ALTA_BASE  = 820
 
-    # La scritta del tasto in basso a destra: scollegato, collegato.
+    # La scritta del tasto in basso a sinistra: scollegato, collegato.
     TASTO_REMOTO = {False: "CONTROLLO REMOTO", True: "SCOLLEGA REMOTO"}
+
+    # La chat di lato scende come una tendina: svelta a partire, piano ad
+    # arrivare (la stessa curva dell'espansione del remoto). Chiudendo
+    # accelera verso il bordo, come qualcosa che se ne va.
+    CHAT_APRI_MS = 320
+    CHAT_CHIUDI_MS = 240
+    CHAT_APRI = _curva(0.05, 0.7, 0.1, 1.0)
+    CHAT_CHIUDI = _curva(0.3, 0.0, 0.8, 0.15)
 
     @staticmethod
     def _stile_tasto_remoto(collegato: bool) -> str:
@@ -1725,8 +1907,8 @@ class MainWindow(QMainWindow):
         # --- controllo remoto -----------------------------------------
         # La prima interfaccia aveva un tasto; la riscrittura aveva
         # lasciato solo F2 e /remote, che chi non li conosce non trova.
-        # Costruito prima dei riquadri: quello dei contenuti, in basso a
-        # destra anche lui, quando si apre gli sta sopra e lo copre.
+        # In basso a sinistra: a destra, a meta' altezza, c'e' il tasto
+        # della chat, e in basso a destra il riquadro dei contenuti.
         # Niente fuoco: cliccarlo non deve togliere il cursore al prompt.
         # E' un interruttore: collega il controllo remoto (e Tailscale con
         # lui), e lo stesso tasto, che allora dice SCOLLEGA, lo scollega.
@@ -1737,6 +1919,19 @@ class MainWindow(QMainWindow):
         self._remote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._remote_btn.setStyleSheet(self._stile_tasto_remoto(False))
         self._remote_btn.clicked.connect(self._toggle_remote)
+
+        # --- chat di lato ---------------------------------------------
+        # Prima dei riquadri: il controllo remoto e il primo setup, che
+        # stanno al centro, in una finestra stretta devono starle sopra.
+        self._chat_aperta = False     # dove si sta andando
+        self._chat_di_lato = False    # dove stanno davvero registro e prompt
+        self._chat_m = 0.0            # 0 fuori dalla finestra, 1 al suo posto
+        self._pannello_chat = PannelloChat(root)
+        self._tasto_chat = TastoChat(root)
+        self._tasto_chat.clicked.connect(self._toggle_chat)
+        self._scorri_chat = QVariantAnimation(self)
+        self._scorri_chat.valueChanged.connect(self._su_scorri_chat)
+        self._scorri_chat.finished.connect(self._fine_scorri_chat)
 
         # --- strati effimeri ------------------------------------------
         self._content_veil = ContentVeil(root)
@@ -1826,6 +2021,7 @@ class MainWindow(QMainWindow):
                                       QFont.Weight.Normal, 2.2 * k))
         self._prompt.riscala(k)
         self._riscala_pannello(k)
+        self._pannello_chat.riscala(k)
         return k
 
     def resizeEvent(self, a0: QResizeEvent | None) -> None:
@@ -1873,24 +2069,27 @@ class MainWindow(QMainWindow):
 
         # Prima della colonna in basso, che si misura sulla sua larghezza.
         self._metti_tasto_remoto(w, h)
-        self._layout_bottom(w, h)
 
-        # Anteprima camera spostata a sinistra: l'angolo in basso a destra
-        # è ora occupato dal riquadro dei contenuti.
-        self._cam.setGeometry(int(20 * k), h - int(210 * k),
+        # Anteprima camera a sinistra, appoggiata sopra il tasto del
+        # controllo remoto: l'angolo in basso a sinistra e' suo, e quello
+        # in basso a destra e' del riquadro dei contenuti.
+        margine = int(22 * k)
+        self._cam.setGeometry(margine, self._remote_btn.y() - int(10 * k) - int(180 * k),
                               int(240 * k), int(180 * k))
 
-        # Riquadro dei contenuti: in basso a destra, di dimensioni normali,
-        # non più un pannello centrale che copre la massa.
-        margine = int(22 * k)
-        vw = max(int(320 * k), min(int(470 * k), int(w * 0.34)))
-        vh = max(int(240 * k), min(int(430 * k), int(h * 0.46)))
-        self._content_veil.setGeometry(w - vw - margine, h - vh - margine, vw, vh)
+        # Chat di lato, il suo tasto e il riquadro dei contenuti, che si
+        # sposta quando lei e' aperta.
+        self._disponi_chat(w, h)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
         self._setup_veil.setGeometry((w - 430) // 2, (h - 320) // 2, 430, 320)
 
+        # Per ultima: si misura sul riquadro dei contenuti, che adesso e'
+        # al suo posto (prima si misurava su quello di prima del resize).
+        self._layout_bottom(w, h)
+
     def _metti_tasto_remoto(self, w: int, h: int) -> None:
-        """Nell'angolo, con lo stesso margine del riquadro dei contenuti.
+        """Nell'angolo in basso a sinistra, con lo stesso margine del
+        riquadro dei contenuti in quello di destra.
 
         Largo quanto la sua scritta: si rifa' anche quando cambia fra
         CONTROLLO REMOTO e SCOLLEGA REMOTO, non solo al ridimensionamento.
@@ -1900,7 +2099,46 @@ class MainWindow(QMainWindow):
         bw = (QFontMetrics(self._remote_btn.font())
               .horizontalAdvance(self._remote_btn.text()) + int(28 * k))
         bh = int(26 * k)
-        self._remote_btn.setGeometry(w - bw - margine, h - bh - margine, bw, bh)
+        self._remote_btn.setGeometry(margine, h - bh - margine, bw, bh)
+
+    def _disponi_chat(self, w: int | None = None, h: int | None = None) -> None:
+        """Pannello della chat, il suo tasto e il riquadro dei contenuti.
+
+        Si rifa' a ogni fotogramma della tendina, non solo al
+        ridimensionamento: il tasto viaggia attaccato al bordo sinistro del
+        pannello, e il riquadro dei contenuti gli fa posto.
+        """
+        cw = self.centralWidget()
+        if cw is None:
+            return
+        w = cw.width() if w is None else w
+        h = cw.height() if h is None else h
+        k = self._k
+        margine = int(22 * k)
+
+        # Il pannello: alto quanto la finestra meno i margini, largo circa
+        # un terzo. Chiuso sta appena fuori dal bordo destro.
+        pw = max(int(280 * k), min(int(420 * k), int(w * 0.32)))
+        x = round(_tra(w + 1, w - margine - pw, self._chat_m))
+        self._pannello_chat.setGeometry(x, margine, pw, max(1, h - 2 * margine))
+
+        # Il tasto: quadrato, a meta' altezza. Fermo sul bordo finche' il
+        # pannello non lo raggiunge, poi spinto davanti a lui: aperto, e'
+        # la maniglia da cui lo si richiude.
+        s = int(30 * k)
+        tx = min(w - margine - s, x - int(10 * k) - s)
+        self._tasto_chat.setGeometry(tx, (h - s) // 2, s, s)
+
+        # Il riquadro dei contenuti: in basso a destra, o subito a sinistra
+        # della chat quando c'e'. Mai addosso al tasto della chat: comincia
+        # sotto di lui.
+        vw = max(int(320 * k), min(int(470 * k), int(w * 0.34)))
+        vh = max(int(240 * k), min(int(430 * k), int(h * 0.46)))
+        vh = min(vh, h - margine - (self._tasto_chat.geometry().bottom() + int(10 * k)))
+        destra = w - margine
+        if self._chat_m > 0.0:
+            destra = min(destra, x - margine)
+        self._content_veil.setGeometry(destra - vw, h - vh - margine, vw, vh)
 
     def _build_left_panel(self, parent: QWidget) -> QWidget:
         """La colonna in alto a sinistra: cinque misure e nient'altro.
@@ -1979,15 +2217,18 @@ class MainWindow(QMainWindow):
         # ultime righe della chat: la chat si stringe della sua larghezza da
         # tutti e due i lati, cosi' resta centrata e non gli passa sotto.
         # Sulla finestra di riferimento la colonna quasi non cambia; conta
-        # nelle finestre strette. Col riquadro aperto il tasto e' coperto.
+        # nelle finestre strette. Il tasto sta a sinistra, quindi il
+        # riquadro dei contenuti (a destra) non lo copre mai: la riserva
+        # resta anche col riquadro aperto.
         riserva = self._remote_btn.width() + int(22 * k)
         if self._content_veil.isVisible():
             libero = max(280, self._content_veil.x() - 30)
-            riserva = 0
 
         self._file_hint.setGeometry(0, int(h * 0.685), libero, int(16 * k))
-        self._prompt.setGeometry(0, int(h * 0.72), libero, int(30 * k))
         self._status.setGeometry(0, int(h * 0.78), libero, int(14 * k))
+        if self._chat_di_lato:
+            return              # registro e prompt li dispone il pannello
+        self._prompt.setGeometry(0, int(h * 0.72), libero, int(30 * k))
         # Fino in fondo alla finestra, non quattro righe: e' lo spazio in
         # cui si scorre, e piu' ne ha piu' risposta si legge per volta.
         cima_log = int(h * 0.83)
@@ -2071,6 +2312,11 @@ class MainWindow(QMainWindow):
             for sopra in (self._left_panel, self._file_hint, self._prompt,
                           self._status, self._log):
                 sopra.raise_()
+            # Per ultimi la chat di lato e il suo tasto: il volto e' largo
+            # quanto la finestra, e le scritte in basso (etichette piene
+            # quanto la finestra) non devono passare sopra il pannello.
+            self._pannello_chat.raise_()
+            self._tasto_chat.raise_()
         else:
             self._volto.chiudi()
             self._mesh.show()
@@ -2141,6 +2387,74 @@ class MainWindow(QMainWindow):
     def _toggle_fullscreen(self) -> None:
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
+    # ------------------------------------------------------ chat di lato
+
+    @property
+    def chat_aperta(self) -> bool:
+        """La chat di lato e' aperta, o si sta aprendo."""
+        return self._chat_aperta
+
+    def _toggle_chat(self) -> None:
+        self.apri_chat(not self._chat_aperta)
+
+    def apri_chat(self, aperta: bool) -> None:
+        """Apre (o chiude) la chat di lato, a tendina.
+
+        Aprendo, registro e prompt passano subito nel pannello, e la chat
+        in basso sparisce nello stesso istante: entrano insieme a lui.
+        Chiudendo restano nel pannello mentre esce, e tornano giu' solo
+        quando e' uscito del tutto: una chat sola, sempre in un posto solo.
+        Un clic a meta' strada inverte la tendina da dov'e'.
+        """
+        self._chat_aperta = aperta
+        self._tasto_chat.setChecked(aperta)
+        if aperta and not self._chat_di_lato:
+            self._pannello_chat.ospita(self._log, self._prompt)
+            self._chat_di_lato = True
+            self._prompt.setFocus()
+        self._pannello_chat.show()
+        verso = 1.0 if aperta else 0.0
+        self._scorri_chat.stop()     # stop() non emette finished
+        if abs(verso - self._chat_m) < 1e-6:
+            self._fine_scorri_chat()
+            return
+        tempo = self.CHAT_APRI_MS if aperta else self.CHAT_CHIUDI_MS
+        self._scorri_chat.setStartValue(float(self._chat_m))
+        self._scorri_chat.setEndValue(verso)
+        # Da meta' strada ci vuole meno: la velocita' resta quella.
+        self._scorri_chat.setDuration(max(1, int(tempo * max(0.3, abs(verso - self._chat_m)))))
+        self._scorri_chat.setEasingCurve(self.CHAT_APRI if aperta else self.CHAT_CHIUDI)
+        self._scorri_chat.start()
+
+    def _su_scorri_chat(self, valore: Any) -> None:
+        self._chat_m = float(valore)
+        self._disponi_chat()
+        if self._content_veil.isVisible():
+            self._layout_bottom()    # il riquadro si e' spostato: la colonna lo segue
+
+    def _fine_scorri_chat(self) -> None:
+        if self._chat_aperta or self._chat_m > 0.0:
+            return
+        self._pannello_chat.hide()
+        cw = self.centralWidget()
+        if self._chat_di_lato and cw is not None:
+            self._pannello_chat.restituisci(cw)
+            self._chat_di_lato = False
+            # Adottati, sono in cima a tutto. Col volto acceso ci devono
+            # restare (come in _mostra_volto: il prompt non si copre mai);
+            # senza, tornano sotto i riquadri, e quello del controllo
+            # remoto, al centro, scende fin sopra il prompt. Sotto il piu'
+            # basso dei riquadri, non sotto uno fisso: show_content alza
+            # il suo ogni volta, e l'ordine fra loro cambia.
+            if not self._volto.acceso:
+                figli = cw.children()
+                piu_basso = min((self._content_veil, self._remote_veil,
+                                 self._setup_veil, self._espansione), key=figli.index)
+                for wdg in (self._log, self._prompt):
+                    wdg.stackUnder(piu_basso)
+            self._layout_bottom()
+            self._prompt.setFocus()
+
     def _show_remote(self) -> None:
         if not callable(self.on_remote_clicked):
             return
@@ -2160,7 +2474,7 @@ class MainWindow(QMainWindow):
         self._segna_remoto(True)
 
     def _toggle_remote(self) -> None:
-        """Il tasto in basso a destra: collega il controllo remoto, o lo scollega.
+        """Il tasto in basso a sinistra: collega il controllo remoto, o lo scollega.
 
         Collegare vuol dire chiave, QR e Tailscale acceso; scollegare,
         Tailscale spento (l'utente lo vuole acceso solo mentre usa il
