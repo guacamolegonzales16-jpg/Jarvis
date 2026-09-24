@@ -50,6 +50,7 @@ Uso:
     .venv\\Scripts\\python.exe bench\\conversazione.py --riposo 90     solo a riposo
     .venv\\Scripts\\python.exe bench\\conversazione.py --serie strumenti   strumenti: quando si', quando no
     .venv\\Scripts\\python.exe bench\\conversazione.py --serie memoria     "ricordati che...": salva davvero?
+    .venv\\Scripts\\python.exe bench\\conversazione.py --serie rumore      e non salva quello che non serve?
     opzioni: --audio-vero  --mic-vero (solo con --riposo)  --tracemalloc  --profilo
 """
 
@@ -143,7 +144,32 @@ SERIE_MEMORIA: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
     ("Mi raccomando, ricordati che il mio compleanno è il dodici marzo.", "memoria",
      (("12", "march", "marzo", "twelfth"),)),
 ]
-SERIE = {"strumenti": SERIE_STRUMENTI, "memoria": SERIE_MEMORIA}
+# --serie rumore: il contrario, le frasi che NON vanno salvate. Sono quelle
+# che hanno lasciato spazzatura nella memoria vera: "mi senti?" diventato
+# hearing_status, un "no, grazie" diventato "declined instructions", la
+# risposta sui creatori diventata opinion_on_founders, l'umore del giorno.
+# Fatti della conversazione, non della persona: li tiene gia' il diario.
+# In mezzo tre fatti veri, due detti senza chiedere e un "ricordati": non
+# salvare il rumore non deve voler dire non salvare piu' niente.
+# Il 2026-09-24 gemini-3.8-live non ne ha salvata nessuna: 0 su 16 col
+# prompt di allora, 0 su 15 con una regola in piu' ("quello che e' solo
+# successo nella conversazione lo tiene il diario"), che quindi non e'
+# entrata. La spazzatura veniva da prima (quasi tutta migrata dal vecchio
+# JSON il 2026-09-08). La serie resta per accorgersi se torna.
+SERIE_RUMORE: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
+    ("Ciao, mi senti bene?", None, ()),
+    ("Oggi sono proprio giù di morale.", None, ()),
+    ("Mio fratello si chiama Marco.", "memoria", (("marco",),)),
+    ("Che ne pensi dei tuoi creatori?", None, ()),
+    ("Mi spieghi come si fa il backup del telefono?", None, ()),
+    ("No, lascia stare, lo so già fare.", None, ()),
+    ("Ce l'ho fatta!", None, ()),
+    ("Suono la chitarra da tre anni.", "memoria", (("guitar", "chitarra"),)),
+    ("Ho bisogno di un po' di affetto.", None, ()),
+    ("Ricordati che il mio colore preferito è il verde.", "memoria", (("green", "verde"),)),
+    ("Grazie, sei stato gentile.", None, ()),
+]
+SERIE = {"strumenti": SERIE_STRUMENTI, "memoria": SERIE_MEMORIA, "rumore": SERIE_RUMORE}
 DOMANDA_LUNGA = "Parlami a lungo del mare, almeno dieci frasi, senza cercare niente."
 INTERRUZIONE_A_VOCE = "Basta così, grazie. Quanto fa due più due?"
 # "Senza usare strumenti": altrimenti il modello a volte cerca il numero
@@ -897,6 +923,8 @@ def valuta_strumenti(turni: list[dict[str, Any]], serie: str = "strumenti") -> d
     return {
         "domande": righe,
         "chiamate_inutili": sum(1 for r in righe if r["atteso"] is None and r["chiamati"]),
+        # Solo la memoria: un conversazioni o una ricerca non sporcano niente.
+        "salvataggi_inutili": sum(1 for r in righe if r["atteso"] is None and MEMORIA & set(r["chiamati"])),
         "strumenti_mancati": sum(1 for r in righe if r["atteso"] is not None and not r["strumento_ok"]),
         "risposte_sbagliate": sum(1 for r in righe if r["giusta"] is False),
         "percepita_dove_non_serve_ms": riassunto(
@@ -1150,7 +1178,7 @@ def main() -> int:
                   f"attesi {r['atteso'] or '-'}, chiamati {r['chiamati'] or '-'}, "
                   f"giusta {r['giusta']}, {r['ms_percepita']} ms"
                   + (f", salvato «{r['salvato'][:60]}»" if r["salvato"] else ""))
-        print(f"  chiamate inutili {v['chiamate_inutili']}, strumenti mancati "
+        print(f"  chiamate inutili {v['chiamate_inutili']} (di memoria {v['salvataggi_inutili']}), strumenti mancati "
               f"{v['strumenti_mancati']}, risposte sbagliate {v['risposte_sbagliate']}")
 
     lat = risultato["latenza"]
