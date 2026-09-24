@@ -131,6 +131,18 @@ class CopieDatiPersonali:
 
         import core.diario as D
         D._diario = D.Diario(self.cartella / diario_vero.name)
+
+        # La nota dei ricordi nel vault Obsidian: la aggancia get_shared_db(),
+        # anche sul database copiato, e il vault e' sincronizzato su un
+        # server e condiviso con un'altra persona. Un ricordo detto al banco
+        # ("il mio colore preferito e' il verde") ci finirebbe dentro.
+        import memory.vault_obsidian as V
+        V.collega = lambda db: None  # type: ignore[assignment]
+
+        # Il registro degli strumenti: da li' si decide quali capacita'
+        # servono davvero, e le chiamate del banco non sono uso vero.
+        from core import registro_tool as RT
+        RT._registro = RT.RegistroTool(self.cartella / "registro_tool.db")
         return self
 
     def __exit__(self, *_: Any) -> None:
@@ -144,6 +156,12 @@ class CopieDatiPersonali:
             import memory_db
             if memory_db._shared_db is not None:
                 memory_db._shared_db.close()
+        except Exception:
+            pass
+        try:
+            from core import registro_tool as RT
+            if RT._registro is not None:
+                RT._registro.chiudi()
         except Exception:
             pass
         shutil.rmtree(self.cartella, ignore_errors=True)

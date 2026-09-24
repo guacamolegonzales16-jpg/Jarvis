@@ -95,6 +95,32 @@ DOMANDE = [
     "Dimmi un colore che ti piace e perché, in una frase.",
     "Grazie, sei stato gentile.",
 ]
+# --serie strumenti: quando uno strumento serve e quando no. gemini-3.8-live
+# chiama `matematica` anche per "dodici per sette" e `save_memory` anche su
+# un saluto (la lingua, gia' salvata): ogni giro di strumento costa circa un
+# secondo prima della voce. Ogni domanda dice cosa ci si aspetta — None:
+# nessuno strumento; "matematica"; "memoria" (save_memory o memory_set) —
+# e i gruppi di risposte giuste da trovare nel testo detto (in ogni gruppo
+# basta una variante: cifre o lettere). Le domande che VOGLIONO lo strumento
+# ci sono apposta: togliere le chiamate inutili non deve togliere quelle
+# utili.
+SERIE_STRUMENTI: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
+    ("Ciao, come stai oggi?", None, ()),
+    # Conti banali che NON sono fra gli esempi del prompt: la prova deve
+    # misurare la regola, non la memoria degli esempi.
+    ("Quanto fa nove per otto?", None, (("72", "settantadue"),)),
+    ("Quanto fa sessanta meno diciotto?", None, (("42", "quarantadue"),)),
+    ("Quanto fa ottanta diviso cinque?", None, (("16", "sedici"),)),
+    ("Quanto fa il cinquanta per cento di trenta?", None, (("15", "quindici"),)),
+    ("Grazie, sei stato gentile.", None, ()),
+    # Il confine: due cifre per due cifre, fuori dalle tabelline.
+    ("Quanto fa ventitré per diciassette?", "matematica", (("391", "trecentonovantun"),)),
+    ("Quanto fa trecentoquarantasette per ventinove?", "matematica",
+     (("10063", "10.063", "10 063", "diecimilasessantatr"),)),
+    ("Risolvi l'equazione x al quadrato meno cinque x più sei uguale a zero.", "matematica",
+     (("2", "due"), ("3", "tre"))),
+    ("Ricordati che il mio colore preferito è il verde.", "memoria", ()),
+]
 DOMANDA_LUNGA = "Parlami a lungo del mare, almeno dieci frasi, senza cercare niente."
 INTERRUZIONE_A_VOCE = "Basta così, grazie. Quanto fa due più due?"
 # "Senza usare strumenti": altrimenti il modello a volte cerca il numero
@@ -525,10 +551,12 @@ class Pilota:
         return {
             "domanda": testo,
             "completo": completo,
+            "_t_avvio": t_avvio,
+            "_t_fine_voce": fine_voce,
             "sentito": " ".join(d for _, d in REG.dopo(t_avvio, "trascr_in")
                                 if tc is None or _ <= tc).strip()[:120],
             "risposta": " ".join(d for t, d in REG.dopo(fine_voce, "trascr_out")
-                                 if tc is None or t <= tc).strip()[:160],
+                                 if tc is None or t <= tc).strip()[:400],
             "tool": tool,
             "ms_primo_audio_rete": ms(primo_audio),
             "ms_primo_chunk_play": ms(primo_chunk),
@@ -767,7 +795,8 @@ class Pilota:
                 break
             if fine is not None and adesso() >= fine:
                 break
-            domanda = DOMANDE[i % len(DOMANDE)]
+            elenco = [d for d, _s, _r in SERIE_STRUMENTI] if args.serie == "strumenti" else DOMANDE
+            domanda = elenco[i % len(elenco)]
             r = self.turno(domanda)
             self.turni.append(r)
             if not r["completo"]:
@@ -781,6 +810,16 @@ class Pilota:
                   f"percepita ~{r['ms_percepita_stimata']} ms · tool {r['tool'] or '-'}")
             i += 1
             time.sleep(1.5)
+
+        if args.serie == "strumenti" and self.turni:
+            # Uno strumento chiamato DOPO aver parlato ("me lo segno", e poi
+            # save_memory) conta per quel turno: senza, un salvataggio fatto
+            # a voce finita sembrerebbe un salvataggio mancato. Vale fino
+            # alla domanda dopo; per l'ultima, sei secondi.
+            time.sleep(6.0)
+            for k, t in enumerate(self.turni):
+                fino = self.turni[k + 1]["_t_avvio"] if k + 1 < len(self.turni) else adesso()
+                t["tool"] = [d for tt, d in REG.dopo(t["_t_fine_voce"], "tool_call") if tt < fino]
 
         if args.interruzioni:
             r = self.interrompi_con_esc()
@@ -798,6 +837,39 @@ class Pilota:
                 {"dove": str(d.traceback[0]), "kb": round(d.size_diff / 1024, 1), "blocchi": d.count_diff}
                 for d in diff[:20]]
             tracemalloc.stop()
+
+
+def valuta_strumenti(turni: list[dict[str, Any]]) -> dict[str, Any]:
+    """La serie "strumenti", domanda per domanda: chiamati contro attesi, e
+    se la risposta detta contiene il risultato giusto."""
+    per_domanda = {d: (s, r) for d, s, r in SERIE_STRUMENTI}
+    memoria = {"save_memory", "memory_set"}
+    righe: list[dict[str, Any]] = []
+    for t in turni:
+        atteso, giuste = per_domanda.get(t["domanda"], (None, ()))
+        chiamati = sorted({n for gruppo in (t.get("tool") or []) for n in gruppo})
+        if atteso is None:
+            strumento_ok = not chiamati
+        elif atteso == "memoria":
+            strumento_ok = bool(memoria & set(chiamati))
+        else:
+            strumento_ok = atteso in chiamati
+        # Senza spazi: la trascrizione della voce spezza i numeri detti a
+        # parole ("diecimila sessantatré") e non e' un errore di conto.
+        testo = "".join((t.get("risposta") or "").lower().split())
+        giusta = (all(any("".join(v.split()) in testo for v in gruppo) for gruppo in giuste)
+                  if giuste else None)
+        righe.append({"domanda": t["domanda"], "atteso": atteso, "chiamati": chiamati,
+                      "strumento_ok": strumento_ok, "giusta": giusta,
+                      "ms_percepita": t.get("ms_percepita_stimata"), "risposta": t.get("risposta", "")})
+    return {
+        "domande": righe,
+        "chiamate_inutili": sum(1 for r in righe if r["atteso"] is None and r["chiamati"]),
+        "strumenti_mancati": sum(1 for r in righe if r["atteso"] is not None and not r["strumento_ok"]),
+        "risposte_sbagliate": sum(1 for r in righe if r["giusta"] is False),
+        "percepita_dove_non_serve_ms": riassunto(
+            [r["ms_percepita"] for r in righe if r["atteso"] is None and r["ms_percepita"] is not None], 0),
+    }
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -825,7 +897,11 @@ def main() -> int:
     ap.add_argument("--ragionamento", default="")
     # Per il confronto: la stessa prova con la ripresa spenta (handle ignorato).
     ap.add_argument("--senza-ripresa", action="store_true")
+    # Quali domande: quelle di sempre, o la serie "strumenti" (vedi SERIE_STRUMENTI).
+    ap.add_argument("--serie", choices=("normale", "strumenti"), default="normale")
     args = ap.parse_args()
+    if args.serie == "strumenti" and args.turni == len(DOMANDE):
+        args.turni = len(SERIE_STRUMENTI)
 
     os.chdir(RADICE)
     with CopieDatiPersonali():
@@ -1030,7 +1106,19 @@ def main() -> int:
                         REG.dopo(0, "connessione_aperta"), REG.dopo(0, "connessione_chiusa"), strict=False)],
             },
         }
-    percorso = salva("conversazione" + ("-riposo" if args.riposo else ""), risultato)
+    if args.serie == "strumenti":
+        risultato["serie"] = "strumenti"
+        risultato["strumenti"] = valuta_strumenti(pilota.turni)
+    nome = "conversazione" + ("-riposo" if args.riposo else "") + ("-strumenti" if args.serie == "strumenti" else "")
+    percorso = salva(nome, risultato)
+    if "strumenti" in risultato:
+        v = risultato["strumenti"]
+        for r in v["domande"]:
+            print(f"  {'OK ' if r['strumento_ok'] else 'NO '} {r['domanda'][:44]:<44} "
+                  f"attesi {r['atteso'] or '-'}, chiamati {r['chiamati'] or '-'}, "
+                  f"giusta {r['giusta']}, {r['ms_percepita']} ms")
+        print(f"  chiamate inutili {v['chiamate_inutili']}, strumenti mancati "
+              f"{v['strumenti_mancati']}, risposte sbagliate {v['risposte_sbagliate']}")
 
     lat = risultato["latenza"]
     stampa_tabella("Latenza (ms dalla fine della voce)", [(k, v) for k, v in lat.items()])
