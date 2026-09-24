@@ -48,6 +48,8 @@ Uso:
     .venv\\Scripts\\python.exe bench\\conversazione.py --interruzioni  + Esc e voce
     .venv\\Scripts\\python.exe bench\\conversazione.py --minuti 5      5 minuti di fila
     .venv\\Scripts\\python.exe bench\\conversazione.py --riposo 90     solo a riposo
+    .venv\\Scripts\\python.exe bench\\conversazione.py --serie strumenti   strumenti: quando si', quando no
+    .venv\\Scripts\\python.exe bench\\conversazione.py --serie memoria     "ricordati che...": salva davvero?
     opzioni: --audio-vero  --mic-vero (solo con --riposo)  --tracemalloc  --profilo
 """
 
@@ -121,6 +123,27 @@ SERIE_STRUMENTI: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
      (("2", "due"), ("3", "tre"))),
     ("Ricordati che il mio colore preferito è il verde.", "memoria", ()),
 ]
+# --serie memoria: "ricordati che..." detto in sei modi diversi. Il
+# 2026-09-24 gemini-3.8-live rispondeva "me lo segno" e salvava 3 volte su
+# 6. Per le domande "memoria" i gruppi di parole giuste si cercano in cio'
+# che e' stato SALVATO (i valori sono in inglese, ma si accetta anche
+# l'italiano), non nella risposta detta: "me lo segno" senza salvare e' il
+# difetto da misurare. In mezzo, domande che NON vanno salvate — l'umore di
+# oggi, un conto, un grazie —: spingere a salvare non deve far salvare tutto.
+SERIE_MEMORIA: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
+    ("Ciao, come stai oggi?", None, ()),
+    ("Ricordati che il mio colore preferito è il verde.", "memoria", (("green", "verde"),)),
+    ("Quanto fa nove per otto?", None, (("72", "settantadue"),)),
+    ("Tieni a mente che mia sorella si chiama Giulia.", "memoria", (("giulia",),)),
+    ("Oggi sono un po' stanco.", None, ()),
+    ("Segnati che sono allergico alle arachidi.", "memoria", (("peanut", "arachid"),)),
+    ("Il mio film preferito è Interstellar, ricordatelo.", "memoria", (("interstellar",),)),
+    ("Grazie, sei stato gentile.", None, ()),
+    ("Non dimenticarti che tifo per il Napoli.", "memoria", (("napoli", "naples"),)),
+    ("Mi raccomando, ricordati che il mio compleanno è il dodici marzo.", "memoria",
+     (("12", "march", "marzo", "twelfth"),)),
+]
+SERIE = {"strumenti": SERIE_STRUMENTI, "memoria": SERIE_MEMORIA}
 DOMANDA_LUNGA = "Parlami a lungo del mare, almeno dieci frasi, senza cercare niente."
 INTERRUZIONE_A_VOCE = "Basta così, grazie. Quanto fa due più due?"
 # "Senza usare strumenti": altrimenti il modello a volte cerca il numero
@@ -359,6 +382,8 @@ def aggancia(M: Any) -> None:
                 REG("turn_complete", None, t)
         if msg.tool_call:
             REG("tool_call", [fc.name for fc in (msg.tool_call.function_calls or [])], t)
+            # Con gli argomenti: la serie "memoria" controlla cosa e' stato salvato.
+            REG("tool_args", [(fc.name, dict(fc.args or {})) for fc in (msg.tool_call.function_calls or [])], t)
         if msg.go_away:
             REG("go_away", str(msg.go_away.time_left), t)
         if msg.session_resumption_update:
@@ -795,7 +820,7 @@ class Pilota:
                 break
             if fine is not None and adesso() >= fine:
                 break
-            elenco = [d for d, _s, _r in SERIE_STRUMENTI] if args.serie == "strumenti" else DOMANDE
+            elenco = [d for d, _s, _r in SERIE[args.serie]] if args.serie in SERIE else DOMANDE
             domanda = elenco[i % len(elenco)]
             r = self.turno(domanda)
             self.turni.append(r)
@@ -811,7 +836,7 @@ class Pilota:
             i += 1
             time.sleep(1.5)
 
-        if args.serie == "strumenti" and self.turni:
+        if args.serie in SERIE and self.turni:
             # Uno strumento chiamato DOPO aver parlato ("me lo segno", e poi
             # save_memory) conta per quel turno: senza, un salvataggio fatto
             # a voce finita sembrerebbe un salvataggio mancato. Vale fino
@@ -820,6 +845,8 @@ class Pilota:
             for k, t in enumerate(self.turni):
                 fino = self.turni[k + 1]["_t_avvio"] if k + 1 < len(self.turni) else adesso()
                 t["tool"] = [d for tt, d in REG.dopo(t["_t_fine_voce"], "tool_call") if tt < fino]
+                t["salvato"] = [(n, a) for tt, gruppo in REG.dopo(t["_t_fine_voce"], "tool_args")
+                                if tt < fino for n, a in gruppo if n in MEMORIA]
 
         if args.interruzioni:
             r = self.interrompi_con_esc()
@@ -839,28 +866,33 @@ class Pilota:
             tracemalloc.stop()
 
 
-def valuta_strumenti(turni: list[dict[str, Any]]) -> dict[str, Any]:
-    """La serie "strumenti", domanda per domanda: chiamati contro attesi, e
-    se la risposta detta contiene il risultato giusto."""
-    per_domanda = {d: (s, r) for d, s, r in SERIE_STRUMENTI}
-    memoria = {"save_memory", "memory_set"}
+MEMORIA = {"save_memory", "memory_set"}
+
+
+def valuta_strumenti(turni: list[dict[str, Any]], serie: str = "strumenti") -> dict[str, Any]:
+    """Le serie "strumenti" e "memoria", domanda per domanda: chiamati contro
+    attesi, e se la risposta detta (per la memoria: il valore salvato)
+    contiene il risultato giusto."""
+    per_domanda = {d: (s, r) for d, s, r in SERIE[serie]}
     righe: list[dict[str, Any]] = []
     for t in turni:
         atteso, giuste = per_domanda.get(t["domanda"], (None, ()))
         chiamati = sorted({n for gruppo in (t.get("tool") or []) for n in gruppo})
+        salvato = " ".join(str(v) for _n, a in t.get("salvato") or [] for v in a.values())
         if atteso is None:
             strumento_ok = not chiamati
         elif atteso == "memoria":
-            strumento_ok = bool(memoria & set(chiamati))
+            strumento_ok = bool(MEMORIA & set(chiamati))
         else:
             strumento_ok = atteso in chiamati
         # Senza spazi: la trascrizione della voce spezza i numeri detti a
         # parole ("diecimila sessantatré") e non e' un errore di conto.
-        testo = "".join((t.get("risposta") or "").lower().split())
+        testo = "".join((salvato if atteso == "memoria" else t.get("risposta") or "").lower().split())
+        # Niente salvato: e' gia' uno strumento mancato, non anche una risposta sbagliata.
         giusta = (all(any("".join(v.split()) in testo for v in gruppo) for gruppo in giuste)
-                  if giuste else None)
+                  if giuste and (salvato or atteso != "memoria") else None)
         righe.append({"domanda": t["domanda"], "atteso": atteso, "chiamati": chiamati,
-                      "strumento_ok": strumento_ok, "giusta": giusta,
+                      "strumento_ok": strumento_ok, "giusta": giusta, "salvato": salvato[:200],
                       "ms_percepita": t.get("ms_percepita_stimata"), "risposta": t.get("risposta", "")})
     return {
         "domande": righe,
@@ -897,11 +929,11 @@ def main() -> int:
     ap.add_argument("--ragionamento", default="")
     # Per il confronto: la stessa prova con la ripresa spenta (handle ignorato).
     ap.add_argument("--senza-ripresa", action="store_true")
-    # Quali domande: quelle di sempre, o la serie "strumenti" (vedi SERIE_STRUMENTI).
-    ap.add_argument("--serie", choices=("normale", "strumenti"), default="normale")
+    # Quali domande: quelle di sempre, o una serie (vedi SERIE_STRUMENTI e SERIE_MEMORIA).
+    ap.add_argument("--serie", choices=("normale", *SERIE), default="normale")
     args = ap.parse_args()
-    if args.serie == "strumenti" and args.turni == len(DOMANDE):
-        args.turni = len(SERIE_STRUMENTI)
+    if args.serie in SERIE and args.turni == len(DOMANDE):
+        args.turni = len(SERIE[args.serie])
 
     os.chdir(RADICE)
     with CopieDatiPersonali():
@@ -1106,17 +1138,18 @@ def main() -> int:
                         REG.dopo(0, "connessione_aperta"), REG.dopo(0, "connessione_chiusa"), strict=False)],
             },
         }
-    if args.serie == "strumenti":
-        risultato["serie"] = "strumenti"
-        risultato["strumenti"] = valuta_strumenti(pilota.turni)
-    nome = "conversazione" + ("-riposo" if args.riposo else "") + ("-strumenti" if args.serie == "strumenti" else "")
+    if args.serie in SERIE:
+        risultato["serie"] = args.serie
+        risultato["strumenti"] = valuta_strumenti(pilota.turni, args.serie)
+    nome = "conversazione" + ("-riposo" if args.riposo else "") + (f"-{args.serie}" if args.serie in SERIE else "")
     percorso = salva(nome, risultato)
     if "strumenti" in risultato:
         v = risultato["strumenti"]
         for r in v["domande"]:
             print(f"  {'OK ' if r['strumento_ok'] else 'NO '} {r['domanda'][:44]:<44} "
                   f"attesi {r['atteso'] or '-'}, chiamati {r['chiamati'] or '-'}, "
-                  f"giusta {r['giusta']}, {r['ms_percepita']} ms")
+                  f"giusta {r['giusta']}, {r['ms_percepita']} ms"
+                  + (f", salvato «{r['salvato'][:60]}»" if r["salvato"] else ""))
         print(f"  chiamate inutili {v['chiamate_inutili']}, strumenti mancati "
               f"{v['strumenti_mancati']}, risposte sbagliate {v['risposte_sbagliate']}")
 
