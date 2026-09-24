@@ -356,6 +356,33 @@ letto_male.svolgimento = [Passo("Scrivo l'equazione", "|x^2-4x|-6=0"), Passo("Qu
 letto_male.svolgimento[0].stato = NON_VERIFICATO
 check("ma un primo passaggio non verificato si stampa sempre", len(C.passi_mostrati(letto_male)) == 2)
 
+# Nella prova vera del 2026-09-24 il modello scriveva piu' conti in una
+# formula ("2x+x = 6-1 => 3x = 5 => x = 5/3"): si legge, ma non si controlla,
+# e nel 410 erano non verificabili 7 passaggi su 8. Adesso gli si chiede una
+# formula per passaggio, e i conti di un caso come conti a parte, che il
+# verificatore segue uno dopo l'altro.
+check("«=>» si stampa come sul quaderno",
+      C.formula_leggibile("2x+x=6-1 => 3x=5 => x=5/3") == "2x+x=6-1 ⇒ 3x=5 ⇒ x=5/3"
+      and C.leggibile("x>=2 => x>1") == "x≥2 ⇒ x>1", C.leggibile("x>=2 => x>1"))
+check("al modello si chiede una formula per passaggio, e i casi a parte",
+      "UNA formula sola" in C._REGOLE_PASSAGGI and "dentro un CASO sono a parte" in C._REGOLE_PASSAGGI)
+casi = catena(
+    ("", "|2x+1|=|6-x|"),
+    ("|A| = |B| equivale ad A = B oppure A = -B", "2x+1=6-x ∨ 2x+1=-(6-x)"),
+    ("Primo caso", "2x+1=6-x", True),
+    ("Porto le x a sinistra", "3x=5", True),
+    ("Divido per 3", "x=5/3", True),
+    ("Secondo caso: tolgo la parentesi", "2x+1=-6+x", True),
+    ("Porto le x a sinistra", "x=-7", True),
+    ("Unisco le soluzioni dei due casi", "x=5/3 ∨ x=-7"),
+)
+c = verifica(casi, "|2x+1|=|6-x|", "x = -7  oppure  x = 5/3")
+check("i conti dentro un caso si verificano uno dopo l'altro",
+      [casi[i].stato for i in (3, 4, 6)] == [VERIFICATO] * 3, str(stati(casi)))
+check("e l'unione dei casi torna al problema, fino al risultato",
+      casi[1].stato == VERIFICATO and casi[7].stato == VERIFICATO and c.coerente is True and not c.difetti,
+      str(stati(casi)))
+
 cartella_2 = Path(tempfile.mkdtemp(prefix="void_test_spiegazione_"))
 percorso_2, pdf_2 = C.scrivi_documento([vero], "matematica", "pag 1182 n 340", None, cartella_2)
 testo_2 = "\n".join(p.text for p in Document(str(percorso_2)).paragraphs)

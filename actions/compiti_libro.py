@@ -343,7 +343,10 @@ _REGOLE_PASSAGGI = """Lo svolgimento e' un elenco di passaggi, e ogni
   * 'espressione': il problema INTERO come e' dopo quel passaggio, in
     notazione lineare per un calcolatore: x^2, sqrt(x), (x+1)/(x-2), |x|,
     <=, >=, != ; piu' condizioni vere insieme separate da ';', alternative
-    con ∨. Ogni espressione deve essere EQUIVALENTE alla precedente: il
+    con ∨ (mai ∧). UNA formula sola: mai piu' conti di fila con '=>' o
+    '⇒' ("3x=5 => x=5/3" sono due passaggi, non uno), perche' una catena
+    in una riga non si puo' controllare. Ogni espressione deve essere
+    EQUIVALENTE alla precedente: il
     primo passaggio e' il testo dell'esercizio in questa notazione, con la
     spiegazione VUOTA (nel file il testo c'e' gia', e il ragionamento
     generale va in 'metodo'); l'ultimo e' la soluzione (per esempio
@@ -359,6 +362,11 @@ _REGOLE_PASSAGGI = """Lo svolgimento e' un elenco di passaggi, e ogni
       x-1>0                        a_parte true  (segno del denominatore)
       x>1                          a_parte true
       -3<=x<1 ∨ x>=3               a_parte false (la soluzione)
+    Anche i conti dentro un CASO sono a parte, dal primo all'ultimo: per
+    |2x+1| = |6-x| il passaggio "2x+1=6-x ∨ 2x+1=-(6-x)" e' il problema
+    (a_parte false); poi "2x+1=6-x", "3x=5", "x=5/3" (primo caso) e
+    "2x+1=-6+x", "x=-7" (secondo caso) sono a_parte true; l'unione
+    "x=5/3 ∨ x=-7" torna a_parte false.
   * 'punto': la lettera del punto (a, b...) se l'esercizio ne ha piu' d'uno.
   Se un passaggio e' solo un ragionamento senza formula (teoria, una
   dimostrazione, un problema da impostare a parole), lascia vuota
@@ -907,6 +915,9 @@ def leggibile(testo: str) -> str:
     """
     t = re.sub(r"\^\(?(-?\d+)\)?", lambda m: m.group(1).translate(_APICI), testo)
     t = t.replace("<=", "≤").replace(">=", "≥").replace("!=", "≠")
+    # Il modello a volte incatena i conti con "=>": sul quaderno e' ⇒. Dopo
+    # ≤ e ≥, cosi' un ">=" e' gia' diventato ≥ e non si scambia per "=>".
+    t = t.replace("=>", "⇒")
     t = re.sub(r"\bsqrt\(", "√(", t)
     return t
 
