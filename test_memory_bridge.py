@@ -207,6 +207,18 @@ async def main() -> int:
     check("e dice di salvare i fatti stabili", "fatti stabili" in prompt)
     check("di non salvare le chiacchiere passeggere", "chiacchiere passeggere" in prompt)
     check("e di cercare prima di dire 'non lo so'", "non lo so" in prompt and "memory_search" in prompt)
+    # "Ricordati che..." e' un ordine: gemini-3.8-live rispondeva "me lo
+    # segno" e salvava 3 volte su 6 (2026-09-24). La regola sta in tre posti
+    # — qui, prompt.txt e la descrizione di save_memory — e si misura con
+    # bench/conversazione.py --serie memoria.
+    check("'ricordati' vuole save_memory nello stesso turno",
+          "chiama save_memory in quello stesso turno" in prompt)
+    check("anche in prompt.txt, fra le regole e fra gli strumenti",
+          "call save_memory in that" in prompt
+          and "save_memory: every time the user asks you to remember something" in prompt)
+    salva = next((d for d in decls if d.name == "save_memory"), None)
+    check("e nella descrizione di save_memory",
+          salva is not None and "ALWAYS call this when the user asks you to remember" in (salva.description or ""))
     check("il config e' serializzabile", isinstance(cfg.model_dump(exclude_none=True, mode="json"), dict))
 
     print("--- 4. schema compatibili con l'API Live ---")
