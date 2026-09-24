@@ -117,6 +117,19 @@ COMPITI = [
     {"evtId": 999, "evtCode": "NEWDC", "homeworkDesc": "Compito di un altro periodo",
      "homeworkDone": False, "assignmentDate": g(-30), "expiryDate": g(-25), "subjectDesc": "STORIA",
      "teacherFiles": [], "teacherLinks": []},
+    # Solo nella sezione Compiti, niente in agenda: e' cosi' che li scrivono
+    # quasi tutti i docenti (registro vero, 2026-09-24: agenda della
+    # settimana vuota, compiti tutti qui). Stesse chiavi del registro vero.
+    {"evtId": 777, "evtCode": "NEWDC", "teacherId": 111, "teacherName": "ROSSI MARIO",
+     "homeworkDesc": "Esercizi pag 1182 n 340, pag 1184 n 369", "homeworkDone": False,
+     "assignmentDate": g(-2), "assignmentTime": None, "expiryDate": g(1), "expiryTime": None,
+     "subjectId": 222, "subjectDesc": "MATEMATICA", "teacherFiles": [], "teacherLinks": [],
+     "studentFiles": [], "correctedFiles": []},
+    # Scritto uguale anche in agenda (evento 12), senza collegamento: non
+    # si deve sentire due volte.
+    {"evtId": 778, "evtCode": "NEWDC", "homeworkDesc": "Studiare  cap. 5", "homeworkDone": False,
+     "assignmentDate": g(0), "expiryDate": g(3), "subjectDesc": "STORIA",
+     "teacherFiles": [], "teacherLinks": []},
 ]
 
 
@@ -133,6 +146,7 @@ class Registro:
         self.caduto = False
         self.choices = False
         self.compiti_rotti = False
+        self.agenda_vuota = False
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         self.richieste.append(req)
@@ -170,7 +184,7 @@ class Registro:
         if percorso.endswith("/grades"):
             return httpx.Response(200, json={"grades": VOTI})
         if "/agenda/all/" in percorso:
-            return httpx.Response(200, json={"agenda": AGENDA})
+            return httpx.Response(200, json={"agenda": [] if self.agenda_vuota else AGENDA})
         if percorso.endswith("/homeworks"):
             if self.compiti_rotti:
                 return httpx.Response(500, text="errore")
@@ -370,8 +384,8 @@ check("una richiesta sola a /homeworks", len(richieste_compiti) == 1, f"({len(ri
 
 reg = nuovo_registro()
 out = detto(action="compiti", dal="domani", al="domani")
-check("nessun compito collegato: /homeworks non si chiede nemmeno",
-      not any(r.url.path.endswith("/homeworks") for r in reg.richieste))
+check("la sezione Compiti si legge anche se l'agenda non ci rimanda",
+      any(r.url.path.endswith("/homeworks") for r in reg.richieste))
 check("un giorno solo: niente 'Domani:' ripetuto", "Domani:" not in out and "per domani" in out, f"({out!r})")
 
 reg = nuovo_registro()
@@ -379,12 +393,77 @@ reg.compiti_rotti = True
 out = detto(action="compiti")
 check("/homeworks guasto: resta il rimando, senza errori",
       "Compiti inseriti in Didattica" in out and "Esercizi 4-12" in out and "errore" not in out.lower())
+check("/homeworks guasto: dice che potrebbero mancarne", "potrebbero mancarne" in out, f"({out!r})")
 
 reg = nuovo_registro()
 out = detto(action="verifiche")
 check("una verifica scritta nella consegna si trova", "verifica sui vettori" in out, f"({out!r})")
 out = detto(action="compiti", materia="italiano")
 check("filtro per materia anche sui compiti in Didattica", "canto V" in out and "vettori" not in out)
+
+
+# ══════════════════════════════════════════════════════════════════════
+titolo("7c. Compiti solo nella sezione Compiti")
+# Il guasto vero, del 2026-09-24: "per domani non ci sono compiti", e
+# nell'agenda era davvero cosi'. I compiti per domani stavano tutti nella
+# sezione Compiti, che si leggeva solo se l'agenda ci rimandava.
+reg = nuovo_registro()
+reg.agenda_vuota = True
+out = detto(action="compiti", dal="domani", al="domani")
+check("agenda vuota: i compiti per domani si trovano lo stesso",
+      "Esercizi pag 1182 n 340, pag 1184 n 369" in out and not out.startswith("Nel registro non ci sono"),
+      f"({out!r})")
+check("con la materia di chi li ha scritti", "Matematica — Esercizi pag 1182" in out, f"({out!r})")
+check("nel giorno della scadenza, non in quello dell'assegnazione",
+      detto(action="compiti", dal=g(-2), al=g(-2)).startswith("Nel registro non ci sono compiti"))
+out = detto(action="compiti")
+check("la settimana: agenda vuota, compiti tutti dalla sezione",
+      "canto V" in out and "vettori" in out and "Esercizi pag 1182" in out and "Studiare cap. 5" in out,
+      f"({out!r})")
+check("e nell'agenda completa hanno l'etichetta di compito",
+      "compito: Esercizi pag 1182" in detto(action="agenda"))
+check("filtro per materia", "Esercizi pag 1182" not in detto(action="compiti", materia="italiano"))
+
+reg = nuovo_registro()
+out = detto(action="compiti")
+check("agenda piena: si aggiungono quelli che in agenda non ci sono", "Esercizi pag 1182" in out, f"({out!r})")
+check("quello scritto uguale in agenda e nella sezione si dice una volta",
+      out.count("cap. 5") == 1, f"({out.count('cap. 5')} volte)")
+check("quelli collegati all'agenda non si ripetono", out.count("canto V") == 1 and out.count("vettori") == 1)
+
+reg = nuovo_registro()
+reg.agenda_vuota = True
+reg.compiti_rotti = True
+out = detto(action="compiti", dal="domani", al="domani")
+check("sezione Compiti guasta: non dice «non ci sono compiti»",
+      not out.startswith("Nel registro non ci sono") and "non posso dire che non ce ne siano" in out
+      and "errore" not in out.lower(), f"({out!r})")
+
+# Collegamento in agenda fuori dai giorni chiesti, scadenza dentro: il
+# compito c'e' una volta sola.
+uniti = CV.unisci_compiti(
+    [{"evtId": 1, "evtCode": "AGHW", "evtDatetimeBegin": f"{g(9)}T08:00:00", "homeworkId": 5}],
+    [{"evtId": 5, "homeworkDesc": "Tema", "expiryDate": g(1), "subjectDesc": "ITALIANO"}],
+    OGGI, OGGI + timedelta(days=7))
+nei_giorni = [e for e in uniti if (d := CV._data(e.get("evtDatetimeBegin"))) and d <= OGGI + timedelta(days=7)]
+check("collegato fuori intervallo: entra dalla sezione, una volta",
+      len(nei_giorni) == 1 and nei_giorni[0].get("consegna") == "Tema", f"({uniti})")
+
+# compiti_libro e studio_libro leggono le consegne dalla stessa strada.
+import actions.compiti_libro as CL  # noqa: E402
+
+reg = nuovo_registro()
+reg.agenda_vuota = True
+domani = OGGI + timedelta(days=1)
+check("«fammi i compiti di matematica per domani» trova la consegna",
+      CL.consegne_dal_registro("matematica", domani) == ["Esercizi pag 1182 n 340, pag 1184 n 369"])
+reg.compiti_rotti = True
+try:
+    CL.consegne_dal_registro("matematica", domani)
+    check("senza la sezione Compiti chiede la consegna, non dice «non ce ne sono»", False)
+except CL.CompitiError as e:
+    check("senza la sezione Compiti chiede la consegna, non dice «non ce ne sono»",
+          "dimmi pagina e numeri" in str(e), f"({e})")
 
 check("intervallo a cavallo dell'estate: parte dal 1° settembre",
       CV._intervallo("2026-08-25", "2026-09-20", "") == (date(2026, 9, 1), date(2026, 9, 20)))
@@ -426,8 +505,8 @@ check("la password non compare mai in quello che V.O.I.D. legge",
 
 reg = nuovo_registro()
 st = CV.stato()
-check("stato: entra e conta", st["accesso"] and st["voti"] == len(VOTI) and st["compiti"] == 4,
-      f"({st})")
+check("stato: entra e conta, anche i compiti della sezione Compiti",
+      st["accesso"] and st["voti"] == len(VOTI) and st["compiti"] == 5, f"({st})")
 
 
 # ══════════════════════════════════════════════════════════════════════

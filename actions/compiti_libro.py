@@ -1551,7 +1551,7 @@ def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
     try:
         inizio, fine = CV._intervallo(giorno.isoformat() if giorno else "",
                                       giorno.isoformat() if giorno else "", "")
-        eventi = CV._con_consegne(CV._agenda(inizio, fine), inizio, fine)
+        eventi, avviso = CV.agenda_e_compiti(inizio, fine)
     except CV.ClasseVivaError as e:
         raise CompitiError(str(e)) from None
     testi = []
@@ -1560,6 +1560,10 @@ def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
         if (e.get("evtCode") == CV.CODICE_COMPITI and g is not None and inizio <= g <= fine
                 and CV.materia_corrisponde(materia, e.get("subjectDesc"))):
             testi.append(CV._testo_evento(e))
+    # Senza la sezione Compiti un elenco vuoto non vuol dire "non ce ne
+    # sono": si chiede la consegna invece di dirlo.
+    if avviso and not testi:
+        raise CompitiError(f"{avviso}, quindi non so quali sono i compiti: dimmi pagina e numeri degli esercizi")
     return testi
 
 

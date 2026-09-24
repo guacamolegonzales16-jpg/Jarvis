@@ -23,7 +23,8 @@ password vera dell'account: chi legge quel file entra nel registro.
 
 SOLO LETTURA
 Questo modulo non scrive niente sul registro: niente giustificazioni,
-niente conferme di lettura delle circolari. Legge voti e agenda, e basta.
+niente conferme di lettura delle circolari. Legge voti, agenda e compiti,
+e basta.
 
 LA MEDIA E' CALCOLATA QUI
 Il registro non la manda gia' fatta. Si calcola sui voti che "fanno
@@ -635,44 +636,105 @@ def _agenda(inizio: date, fine: date) -> list[dict[str, Any]]:
     return list(_get(percorso).get("agenda") or [])
 
 
-def _con_consegne(eventi: list[dict[str, Any]], inizio: date, fine: date) -> list[dict[str, Any]]:
-    """Gli eventi dell'agenda, con il testo vero dei compiti.
+def _sezione_compiti() -> list[dict[str, Any]]:
+    """Tutti i compiti della sezione Compiti (Didattica) dell'anno."""
+    return [c for c in (_get("/students/{id}/homeworks").get("items") or [])
+            if isinstance(c, dict)]
 
-    Molti docenti non scrivono la consegna nell'agenda ma nella sezione
-    Didattica del registro: nell'agenda resta solo "ROSSI MARIO - Compiti
-    inseriti in Didattica", e V.O.I.D. sapeva dire che c'era un compito
-    ma non quale. Il testo sta in /homeworks, collegato all'evento da
-    homeworkId (= evtId del compito; verificato sul registro vero: stessa
-    materia, scadenza uguale al giorno in agenda).
 
-    Una richiesta in piu', e solo se nei giorni chiesti c'e' almeno un
-    compito collegato (il registro a volte manda anche eventi fuori
-    dall'intervallo, e quelli non devono costare una richiesta). Se
-    fallisce si torna al testo dell'agenda: un compito detto a meta' e'
-    meglio di nessun compito.
+def _dati_consegna(c: dict[str, Any]) -> dict[str, Any]:
+    return {"consegna": c.get("homeworkDesc") or "",
+            "fatto": bool(c.get("homeworkDone")),
+            "file": len(c.get("teacherFiles") or []),
+            "link": len(c.get("teacherLinks") or [])}
+
+
+def _come_evento(c: dict[str, Any]) -> dict[str, Any]:
+    """Un compito della sezione Compiti, nella forma di un evento d'agenda.
+
+    Il giorno e' la scadenza (expiryDate), non quello in cui e' stato
+    assegnato: "compiti per domani" vuol dire da consegnare domani.
     """
-    def nei_giorni(e: dict[str, Any]) -> bool:
-        g = _data(e.get("evtDatetimeBegin"))
+    return {"evtId": c.get("evtId"), "evtCode": CODICE_COMPITI,
+            "evtDatetimeBegin": str(c.get("expiryDate") or "")[:10],
+            "subjectDesc": c.get("subjectDesc"),
+            "authorName": c.get("teacherName") or "", "notes": "",
+            **_dati_consegna(c)}
+
+
+def _per_confronto(testo: Any) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", _senza_accenti(str(testo or ""))))
+
+
+def unisci_compiti(eventi: list[dict[str, Any]], compiti: list[dict[str, Any]],
+                   inizio: date, fine: date) -> list[dict[str, Any]]:
+    """Gli eventi dell'agenda piu' i compiti della sezione Compiti.
+
+    I compiti stanno in due posti, e i docenti usano quello che vogliono:
+    - nell'agenda, come evento AGHW; a volte con la consegna nelle note,
+      a volte solo con il rimando "ROSSI MARIO - Compiti inseriti in
+      Didattica" e il collegamento homeworkId (= evtId del compito:
+      stessa materia, scadenza uguale al giorno in agenda). Quelli
+      collegati prendono il testo vero;
+    - solo nella sezione Compiti, senza niente in agenda. Il 2026-09-24,
+      sul registro vero, l'agenda dei sette giorni dopo era vuota e i
+      compiti per domani (matematica, italiano, scienze) stavano tutti li':
+      V.O.I.D. diceva "non ci sono compiti per domani". Questi entrano
+      come eventi nuovi, nel giorno della scadenza.
+
+    Un compito gia' collegato a un evento dei giorni chiesti non si
+    ripete, e nemmeno uno scritto uguale in agenda lo stesso giorno per
+    la stessa materia.
+    """
+    def nei_giorni(g: date | None) -> bool:
         return g is not None and inizio <= g <= fine
 
-    if not any(e.get("homeworkId") and nei_giorni(e) for e in eventi):
-        return eventi
-    try:
-        compiti = _get("/students/{id}/homeworks").get("items") or []
-    except ClasseVivaError:
-        return eventi
-    per_id = {c.get("evtId"): c for c in compiti if isinstance(c, dict)}
+    per_id = {c.get("evtId"): c for c in compiti}
+    collegati: set[Any] = set()
+    gia_detti: set[tuple[date | None, str, str]] = set()
     fuori = []
     for e in eventi:
         c = per_id.get(e.get("homeworkId")) if e.get("homeworkId") else None
         if c is not None:
-            e = {**e,
-                 "consegna": c.get("homeworkDesc") or "",
-                 "fatto": bool(c.get("homeworkDone")),
-                 "file": len(c.get("teacherFiles") or []),
-                 "link": len(c.get("teacherLinks") or [])}
+            e = {**e, **_dati_consegna(c)}
+        g = _data(e.get("evtDatetimeBegin"))
+        if nei_giorni(g) and e.get("evtCode") == CODICE_COMPITI:
+            if c is not None:
+                collegati.add(c.get("evtId"))
+            gia_detti.add((g, _per_confronto(e.get("subjectDesc")), _per_confronto(_testo_evento(e))))
         fuori.append(e)
+    for c in compiti:
+        g = _data(c.get("expiryDate"))
+        if not nei_giorni(g) or c.get("evtId") in collegati:
+            continue
+        if (g, _per_confronto(c.get("subjectDesc")), _per_confronto(c.get("homeworkDesc"))) in gia_detti:
+            continue
+        fuori.append(_come_evento(c))
     return fuori
+
+
+# Detto quando la sezione Compiti non risponde. Non "non ci sono
+# compiti": e' proprio li' che i docenti li scrivono, e senza di lei
+# l'agenda da sola non basta per dirlo.
+SENZA_SEZIONE_COMPITI = ("la sezione Compiti del registro non ha risposto, e i compiti di solito "
+                         "stanno lì")
+
+
+def agenda_e_compiti(inizio: date, fine: date) -> tuple[list[dict[str, Any]], str]:
+    """Agenda e sezione Compiti dei giorni chiesti, e un avviso se manca un pezzo.
+
+    Due richieste, sempre: la sezione Compiti non si puo' saltare quando
+    l'agenda non ci rimanda, perche' molti compiti in agenda non ci sono
+    proprio. Se la sezione Compiti non risponde si va avanti con l'agenda
+    (un compito detto a meta' e' meglio di nessun compito) e l'avviso lo
+    dice, invece di far sembrare che non ce ne siano.
+    """
+    eventi = _agenda(inizio, fine)
+    try:
+        compiti = _sezione_compiti()
+    except ClasseVivaError:
+        return eventi, SENZA_SEZIONE_COMPITI
+    return unisci_compiti(eventi, compiti, inizio, fine), ""
 
 
 def e_verifica(evento: dict[str, Any]) -> bool:
@@ -681,8 +743,12 @@ def e_verifica(evento: dict[str, Any]) -> bool:
 
 
 def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
-                  tipo: str, materia: str = "") -> str:
-    """tipo: "compiti", "verifiche" o "agenda" (tutto)."""
+                  tipo: str, materia: str = "", avviso: str = "") -> str:
+    """tipo: "compiti", "verifiche" o "agenda" (tutto).
+
+    avviso: quello di agenda_e_compiti, se la sezione Compiti non ha
+    risposto.
+    """
     scelti = []
     for e in eventi:
         g = _data(e.get("evtDatetimeBegin"))
@@ -705,6 +771,9 @@ def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
                  "agenda": "eventi in agenda"}[tipo]
     if not scelti:
         extra = f" di {materia}" if materia else ""
+        if avviso:
+            return (f"Nell'agenda non ci sono {nome_tipo}{extra} {quando}, ma {avviso}: "
+                    "non posso dire che non ce ne siano. Riprova fra un po'.")
         return f"Nel registro non ci sono {nome_tipo}{extra} {quando}."
 
     scelti.sort(key=lambda x: (x[0], str(x[1].get("evtDatetimeBegin", ""))))
@@ -729,6 +798,8 @@ def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
         if e.get("fatto"):
             riga += " (già segnato come fatto)"
         righe.append(riga)
+    if avviso:
+        righe.append(f"(Presi solo dall'agenda: {avviso}, quindi potrebbero mancarne.)")
     return f"{nome_tipo.capitalize()} {quando}:\n" + "\n".join(righe)
 
 
@@ -780,8 +851,8 @@ def classeviva_control(parameters: dict | None = None, response=None,
                 # sola ne farebbe perdere la meta'.
                 giorni = 21
             inizio, fine = _intervallo(args.get("dal"), args.get("al"), giorni)
-            eventi = _con_consegne(_agenda(inizio, fine), inizio, fine)
-            return elenco_agenda(eventi, inizio, fine, tipo, materia)
+            eventi, avviso = agenda_e_compiti(inizio, fine)
+            return elenco_agenda(eventi, inizio, fine, tipo, materia, avviso)
 
         if azione in ("stato", "status", "chi"):
             s = _sessione_valida()
@@ -812,9 +883,11 @@ def stato() -> dict[str, Any]:
         inizio, fine = _intervallo("", "", GIORNI_PREDEFINITI)
         # Filtrati per data anche qui: il server a volte manda eventi
         # fuori dall'intervallo chiesto, e il conteggio non deve dire un
-        # numero diverso da quello che V.O.I.D. poi elenca.
+        # numero diverso da quello che V.O.I.D. poi elenca. Per lo stesso
+        # motivo si contano anche quelli della sezione Compiti.
+        eventi, _avviso = agenda_e_compiti(inizio, fine)
         fuori["compiti"] = sum(
-            1 for e in _agenda(inizio, fine)
+            1 for e in eventi
             if e.get("evtCode") == CODICE_COMPITI
             and (d := _data(e.get("evtDatetimeBegin"))) is not None and inizio <= d <= fine)
     except ClasseVivaError as e:
