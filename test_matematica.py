@@ -353,6 +353,18 @@ check("e come si riconosce la regola", "how you RECOGNISE" in prompt)
 prompt_unito = " ".join(prompt.split())
 check("se la verifica non torna, non si spaccia per giusto",
       "do not present the result as correct" in prompt_unito)
+# I conti banali si dicono subito, senza strumento: gemini-3.8-live chiamava
+# matematica anche per 12×7, 7 volte su 8 nel banco del 2026-09-24, e ogni
+# giro costa circa un secondo di silenzio. La regola sta nei due posti che
+# il modello legge, sempre con la sua via d'uscita: nel dubbio, lo strumento.
+check("il prompt dice quali conti sono banali",
+      "TRIVIAL: answer at once, WITHOUT the tool" in prompt_unito)
+check("e che tutto il resto passa dallo strumento",
+      "EVERYTHING ELSE goes through `matematica`" in prompt_unito)
+check("nel dubbio, lo strumento",
+      "If you are not sure a calculation is trivial, it is not" in prompt_unito)
+check("la descrizione dello strumento dice lo stesso",
+      "NON usarlo per i conti banali" in unito and "non e' banale: usalo" in unito)
 check("sympy è nei requisiti",
       "sympy" in Path("requirements.txt").read_text(encoding="utf-8"))
 
