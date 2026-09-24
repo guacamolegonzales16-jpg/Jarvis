@@ -178,12 +178,27 @@ if any(b.id == "matematica_blu_2" for b in veri):
     check("«matematica» → Volume 2", esito(B.scegli("matematica")) == "matematica_blu_2")
     check("«matematica 1» → Volume 1", esito(B.scegli("matematica 1")) == "matematica_blu_1")
     check("«Matematica multimediale.blu» → chiede", esito(B.scegli("Matematica multimediale.blu")).startswith("DOMANDA"))
+check("«chimica», con la pagina del registro → Chimica più",
+      esito(B.scegli("chimica", pagine=["394"])) == "chimica_piu", f"({esito(B.scegli('chimica', pagine=['394']))})")
 
 print("--- 5. il titolo letto nella libreria ---")
 check("titolo e volume esatti", B.titolo_coincide("Matematica multimediale.blu Volume 2 con Tutor", VOL2) == 1.0)
 check("il Volume 1 non passa per il Volume 2", B.titolo_coincide("Matematica multimediale.blu Volume 1 con Tutor",
                                                                   VOL2) == 0.0)
 check("una lettera letta male sì", B.titolo_coincide("Matematica multimediale.bIu Volume 2 con Tutor", VOL2) > 0.9)
+# Il libro di chimica mancava da libri.json (2026-09-24: "non ho il libro di
+# chimica"), e la sua copertina aggiunge una coda al sottotitolo.
+CHIMICA = B.Libro("chimica_piu", "Chimica più", "Dalla materia all'elettrochimica", "chimica", "laz", ("chimica",))
+check("una coda in più nella libreria: è lui",
+      B.titolo_coincide("Chimica più Dalla materia all'elettrochimica con Gli elementi chimici basteranno?",
+                        CHIMICA) > L.SOGLIA_TITOLO)
+check("ma una coda con un altro numero di volume no",
+      B.titolo_coincide("Matematica multimediale.blu Volume 2 con Tutor Esercizi 1", VOL2) == 0.0)
+centro, _ = L.scegli_nella_libreria(
+    [{"titolo": "Chimica più", "sottotitolo": "Dalla materia all'elettrochimica con Gli elementi chimici basteranno?",
+      "centro": (0.3, 0.5)},
+     {"titolo": "Matematica multimediale.blu", "sottotitolo": "Volume 2 con Tutor", "centro": (0.6, 0.5)}], CHIMICA)
+check("nella libreria clicca Chimica più", centro == (0.3, 0.5), f"({centro})")
 voci = [{"titolo": "Biologia.azzurro", "sottotitolo": "Ecologia, biodiversità, cellula", "centro": (0.1, 0.5)},
         {"titolo": "Matematica multimediale.blu", "sottotitolo": "Volume 1 con Tutor", "centro": (0.4, 0.5)},
         {"titolo": "Matematica multimediale.blu", "sottotitolo": "Volume 2 con Tutor", "centro": (0.6, 0.5)}]

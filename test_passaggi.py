@@ -379,6 +379,20 @@ casi = catena(
 c = verifica(casi, "|2x+1|=|6-x|", "x = -7  oppure  x = 5/3")
 check("i conti dentro un caso si verificano uno dopo l'altro",
       [casi[i].stato for i in (3, 4, 6)] == [VERIFICATO] * 3, str(stati(casi)))
+# La retta divisa in intervalli, scritta nella catena e non a parte: cosi'
+# l'ha scritta Gemini vero per il 410, e risultava "⚠ non verificato".
+intervalli = catena(
+    ("Gli argomenti si annullano in x=1 e x=-1/3: divido la retta in tre intervalli", "x<-1/3 ∨ -1/3<=x<1 ∨ x>=1"),
+    ("Primo intervallo: cambio segno a tutti e due", "2-(x-1)=x-(3x+1)", True),
+    ("Risolvo", "x=-4", True),
+    ("Unisco le soluzioni accettabili", "x=-4 ∨ x=2/5"),
+)
+ci = verifica(intervalli, "2+|x-1|=x+|3x+1|", "x = -4  oppure  x = 2/5")
+check("la divisione della retta in intervalli non è un errore",
+      intervalli[0].stato == NON_VERIFICABILE and "intervalli" in intervalli[0].perche and not ci.difetti
+      and intervalli[3].stato == VERIFICATO and ci.coerente is True, str(stati(intervalli)))
+check("ma una soluzione sbagliata scritta a intervalli resta un errore",
+      V.confronta("2+|x-1|=x+|3x+1|", "x<-4 ∨ x>2/5")[0] == V.DIVERSI)
 check("e l'unione dei casi torna al problema, fino al risultato",
       casi[1].stato == VERIFICATO and casi[7].stato == VERIFICATO and c.coerente is True and not c.difetti,
       str(stati(casi)))

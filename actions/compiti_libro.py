@@ -366,7 +366,9 @@ _REGOLE_PASSAGGI = """Lo svolgimento e' un elenco di passaggi, e ogni
     |2x+1| = |6-x| il passaggio "2x+1=6-x ∨ 2x+1=-(6-x)" e' il problema
     (a_parte false); poi "2x+1=6-x", "3x=5", "x=5/3" (primo caso) e
     "2x+1=-6+x", "x=-7" (secondo caso) sono a_parte true; l'unione
-    "x=5/3 ∨ x=-7" torna a_parte false.
+    "x=5/3 ∨ x=-7" torna a_parte false. Con piu' valori assoluti sono a
+    parte anche la divisione della retta in intervalli e, in ogni
+    intervallo, la sua condizione e i suoi conti.
   * 'punto': la lettera del punto (a, b...) se l'esercizio ne ha piu' d'uno.
   Se un passaggio e' solo un ragionamento senza formula (teoria, una
   dimostrazione, un problema da impostare a parole), lascia vuota

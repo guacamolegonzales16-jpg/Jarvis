@@ -262,6 +262,13 @@ def _confronta_insiemi(prima: str, dopo: str, variabile: str) -> tuple[str, str]
     if differenza == sp.S.EmptySet or vuota is True:
         return UGUALI, ""
     if vuota is False:
+        # La retta divisa in intervalli ("x<-1/3 ∨ -1/3≤x<1 ∨ x≥1"): con piu'
+        # valori assoluti il modello la scrive come passaggio della catena, e
+        # confrontata col problema risultava "non verificata" su un compito
+        # giusto (esercizio 410, Gemini vero, 2026-09-24). E' vera per ogni
+        # x: un conto a parte, e il problema resta quello di prima.
+        if b == sp.S.Reals and re.search(r"∨|\boppure\b", dopo) and re.search(r"[<>≤≥]", dopo):
+            return PARZIALE, "è la divisione della retta in intervalli: un conto a parte, non il problema riscritto"
         try:
             if _studio_del_segno(prima, dopo, x):
                 return PARZIALE, "è lo studio del segno di un fattore: un conto a parte, non il problema riscritto"

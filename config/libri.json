@@ -50,6 +50,18 @@
                 "pianeta terra"],
       "pagine": [1, 254],
       "isbn": ""
+    },
+    {
+      "id": "chimica_piu",
+      "titolo": "Chimica più",
+      "sottotitolo": "Dalla materia all'elettrochimica",
+      "materia": "chimica",
+      "app": "laz",
+      "alias": ["chimica", "chimica più", "libro di chimica", "chim", "chimica posca",
+                "dalla materia all'elettrochimica"],
+      "_pagine": "non ancora misurate: il libro non e' scaricato sul computer, e nel registro si arriva almeno a pag 394",
+      "pagine": null,
+      "isbn": "9788808620125"
     }
   ]
 }

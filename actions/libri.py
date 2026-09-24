@@ -292,4 +292,12 @@ def titolo_coincide(letto: Any, libro: Libro) -> float:
     # il numero, e un numero diverso vuol dire un altro libro.
     if set(re.findall(r"\d+", a)) != set(re.findall(r"\d+", b)):
         return 0.0
+    # La libreria puo' scrivere piu' di libri.json: un "con ..." in coda al
+    # sottotitolo (Chimica più, sulla copertina, continua con "con Gli
+    # elementi chimici basteranno?"). Se il titolo registrato c'e' tutto,
+    # dal principio, e' lui: la somiglianza da sola, con la coda, scendeva
+    # sotto SOGLIA_TITOLO e il libro non si cliccava. Due libri con la
+    # stessa testa restano due candidati pari, e allora non si clicca.
+    if a.startswith(b + " "):
+        return 0.95
     return SequenceMatcher(None, a, b).ratio()
