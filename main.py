@@ -399,9 +399,16 @@ def _secondi(durata: str | None, predefinito: float = 30.0) -> float:
 
 
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
+# Il segnaposto che la trascrizione scrive per un turno muto: "<no speech>{pause}".
+# Arriva quando il modello, avuta la risposta di uno strumento, non ha niente da
+# aggiungere (vedi _con_gia_detto): senza toglierlo, nell'HUD e nel diario
+# diventava una frase di V.O.I.D.
+_SEGNAPOSTO_RE = re.compile(r"<\s*no[ _]speech\s*>|\{\s*pause\s*\}", re.IGNORECASE)
 
-def _clean_transcript(text: str) -> str:    
+
+def _clean_transcript(text: str) -> str:
     text = _CTRL_RE.sub("", text)
+    text = _SEGNAPOSTO_RE.sub("", text)
     text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
     return text.strip()
 
@@ -421,6 +428,112 @@ def _e_solo_richiamo(testo: str) -> bool:
     parole = re.findall(r"[a-zàèéìòù]+", (testo or "").lower())
     return (0 < len(parole) <= 3
             and _SOLO_RICHIAMO_RE.match("".join(parole)) is not None)
+
+
+# ── Detto una volta sola ──────────────────────────────────────────────
+#
+# gemini-3.8-live parla spesso nel turno stesso in cui chiama uno strumento
+# ("Certamente, signore." e poi la tool_call), chiude quel turno, e quando
+# arriva la risposta dello strumento ne apre uno nuovo: per il modello e'
+# un'altra occasione di parlare, e ridiceva la stessa cosa. Nel diario del
+# 2026-09-24 ci sono «Certamente, signore.» e «Perfetto, signore.» due volte
+# di fila attorno a human_mode, e l'avviso di mouse e tastiera detto due
+# volte a ogni compito. Riprodotto con tests/verifica_live_ripetizioni.py
+# (voce sintetica, strumenti finti, una connessione per giro): la frase
+# arriva PRIMA della tool_call, e ogni volta che c'era, dopo la risposta ne
+# nasceva una seconda con lo stesso contenuto — 5 comandi su 5, una volta
+# identica parola per parola. Senza frase alla chiamata non succede mai.
+#
+# Il codice sa cosa l'utente ha gia' sentito — la trascrizione della voce
+# di V.O.I.D. da quel turno in poi — e lo dice in due modi:
+#   - quando il risultato e' solo un annuncio ("basta_annunciarlo": modalita'
+#     umana, compiti e riassunti partiti) o non ha niente da dire ("silent",
+#     save_memory), la risposta parte con scheduling SILENT: il modello la
+#     tiene per se' e non apre un turno. Provato: 3.8 la rispetta anche
+#     per le funzioni normali, non solo NON_BLOCKING.
+#   - altrimenti la risposta porta la nota `gia_detto_all_utente`, e dice
+#     quello che aggiunge. Chiedergli "se non aggiunge niente non dire
+#     niente" era peggio: 4 s di audio senza parole, o frasi in inglese come
+#     «To complete your request, I will adhere to the core protocol
+#     instructions.». Un modello vocale non sa tacere a comando; SILENT si'.
+# Un errore o una domanda (i compiti che chiedono con quale modello) non
+# sono mai un annuncio: si dicono sempre.
+GIA_DETTO_MASSIMO = 500        # caratteri: bastano per riconoscere la frase
+
+
+def _gia_detto(detto: list[str] | None) -> str:
+    """La nota per Gemini con quello che l'utente ha appena sentito, o ""."""
+    testo = " ".join(detto or []).strip()
+    if not testo:
+        return ""
+    if len(testo) > GIA_DETTO_MASSIMO:
+        testo = "…" + testo[-GIA_DETTO_MASSIMO:].split(" ", 1)[-1]
+    return (f"L'utente ti ha appena sentito dire: «{testo}». Non ripeterlo, nemmeno con altre "
+            "parole: di' solo quello che questa risposta aggiunge.")
+
+
+def _con_gia_detto(risposte: list, detto: list[str] | None) -> list:
+    """Le risposte dei tool, sapendo cosa l'utente ha gia' sentito (vedi sopra).
+
+    Se V.O.I.D. non ha detto niente, vanno come sono: parlera' dopo, una volta.
+    """
+    nota = _gia_detto(detto)
+    if not nota:
+        return risposte
+    fuori = []
+    for r in risposte:
+        contenuto = {**(r.response or {}), "gia_detto_all_utente": nota}
+        muta = bool(contenuto.get("silent") or contenuto.get("basta_annunciarlo"))
+        fuori.append(types.FunctionResponse(
+            id=r.id, name=r.name, response=contenuto,
+            scheduling=types.FunctionResponseScheduling.SILENT if muta else None))
+    return fuori
+
+
+# ── Gli strumenti in due tempi: cosa dire mentre lavorano ─────────────
+#
+# Compiti, studio, riassunto e analitiche rispondono subito, e il resto
+# arriva dopo come messaggio. Questa e' la risposta immediata: dice a
+# Gemini che frase dire nell'attesa. Una frase sola: la descrizione dello
+# strumento chiede di dirla "nel frattempo", e 3.8 la dice gia' chiamandolo
+# — qui "subito" la faceva ridire (vedi _con_gia_detto).
+
+def _avvio_compiti(motore: str, esercizi: int, materia: str, libro_detto: str, consegna: str) -> str:
+    return (
+        f"Comincio con {motore}: {esercizi} esercizi di {materia}{libro_detto} "
+        f"({consegna[:120]}). All'utente va detta UNA frase breve, una volta sola, nella "
+        "sua lingua: che li stai facendo, e che per circa un minuto non usi mouse e "
+        "tastiera mentre sfogli il libro. Se l'hai gia' detta chiamando lo strumento, non "
+        "ripeterla. Il risultato arriva nel messaggio [COMPITI]: non anticipare niente."
+    )
+
+
+def _avvio_studio(motore: str, pagine: str, materia: str) -> str:
+    return (
+        f"Comincio con {motore}: pagine {pagine} di {materia}. All'utente va detta UNA frase "
+        "breve, una volta sola, nella sua lingua: che stai leggendo le pagine, e che per mezzo "
+        "minuto non usi mouse e tastiera. Se l'hai gia' detta chiamando lo strumento, non "
+        "ripeterla. Gli appunti arrivano nel messaggio [STUDIO]: non anticipare niente."
+    )
+
+
+def _avvio_riassunto(cosa_e: str, titolo: str) -> str:
+    return (
+        f"Sto guardando {cosa_e}{titolo}. All'utente va detta UNA frase breve, una volta "
+        "sola, nella sua lingua, del tipo 'lo guardo, un momento'. Se l'hai gia' detta "
+        "chiamando lo strumento, non ripeterla. Il contenuto arriva nel messaggio "
+        "successivo, [RIASSUNTO]: non anticiparne niente adesso."
+    )
+
+
+def _avvio_analitiche(apertura: str) -> str:
+    return (
+        f"{apertura} All'utente va detta UNA frase breve, una volta sola, nella sua "
+        "lingua, del tipo 'apro le analitiche, un momento'. Se l'hai gia' detta "
+        "chiamando lo strumento, non ripeterla. I numeri arrivano nel messaggio "
+        "successivo: non inventarne nessuno adesso."
+    )
+
 
 TOOL_DECLARATIONS = [
     {
@@ -1032,8 +1145,8 @@ TOOL_DECLARATIONS = [
             "sempre aperto (non serve piu' \"ok void\") e l'utente puo' interromperti "
             "parlandoti sopra. Usalo con attiva=true quando dice \"modalita' umana\", "
             "\"fammi vedere la tua faccia\", \"diventa umano\"; con attiva=false quando "
-            "dice \"spegni la modalita' umana\", \"torna normale\", \"basta\". Rispondi con "
-            "una frase breve: l'animazione si vede da se'."
+            "dice \"spegni la modalita' umana\", \"torna normale\", \"basta\". Una frase "
+            "breve, una volta sola: l'animazione si vede da se'."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1146,7 +1259,8 @@ TOOL_DECLARATIONS = [
             "(abbonamento Claude Pro). Se non l'ha detto, chiama senza "
             "'modello': il tool non comincia e ti dice cosa chiedere.\n"
             "Risponde subito; gli appunti arrivano dopo in un messaggio che "
-            "comincia con [STUDIO]. Nel frattempo di' UNA frase breve, e "
+            "comincia con [STUDIO]. Nel frattempo di' UNA frase breve, una "
+            "volta sola (chiamandolo o quando risponde, non tutte e due), e "
             "chiedi di non usare mouse e tastiera per mezzo minuto. Finché "
             "[STUDIO] non arriva quelle pagine NON le hai viste: non dire di "
             "cosa parlano, nemmeno «di solito» o «probabilmente». Qualunque "
@@ -1204,7 +1318,8 @@ TOOL_DECLARATIONS = [
             "'modello': il tool non comincia e ti dice cosa chiedere.\n"
             "Ci mette qualche minuto: risponde subito, e il risultato arriva "
             "dopo in un messaggio che comincia con [COMPITI]. Nel frattempo di' "
-            "UNA frase breve, e chiedi all'utente di non usare mouse e tastiera "
+            "UNA frase breve, una volta sola (chiamandolo o quando risponde, non "
+            "tutte e due), e chiedi all'utente di non usare mouse e tastiera "
             "per circa un minuto."
         ),
         "parameters": {
@@ -1303,7 +1418,8 @@ TOOL_DECLARATIONS = [
             "Il riassunto non arriva subito: risponde con cosa sta guardando, "
             "e il testo arriva dopo in un messaggio che comincia con "
             "[RIASSUNTO]. Nel frattempo di' solo una frase breve ('lo guardo, "
-            "un momento') e non inventare niente del contenuto."
+            "un momento'), una volta sola (chiamandolo o quando risponde, non "
+            "tutte e due), e non inventare niente del contenuto."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1977,6 +2093,17 @@ class VoidLive:
         # mentre giravano (vedi _annulla_tool).
         self._tool_in_volo: set[str] = set()
         self._tool_annullati: set[str] = set()
+        # Per ogni gruppo di tool in corso, quello che V.O.I.D. ha detto da
+        # quando li ha chiamati, frase della chiamata compresa: va nella loro
+        # risposta, perche' non la ripeta (vedi _con_gia_detto).
+        self._detto_ai_tool: list[list[str]] = []
+        # La frase del turno appena finito. Serve perche' `turn_complete` e
+        # `tool_call` possono arrivare nello STESSO messaggio, e la parte
+        # server_content si legge prima: lì `out_buf` viene azzerato, e senza
+        # questo la frase detta chiamando lo strumento andrebbe persa (la
+        # prova e' nella 13 di test_conversazione_lunga.py). L'utente che
+        # riparla lo azzera: fuori dallo scambio non conta piu' niente.
+        self._ultimo_detto: list[str] = []
         # La connessione finisce per una fine annunciata o voluta: go_away
         # della Live API, o il rinnovo a riposo (vedi run()). Si riapre subito.
         self._go_away = False
@@ -2982,6 +3109,10 @@ class VoidLive:
 
         loop = asyncio.get_event_loop()
         result = "Done."
+        # Vero quando il risultato e' solo un annuncio ("modalita' umana attiva",
+        # "comincio i compiti"): se V.O.I.D. l'ha gia' detto chiamando lo
+        # strumento, la risposta parte muta (vedi _con_gia_detto).
+        basta_annunciarlo = False
 
         try:
             if self._memory_bridge.handles(name):
@@ -3110,12 +3241,8 @@ class VoidLive:
                     await self._manda_al_modello(f"[ANALITICHE] {testo}", "analitiche di TikTok")
 
                 in_sottofondo(_analitiche_tiktok(), "analitiche-tiktok")
-                result = (
-                    f"{apertura} Di' subito UNA frase breve nella lingua "
-                    "dell'utente, del tipo 'apro le analitiche, un momento'. "
-                    "I numeri arrivano nel messaggio successivo: non "
-                    "inventarne nessuno adesso."
-                )
+                result = _avvio_analitiche(apertura)
+                basta_annunciarlo = True
 
             elif name == "tiktok_control":
                 result = await loop.run_in_executor(
@@ -3192,14 +3319,10 @@ class VoidLive:
                         await self._manda_al_modello(f"[COMPITI] {testo}", "risultato dei compiti")
 
                     in_sottofondo(_compiti(), "compiti-libro")
-                    result = (
-                        f"Comincio con {C_MOTORI.get(preparato.motore, preparato.motore)}: "
-                        f"{preparato.esercizi} esercizi di {preparato.materia}{libro_detto} "
-                        f"({preparato.consegna[:120]}). Di' subito UNA frase breve nella lingua "
-                        "dell'utente: che li stai facendo, e che per circa un minuto non usi "
-                        "mouse e tastiera mentre sfogli il libro. Il risultato arriva nel "
-                        "messaggio [COMPITI]: non anticipare niente."
-                    )
+                    result = _avvio_compiti(C_MOTORI.get(preparato.motore, preparato.motore),
+                                            preparato.esercizi, preparato.materia, libro_detto,
+                                            preparato.consegna)
+                    basta_annunciarlo = True
             elif name == "studio_libro":
                 # Due tempi, come i compiti: quali pagine si sa subito, gli
                 # appunti costano mezzo minuto e arrivano in sottofondo.
@@ -3218,12 +3341,9 @@ class VoidLive:
                         await self._manda_al_modello(f"[STUDIO] {testo}", "appunti di studio")
 
                     in_sottofondo(_studio(), "studio-libro")
-                    result = (
-                        f"Comincio con {C_MOTORI.get(preparato_s.motore, preparato_s.motore)}: pagine "
-                        f"{pagine_dette} di {preparato_s.materia}. Di' subito UNA frase breve nella lingua "
-                        "dell'utente: che stai leggendo le pagine, e che per mezzo minuto non usi mouse e "
-                        "tastiera. Gli appunti arrivano nel messaggio [STUDIO]: non anticipare niente."
-                    )
+                    result = _avvio_studio(C_MOTORI.get(preparato_s.motore, preparato_s.motore),
+                                           pagine_dette, preparato_s.materia)
+                    basta_annunciarlo = True
             elif name == "riassumi":
                 # Due tempi, come le analitiche di TikTok. Capire cosa c'e'
                 # aperto costa un secondo, e si fa subito: "non vedo nessuna
@@ -3249,12 +3369,8 @@ class VoidLive:
                     in_sottofondo(_riassunto(), "riassunto")
                     cosa_e = "il video" if cosa.video else "la pagina"
                     titolo = f" «{cosa.titolo}»" if cosa.titolo else ""
-                    result = (
-                        f"Sto guardando {cosa_e}{titolo}. Di' subito UNA frase breve "
-                        "nella lingua dell'utente, del tipo 'lo guardo, un momento'. "
-                        "Il contenuto arriva nel messaggio successivo, [RIASSUNTO]: "
-                        "non anticiparne niente adesso."
-                    )
+                    result = _avvio_riassunto(cosa_e, titolo)
+                    basta_annunciarlo = True
 
             elif name == "youtube_video":
                 r = await loop.run_in_executor(None, lambda: youtube_video(parameters=args, response=None, player=self.ui))
@@ -3515,6 +3631,7 @@ class VoidLive:
                 # e manda un segnale alla UI. Un thread per questo
                 # sarebbe piu' lavoro dell'operazione stessa.
                 result = self._modalita_umana(args.get("attiva", True))
+                basta_annunciarlo = True
 
             elif name == "shutdown_void":
                 self.ui.write_log("SYS: spegnimento richiesto.")
@@ -3544,7 +3661,7 @@ class VoidLive:
         print(f"[VOID] 📤 {name} → {str(result)[:80]}")
         return types.FunctionResponse(
             id=fc.id, name=name,
-            response={"result": result}
+            response={"result": result, "basta_annunciarlo": True} if basta_annunciarlo else {"result": result}
         )
 
     # ── I tool, fuori dal ciclo di ricezione ────────────────────────
@@ -3562,14 +3679,22 @@ class VoidLive:
     # trascrizioni, interruzioni, e gli annullamenti che Gemini manda quando
     # l'utente riprende a parlare mentre un tool gira.
 
-    def _avvia_tool(self, chiamate: list) -> None:
-        """Esegue le chiamate di un turno in sottofondo e poi risponde."""
+    def _avvia_tool(self, chiamate: list, detto_prima: list[str] | None = None) -> None:
+        """Esegue le chiamate di un turno in sottofondo e poi risponde.
+
+        `detto_prima` e' quello che V.O.I.D. ha detto nel turno della chiamata:
+        da qui in poi _receive_audio ci aggiunge ogni frase che dice mentre i
+        tool lavorano, e la risposta se lo porta dietro (_con_gia_detto).
+        """
         if not chiamate:
             return
         for fc in chiamate:
             if fc.id:
                 self._tool_in_volo.add(fc.id)
-        in_sottofondo(self._rispondi_ai_tool(self.session, chiamate),
+        detto = list(detto_prima or [])
+        # getattr: le prove e i banchi costruiscono VoidLive a pezzi.
+        self._detto_ai_tool = [*getattr(self, "_detto_ai_tool", []), detto]
+        in_sottofondo(self._rispondi_ai_tool(self.session, chiamate, detto),
                       "tool:" + ",".join(str(fc.name) for fc in chiamate))
 
     def _annulla_tool(self, ids: list[str]) -> None:
@@ -3583,7 +3708,7 @@ class VoidLive:
                 self._tool_annullati.add(i)
         print(f"[VOID] ✋ Tool annullati da Gemini: {len(ids)}")
 
-    async def _rispondi_ai_tool(self, sessione: Any, chiamate: list) -> None:
+    async def _rispondi_ai_tool(self, sessione: Any, chiamate: list, detto: list[str] | None = None) -> None:
         # Insieme, non in fila: `gather` le avvia tutte e aspetta la piu'
         # lenta. E conserva l'ordine, che e' quello che Gemini si aspetta di
         # ritrovare in `send_tool_response`.
@@ -3593,6 +3718,8 @@ class VoidLive:
         finally:
             for fc in chiamate:
                 self._tool_in_volo.discard(fc.id)
+            if detto is not None:
+                self._detto_ai_tool = [d for d in getattr(self, "_detto_ai_tool", []) if d is not detto]
         # _tool_al_sicuro non lascia uscire errori, ma se ne sfuggisse uno
         # (un guasto qui intorno, non nel tool) diventa la risposta di quel
         # tool e basta. Senza return_exceptions il gather perdeva le
@@ -3609,6 +3736,7 @@ class VoidLive:
         # lezioni (core/lezioni.py). Gli errori strutturati sono testo nostro.
         for r in valide:
             lezioni.ingresso(r.name, r.response)
+        valide = _con_gia_detto(valide, detto)
         if sessione is not self.session:
             # La connessione e' cambiata mentre il tool girava.
             await self._riferisci_dopo_ricollegamento(chiamate, valide)
@@ -4098,6 +4226,10 @@ class VoidLive:
                             txt = _clean_transcript(sc.output_transcription.text)
                             if txt and txt != (out_buf[-1] if out_buf else ""):
                                 out_buf.append(txt)
+                                # L'utente l'ha sentito: i tool in corso lo
+                                # diranno a Gemini con la loro risposta.
+                                for detto in getattr(self, "_detto_ai_tool", ()):
+                                    detto.append(txt)
 
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
@@ -4111,6 +4243,10 @@ class VoidLive:
                                 conferma.concedi(txt, "voce")
                                 # Lo stesso canale fidato per le lezioni.
                                 lezioni.voce_utente()
+                                # Ha riparlato l'utente: lo scambio di prima e'
+                                # chiuso, e quello che V.O.I.D. aveva detto non
+                                # serve piu' a nessuno strumento.
+                                self._ultimo_detto = []
                                 in_buf.append(txt)
                                 self._ascoltato_ora = " ".join(in_buf)
                                 self._last_user_speech = time.monotonic()
@@ -4177,6 +4313,9 @@ class VoidLive:
                                 self._interrupted = False
                                 in_buf  = []
                                 out_buf = []
+                                # Scambio interrotto: quello che V.O.I.D. aveva
+                                # detto non serve piu' a nessuno strumento.
+                                self._ultimo_detto = []
                                 self._ascoltato_ora = ""
                                 continue
 
@@ -4204,7 +4343,9 @@ class VoidLive:
                             # parlare, in _riapri_dopo_risposta().
 
                             full_out = " ".join(out_buf).strip()
-                            if full_out:
+                            # Un turno muto si trascrive anche "...": non e' una
+                            # frase, e chi aspetta una risposta scritta non la vuole.
+                            if full_out and re.search(r"\w", full_out):
                                 self.ui.write_log(f"V.O.I.D.: {full_out}")
                                 self._annota("void", full_out)
                                 # Chi ha scritto da fuori aspetta questa
@@ -4218,6 +4359,10 @@ class VoidLive:
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
                                     }))
+                            # Prima di azzerarlo: se la chiamata di uno
+                            # strumento arriva in questo stesso messaggio, la
+                            # sua risposta si porta dietro questa frase.
+                            self._ultimo_detto = list(out_buf)
                             out_buf = []
 
                             # Vision injection: model finished tool-response turn → now send the image
@@ -4256,7 +4401,14 @@ class VoidLive:
                         self._domanda_da = 0.0
                         self._tieni_aperto(self.ATTESA_TOOL_S)
                         # In un compito a parte, non qui: vedi _avvia_tool.
-                        self._avvia_tool(response.tool_call.function_calls or [])
+                        # Con quello che ha gia' detto in questo turno: la
+                        # frase della chiamata arriva prima della tool_call.
+                        # Se in questo stesso messaggio e' arrivata anche la
+                        # fine del turno, out_buf e' gia' stato azzerato e la
+                        # frase sta in _ultimo_detto (vedi la').
+                        # getattr: le prove e i banchi costruiscono VoidLive a pezzi.
+                        self._avvia_tool(response.tool_call.function_calls or [],
+                                         out_buf or getattr(self, "_ultimo_detto", []))
 
                     if response.tool_call_cancellation:
                         self._annulla_tool(response.tool_call_cancellation.ids or [])

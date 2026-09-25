@@ -27,7 +27,11 @@ senza rete, che ognuna di queste cose non succede piu':
   9. dopo go_away si chiude in una pausa, non a meta' di una frase;
  10. gli errori di fine connessione si riconoscono, e un Gemini muto si dice;
  11. un microfono che smette di mandare blocchi si riapre;
- 12. sotto pythonw le print finiscono in un file.
+ 12. sotto pythonw le print finiscono in un file;
+ 13. quello che V.O.I.D. ha detto chiamando uno strumento va nella risposta
+     dello strumento, e un annuncio gia' fatto parte muto (SILENT), perche'
+     non lo ridica (il 2026-09-24 «Certamente, signore.» due volte di fila,
+     e l'avviso di mouse e tastiera a ogni compito).
 
 Uso:
     python test_conversazione_lunga.py
@@ -182,6 +186,8 @@ class _Sessione:
         self._msg = list(messaggi or [])
         self.rotta = rotta
         self.risposte: list[list[str]] = []
+        self.contenuti: list[dict] = []      # la `response` di ogni risposta, in ordine
+        self.programmate: list = []          # e il suo scheduling (SILENT: il modello non parla)
         self.testi: list[str] = []
         self.chiusa = False
 
@@ -198,6 +204,8 @@ class _Sessione:
         if self.rotta:
             raise ConnectionError("connessione morta")
         self.risposte.append([r.id for r in function_responses])
+        self.contenuti.extend(dict(r.response or {}) for r in function_responses)
+        self.programmate.extend(r.scheduling for r in function_responses)
 
     async def send_realtime_input(self, text: str = "", **_k) -> None:  # type: ignore[no-untyped-def]
         if self.rotta:
@@ -223,9 +231,22 @@ def audio(n: int = 1) -> T.LiveServerMessage:
         T.Part(inline_data=T.Blob(data=b"\x10\x00" * 1200 * n, mime_type="audio/pcm;rate=24000"))])))
 
 
+def detto(testo: str) -> T.LiveServerMessage:
+    """La trascrizione di quello che V.O.I.D. sta dicendo."""
+    return T.LiveServerMessage(server_content=T.LiveServerContent(
+        output_transcription=T.Transcription(text=testo)))
+
+
 def chiamata(i: str, nome: str = "system_status") -> T.LiveServerMessage:
     return T.LiveServerMessage(tool_call=T.LiveServerToolCall(
         function_calls=[T.FunctionCall(id=i, name=nome, args={})]))
+
+
+def chiamata_e_fine(i: str, nome: str = "system_status") -> T.LiveServerMessage:
+    """La chiamata e la fine del turno nello stesso messaggio (vedi la 13)."""
+    return T.LiveServerMessage(
+        tool_call=T.LiveServerToolCall(function_calls=[T.FunctionCall(id=i, name=nome, args={})]),
+        server_content=T.LiveServerContent(turn_complete=True))
 
 
 async def _per(coro, secondi: float) -> None:  # type: ignore[no-untyped-def]
@@ -946,6 +967,125 @@ finto.close()
 vecchio = registro.with_name("void.log.1")
 check("un registro troppo grande passa a .1 e si ricomincia",
       vecchio.exists() and registro.stat().st_size < 1000, f"({registro.stat().st_size} byte)")
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n13. Detto una volta sola")
+# ══════════════════════════════════════════════════════════════════════
+# gemini-3.8-live dice una frase, chiama lo strumento e chiude il turno; alla
+# risposta ne apre uno nuovo e ridiceva la stessa frase. La risposta dello
+# strumento adesso porta quello che l'utente ha gia' sentito.
+
+
+async def _detto_e_chiamato(messaggi: list, lento: float = 0.05,
+                            risultato: dict | None = None) -> tuple[Any, _Sessione]:
+    v = nuovo_void()
+    v._scambio_aperto = True
+    v._armed_until = time.monotonic() + 5
+    sessione = v.session = _Sessione(messaggi)
+
+    async def _strumento(fc):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(lento)
+        return T.FunctionResponse(id=fc.id, name=fc.name,
+                                  response=dict(risultato or {"result": "Modalita' umana attiva."}))
+    v._tool_in_corsia = _strumento  # type: ignore[method-assign]
+    ricevi = asyncio.create_task(v._receive_audio())
+    await asyncio.sleep(lento + 0.4)
+    ricevi.cancel()
+    return v, sessione
+
+
+v, s13 = asyncio.run(_detto_e_chiamato([detto("Certamente,"), detto(" signore."), audio(2),
+                                         chiamata("h1", "human_mode"), FINE_TURNO]))
+nota = s13.contenuti[0].get("gia_detto_all_utente", "") if s13.contenuti else ""
+check("la frase detta chiamando lo strumento va nella sua risposta",
+      "Certamente, signore." in nota and "Non ripeterlo" in nota, repr(nota[:90]))
+check("e il risultato resta quello dello strumento, che fa parlare il modello",
+      bool(s13.contenuti) and s13.contenuti[0].get("result") == "Modalita' umana attiva."
+      and s13.programmate == [None])
+check("finita la risposta non resta niente in sospeso", v._detto_ai_tool == [])
+
+_, s13 = asyncio.run(_detto_e_chiamato([chiamata("h2", "human_mode"), FINE_TURNO]))
+check("senza una frase alla chiamata la risposta va com'e'",
+      s13.contenuti == [{"result": "Modalita' umana attiva."}], str(s13.contenuti))
+
+# Frase, chiamata e fine del turno in UN SOLO messaggio. main.py legge la
+# parte server_content (e azzera out_buf) prima della tool_call: senza
+# serbare la frase da parte, proprio qui andava persa — e con lei la nota.
+_, s13 = asyncio.run(_detto_e_chiamato([detto("Certamente, signore."), audio(2),
+                                        chiamata_e_fine("h5", "human_mode")]))
+nota = s13.contenuti[0].get("gia_detto_all_utente", "") if s13.contenuti else ""
+check("frase e tool_call nello stesso messaggio: la frase non si perde",
+      "Certamente, signore." in nota, repr(nota[:90]))
+
+# Uno strumento lento, e intanto V.O.I.D. risponde a un'altra domanda: anche
+# quella l'utente l'ha sentita (il 2026-09-25 "ho ripulito i file temporanei"
+# detto a una domanda, e poi di nuovo al risultato di pc_tweaks).
+_, s13 = asyncio.run(_detto_e_chiamato([detto("Applico le modifiche."), chiamata("p1", "pc_tweaks"), FINE_TURNO,
+                                         0.2, detto("Ho pulito i file temporanei."), audio(1), FINE_TURNO],
+                                        lento=0.6))
+nota = s13.contenuti[0].get("gia_detto_all_utente", "") if s13.contenuti else ""
+check("anche quello detto mentre lo strumento lavora",
+      "Applico le modifiche." in nota and "Ho pulito i file temporanei." in nota, repr(nota[:120]))
+
+# Un risultato che e' solo un annuncio, gia' fatto: la risposta parte muta.
+# E' qui che nasceva il secondo «Certamente, signore.».
+ANNUNCIO = {"result": "Modalita' umana attiva.", "basta_annunciarlo": True}
+_, s13 = asyncio.run(_detto_e_chiamato([detto("Certamente, signore."), chiamata("h3", "human_mode"), FINE_TURNO],
+                                        risultato=ANNUNCIO))
+check("un annuncio gia' detto: la risposta parte SILENT",
+      s13.programmate == [T.FunctionResponseScheduling.SILENT], str(s13.programmate))
+_, s13 = asyncio.run(_detto_e_chiamato([chiamata("h4", "human_mode"), FINE_TURNO], risultato=ANNUNCIO))
+check("un annuncio non ancora detto: il modello lo dice, una volta",
+      s13.programmate == [None] and s13.contenuti == [ANNUNCIO], str(s13.programmate))
+
+silenziosa = T.FunctionResponse(id="s", name="save_memory", response={"result": "ok", "silent": True})
+domanda = T.FunctionResponse(id="c", name="compiti_libro", response={"result": "Con quale modello?"})
+dopo = M._con_gia_detto([silenziosa, domanda], ["Me lo segno, e faccio i compiti."])
+check("save_memory dopo una frase tace, una domanda dello strumento no",
+      [r.scheduling for r in dopo] == [T.FunctionResponseScheduling.SILENT, None]
+      and all("gia_detto_all_utente" in (r.response or {}) for r in dopo))
+check("senza niente di detto le risposte restano le stesse", M._con_gia_detto([silenziosa], []) == [silenziosa])
+
+
+async def _umano_vero() -> dict:
+    """human_mode passando dal vero _execute_tool: il risultato e' segnato come annuncio."""
+    v = nuovo_void()
+    v._memory_bridge = type("P", (), {"handles": lambda self, n: False})()
+    v._modalita_umana = lambda acceso: "Modalita' umana attiva."  # type: ignore[method-assign]
+    r = await v._execute_tool(T.FunctionCall(id="u", name="human_mode", args={"attiva": True}))
+    return dict(r.response or {})
+
+check("human_mode risponde con un annuncio", asyncio.run(_umano_vero()).get("basta_annunciarlo") is True)
+lunga = M._gia_detto(["parola"] * 400)
+check("una nota lunga si accorcia", len(lunga) < M.GIA_DETTO_MASSIMO + 250, f"({len(lunga)} caratteri)")
+
+check("il segnaposto di un turno muto non e' una frase",
+      M._clean_transcript("<no speech>{pause}") == "" and M._clean_transcript("Fatto.<ctrl46>") == "Fatto.")
+
+
+async def _turno_muto() -> tuple[list[str], bool]:
+    v = nuovo_void()
+    attesa: asyncio.Future = asyncio.get_running_loop().create_future()
+    v._risposta_testo = attesa
+    v.session = _Sessione([detto("..."), audio(1), FINE_TURNO])
+    ricevi = asyncio.create_task(v._receive_audio())
+    await asyncio.sleep(0.2)
+    ricevi.cancel()
+    return v.ui.righe, attesa.done()
+
+righe, risposto = asyncio.run(_turno_muto())
+check("un turno muto non scrive «V.O.I.D.: ...» e non fa da risposta scritta",
+      not any(r.startswith("V.O.I.D.") for r in righe) and not risposto, str(righe))
+
+# Le risposte immediate degli strumenti in due tempi: la frase si dice una
+# volta sola. Prima dicevano "Di' subito UNA frase breve", e 3.8, che l'aveva
+# gia' detta chiamandoli (come chiede la descrizione), la ridiceva.
+avvii = [M._avvio_compiti("Claude Sonnet", 3, "matematica", "", "pag 1 n 1"),
+         M._avvio_studio("Gemini", "1-2", "italiano"), M._avvio_riassunto("il video", ""),
+         M._avvio_analitiche("Apro TikTok Studio.")]
+check("le risposte in due tempi non chiedono una seconda frase",
+      all("una volta sola" in a and "non ripeterla" in a and "Di' subito" not in a for a in avvii))
 
 
 # ══════════════════════════════════════════════════════════════════════
