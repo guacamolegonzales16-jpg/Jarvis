@@ -915,7 +915,9 @@ def leggibile(testo: str) -> str:
     perche' e' quella che il calcolo legge; nel documento da ricopiare
     deve tornare x², ≤, √.
     """
-    t = re.sub(r"\^\(?(-?\d+)\)?", lambda m: m.group(1).translate(_APICI), testo)
+    # Solo un esponente numerico intero: "x^2", "x^(-1)". Con la parentesi
+    # facoltativa da tutte e due le parti, "e^(2x)" diventava "e²x)".
+    t = re.sub(r"\^(?:\((-?\d+)\)|(-?\d+))", lambda m: (m.group(1) or m.group(2)).translate(_APICI), testo)
     t = t.replace("<=", "≤").replace(">=", "≥").replace("!=", "≠")
     # Il modello a volte incatena i conti con "=>": sul quaderno e' ⇒. Dopo
     # ≤ e ≥, cosi' un ">=" e' gia' diventato ≥ e non si scambia per "=>".
@@ -1312,6 +1314,14 @@ def scrivi_pdf(righe: list[Riga], percorso: Path) -> Path | None:
         if tipo in ("titolo", "sezione", "sottosezione"):
             pdf.ln(3)
         pdf.set_font(nome, stile, dimensione)
+        # Si ridichiara il carattere a ogni riga. Dopo un segno preso dalla
+        # riserva (il ✓ in testa a una nota) nel PDF l'ultimo carattere
+        # dichiarato e' quello dei simboli, ma fpdf crede ancora di avere
+        # quello di prima: se la riga dopo ha lo stesso stile, set_font non
+        # fa niente e il testo esce disegnato coi glifi sbagliati, illeggibile.
+        # Visto il 2026-09-25 nelle soluzioni delle verifiche simulate
+        # ("Allena: ..." dopo "✓ Risultato verificato").
+        pdf.current_font_is_set_on_page = False
         pdf.set_text_color(*_COLORI.get(tipo, (0, 0, 0)))
         segnato = tipo.replace("formula", "passo")
         if tipo == "metodo":
