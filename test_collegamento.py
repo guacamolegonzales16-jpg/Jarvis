@@ -24,6 +24,7 @@ from typing import Any
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import core.collegamento as CL  # noqa: E402
+import core.icona as ICONA  # noqa: E402
 from core.console import assicura_utf8  # noqa: E402
 
 assicura_utf8()
@@ -78,6 +79,43 @@ altro.Save()
 check("uno che porta altrove non è a posto", not CL.a_posto())
 CL.crea()
 check("e crearlo lo rimette a posto", CL.a_posto())
+
+# L'icona e' la sfera di V.O.I.D. (config/void.ico), e il collegamento porta
+# l'ID applicazione: uno fatto prima (col vecchio jarvis.ico, senza ID) non
+# e' a posto, e il tasto lo rifa'.
+letto = CL.leggi(lnk)
+check("l'icona è la sfera di V.O.I.D., config/void.ico",
+      CL.ICONA.name == "void.ico" and CL.ICONA.exists() and letto is not None and CL._stesso(letto.icona, CL.ICONA),
+      str(letto))
+check("e porta l'ID applicazione di V.O.I.D.", letto is not None and letto.id_app == ICONA.ID_APP, str(letto))
+vecchio_lnk = CL._shell().CreateShortCut(str(lnk))
+vecchio_lnk.IconLocation = f"{CL.RADICE / 'config' / 'jarvis.ico'},0"
+vecchio_lnk.Save()
+check("con la vecchia icona di Jarvis non è a posto", not CL.a_posto())
+CL.crea()
+check("e crearlo gli rimette la sfera", CL.a_posto())
+lnk.unlink()
+senza_id = CL._shell().CreateShortCut(str(lnk))
+for nome, valore in (("TargetPath", str(CL.interprete())), ("Arguments", f'"{CL.PROGRAMMA}"'),
+                     ("WorkingDirectory", str(CL.RADICE)), ("IconLocation", f"{CL.ICONA},0")):
+    setattr(senza_id, nome, valore)
+senza_id.Save()
+check("senza l'ID applicazione non è a posto", not CL.a_posto() and CL.leggi(lnk) is not None)
+CL.crea()
+check("e crearlo glielo mette", CL.a_posto())
+
+import numpy as np  # noqa: E402
+from PIL import IcoImagePlugin, Image  # noqa: E402
+
+ico = Image.open(CL.ICONA)
+misure = sorted(ico.info.get("sizes", ()))
+check("l'ICO ha tutte le misure che usa Windows, da 16 a 256",
+      isinstance(ico, IcoImagePlugin.IcoImageFile) and {(s, s) for s in (16, 24, 32, 48, 256)} <= set(misure),
+      str(misure))
+if isinstance(ico, IcoImagePlugin.IcoImageFile):
+    grande = np.asarray(ico.ico.getimage((256, 256)).convert("RGBA"))
+    check("angoli trasparenti e piastrella nera",
+          grande[0, 0, 3] == 0 and tuple(grande[12, 128, :3]) == (0, 0, 0), f"{grande[0, 0]} {grande[12, 128]}")
 try:
     CL.crea(FINTO / "non_esiste")
     check("senza la cartella del desktop: errore chiaro", False)
@@ -136,7 +174,23 @@ figli = [w for w in cw.children() if isinstance(w, QWidget)]
 check("la chat di lato, aperta, gli passa sopra", figli.index(win._pannello_chat) > figli.index(tasto))
 
 # ══════════════════════════════════════════════════════════════════════
-print("--- 3. il desktop vero ---")
+print("--- 3. la barra delle applicazioni ---")
+# VoidUI (la facciata che usa main.py) da' al processo l'ID di V.O.I.D. e
+# all'applicazione l'icona, prima di aprire la finestra: senza l'ID Windows
+# raggruppa la finestra sotto pythonw.exe, con l'icona di Python.
+prima_id = ICONA.id_del_processo()
+facciata = U.VoidUI("")
+check("il processo ha l'ID applicazione di V.O.I.D.", ICONA.id_del_processo() == ICONA.ID_APP,
+      f"(prima: {prima_id!r}, dopo: {ICONA.id_del_processo()!r})")
+icona_app = QApplication.windowIcon()
+check("l'applicazione ha l'icona della sfera, con le misure piccole e la grande",
+      not icona_app.isNull() and {16, 32, 256} <= {s.width() for s in icona_app.availableSizes()},
+      str([s.width() for s in icona_app.availableSizes()]))
+check("e la finestra la eredita", {16, 256} <= {s.width() for s in facciata._win.windowIcon().availableSizes()})
+facciata._win.close()
+
+# ══════════════════════════════════════════════════════════════════════
+print("--- 4. il desktop vero ---")
 dopo = (VERO.exists(), VERO.stat().st_mtime if VERO.exists() else 0.0)
 check("non è stato toccato", dopo == PRIMA, f"({VERO})")
 

@@ -2732,6 +2732,10 @@ class VoidUI:
         self._app = (existing if isinstance(existing, QApplication)
                      else QApplication(sys.argv))
         self._app.setStyle("Fusion")
+        # Prima della finestra: la sfera anche nella barra delle applicazioni
+        # (core/icona.py), non l'icona di Python.
+        from core import icona
+        icona.applica(self._app)
         self._win = MainWindow(face_path)
         self._win.show()
         self.root = _RootShim(self._app)
