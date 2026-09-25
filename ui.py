@@ -1,6 +1,6 @@
 """
 ui.py — V.O.I.D.
-Interfaccia desktop di Mark-XLVIII: nera, monospazio, senza cornici.
+Interfaccia desktop di Abyss VII: nera, monospazio, senza cornici.
 
 Composizione:
   - al centro una mesh wireframe (sfera deformata da rumore) che ruota e
@@ -1840,7 +1840,7 @@ class MainWindow(QMainWindow):
     def __init__(self, face_path: str = ""):
         super().__init__()
         self._k = 1.0
-        self.setWindowTitle("V.O.I.D. — MARK XLVIII")
+        self.setWindowTitle("V.O.I.D. — ABYSS VII")
         self.setMinimumSize(720, 560)
         self.resize(1180, 820)
         self.setAcceptDrops(True)

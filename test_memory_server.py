@@ -25,7 +25,7 @@ from fastmcp import Client
 
 # ── LA MEMORIA DI QUESTA PROVA E' USA E GETTA ─────────────────────────
 # Senza questo dirottamento la prova scrive nel database dei ricordi VERI
-# (mark_xlviii_memory.db): `memory_mcp_server` chiama `get_shared_db()`, che
+# (abyss_vii_memory.db): `memory_mcp_server` chiama `get_shared_db()`, che
 # apre il percorso di produzione. Qui i ricordi si scrivono e si cancellano,
 # quindi in condizioni normali non resta niente — ma una prova interrotta a
 # meta' lascia un fatto inventato dentro la memoria dell'utente, e V.O.I.D.
@@ -62,16 +62,16 @@ async def main():
 
         await client.call_tool(
             "memory_set",
-            {"key": TEST_KEY, "value": "Mark-XLVIII", "category": TEST_CATEGORY},
+            {"key": TEST_KEY, "value": "Abyss VII", "category": TEST_CATEGORY},
         )
         got = await client.call_tool(
             "memory_get", {"key": TEST_KEY, "category": TEST_CATEGORY}
         )
-        assert "Mark-XLVIII" in got.data
+        assert "Abyss VII" in got.data
         print("SET/GET ->", got.data)
 
-        found = await client.call_tool("memory_search", {"query": "Mark-XLVIII"})
-        assert "Mark-XLVIII" in found.data
+        found = await client.call_tool("memory_search", {"query": "Abyss VII"})
+        assert "Abyss VII" in found.data
         print("SEARCH ->", found.data)
 
         deleted = await client.call_tool(

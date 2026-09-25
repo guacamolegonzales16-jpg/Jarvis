@@ -30,7 +30,7 @@ from fastmcp import Client  # noqa: E402
 from core.console import assicura_utf8  # noqa: E402
 # ── LA MEMORIA DI QUESTA PROVA E' USA E GETTA ─────────────────────────
 # Senza questo dirottamento la prova scrive nel database dei ricordi VERI
-# (mark_xlviii_memory.db): `memory_mcp_server` chiama `get_shared_db()`, che
+# (abyss_vii_memory.db): `memory_mcp_server` chiama `get_shared_db()`, che
 # apre il percorso di produzione. Qui i ricordi si scrivono e si cancellano,
 # quindi in condizioni normali non resta niente — ma una prova interrotta a
 # meta' lascia un fatto inventato dentro la memoria dell'utente, e V.O.I.D.

@@ -1,7 +1,7 @@
 """
 memory_db.py
 ------------
-Memoria a lungo termine di Mark-XLVIII: storage SQLite persistente,
+Memoria a lungo termine di Abyss VII: storage SQLite persistente,
 pensato per essere esposto a Gemini Live tramite tool MCP (memory_get,
 memory_set, memory_search, memory_delete — vedi memory_mcp_server.py).
 
@@ -48,14 +48,14 @@ class MemoryEntry:
 
 
 class MemoryDB:
-    """Storage a lungo termine per Mark-XLVIII, backend SQLite.
+    """Storage a lungo termine per Abyss VII, backend SQLite.
 
     Thread-safe a livello di singola istanza (usa un lock interno),
     perché la sessione Live e uno scheduler (es. APScheduler) potrebbero
     accedere al DB da thread diversi.
     """
 
-    def __init__(self, db_path: str | Path = "mark_xlviii_memory.db"):
+    def __init__(self, db_path: str | Path = "abyss_vii_memory.db"):
         self.db_path = str(db_path)
         self._lock = threading.Lock()
         # Chi vuole sapere quando i ricordi cambiano (la nota nel vault
@@ -311,7 +311,7 @@ def default_db_path() -> Path:
         base = Path(sys.executable).parent
     else:
         base = Path(__file__).resolve().parent
-    return base / "mark_xlviii_memory.db"
+    return base / "abyss_vii_memory.db"
 
 
 def get_shared_db() -> MemoryDB:

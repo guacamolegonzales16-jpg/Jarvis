@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Cos'è questo progetto
 
-**V.O.I.D. ("Mark XLVIII")** — assistente vocale personale in tempo reale, in italiano, per questo computer (Windows 11). Si appoggia al Gemini Live API (streaming audio nativo) con un HUD PyQt6. È un fork locale di `FatihMakes/Mark-XLVIII`; il remote è `guacamolegonzales16-jpg/Jarvis`, branch `main`.
+**V.O.I.D. ("Abyss VII")** — assistente vocale personale in tempo reale, in italiano, per questo computer (Windows 11). Si appoggia al Gemini Live API (streaming audio nativo) con un HUD PyQt6. È un fork locale di `FatihMakes/Mark-XLVIII`; il remote è `guacamolegonzales16-jpg/Jarvis`, branch `main`.
 
 - La UI e i log di rete ereditati dall'upstream sono in inglese/turco; **i commenti e le docstring scritti qui sono in italiano e spiegano il perché**, non solo il cosa — mantieni questo stile.
 - L'identità del modello è **V.O.I.D.** (`ASSISTANT_NAME` in `config/__init__.py`): il vecchio nome dell'upstream non si usa più, in nessuna stringa rivolta all'utente.
@@ -100,7 +100,7 @@ Una sola sessione Gemini Live al centro, dentro `main.py` (il monolite: sessione
 
 ## Memoria: una sola, su SQLite (decisione chiusa)
 
-Dal 2026-09-09 il magazzino dei fatti è **unico**: il database SQLite `mark_xlviii_memory.db` (radice del repo, gitignored), gestito da `memory_db.py`.
+Dal 2026-09-09 il magazzino dei fatti è **unico**: il database SQLite `abyss_vii_memory.db` (radice del repo, gitignored), gestito da `memory_db.py`.
 
 - `MemoryDB` mappa `(category, key) → value` con timestamp, indice **FTS5** (fallback LIKE automatico se FTS5 non è compilato), WAL, thread-safe. **Una sola istanza per processo** via `get_shared_db()`; il percorso è assoluto (`default_db_path()`), mai relativo — un percorso relativo creava il file nella working directory e "faceva sparire" i ricordi.
 - `memory/memory_manager.py` è rimasto come **vista a categorie** per il prompt di sistema (`identity, preferences, projects, relationships, wishes, notes` + "Other notes"); stessa forma annidata e stesse firme pubbliche di prima, ma legge e scrive nel DB. I valori sono troncati a 380 caratteri.

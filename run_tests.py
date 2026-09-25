@@ -45,7 +45,7 @@ assicura_utf8()
 # Non e' un controllo perfetto (una prova potrebbe scrivere e rimettere
 # tutto a posto), ma prende il caso vero, che e' la dimenticanza.
 _PRODUZIONE = (
-    "mark_xlviii_memory.db",            # i fatti che V.O.I.D. ricorda
+    "abyss_vii_memory.db",              # i fatti che V.O.I.D. ricorda
     "memory/conversazioni.db",          # il diario di cosa e' stato detto
     "memory/registro_tool.db",          # quali strumenti partono e come finiscono
     "config/api_keys.json",             # le impostazioni

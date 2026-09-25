@@ -2,8 +2,8 @@
 migra_memoria_json.py
 ---------------------
 Sposta i ricordi dal vecchio file JSON (`memory/long_term.json`) nel
-database SQLite condiviso (`mark_xlviii_memory.db`), che dal 2026-09-08 e'
-l'unico magazzino della memoria di Mark-XLVIII.
+database SQLite condiviso (`abyss_vii_memory.db`), che dal 2026-09-08 e'
+l'unico magazzino della memoria di Abyss VII.
 
 Serve una volta sola per computer. E' scritto per poter essere rieseguito
 senza danni: una voce gia' presente nel database con lo stesso valore non

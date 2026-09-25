@@ -1,7 +1,7 @@
 """
 memory/memory_manager.py
 ------------------------
-La memoria a lungo termine di Mark-XLVIII, vista "a categorie".
+La memoria a lungo termine di Abyss VII, vista "a categorie".
 
 Fino al 2026-09-08 questo modulo teneva i ricordi in un file JSON
 (`memory/long_term.json`) mentre i tool MCP (`memory_set`, `memory_get`,

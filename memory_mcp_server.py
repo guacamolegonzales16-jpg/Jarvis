@@ -9,7 +9,7 @@ mettendolo nel suo mcp config):
 
     python3 memory_mcp_server.py
 
-Uso da Mark-XLVIII (Gemini Live):
+Uso da Abyss VII (Gemini Live):
 questo file NON si connette da solo a Gemini. Va usato come server MCP
 "in-process" con un client MCP (es. fastmcp.Client) dal punto che gestisce
 la sessione Live: lì recuperi i tool con client.list_tools(), li registri
@@ -29,7 +29,7 @@ from memory_db import default_db_path, get_shared_db
 # cartella diversa faceva "sparire" tutti i ricordi.
 DB_PATH = str(default_db_path())
 
-mcp = FastMCP("mark-xlviii-memory")
+mcp = FastMCP("abyss-vii-memory")
 
 # La stessa istanza che usa memory/memory_manager.py per costruire il
 # prompt: una sola connessione, un solo lock, un solo magazzino. Prima

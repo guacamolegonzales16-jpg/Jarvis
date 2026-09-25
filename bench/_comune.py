@@ -117,7 +117,7 @@ class CopieDatiPersonali:
         self.cartella = Path(tempfile.mkdtemp(prefix="void-bench-"))
 
     def __enter__(self) -> CopieDatiPersonali:
-        memoria = RADICE / "mark_xlviii_memory.db"
+        memoria = RADICE / "abyss_vii_memory.db"
         diario_vero = RADICE / "memory" / "conversazioni.db"
         for origine in (memoria, diario_vero):
             for suffisso in ("", "-wal", "-shm"):

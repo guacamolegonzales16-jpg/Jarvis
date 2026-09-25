@@ -1,7 +1,7 @@
 """
 test_memoria_unificata.py
 --------------------------
-Verifica che la memoria di Mark-XLVIII sia davvero **una sola**.
+Verifica che la memoria di Abyss VII sia davvero **una sola**.
 
 Fino al 2026-09-08 ce n'erano due che non si parlavano: un file JSON
 (letto dal prompt di sistema, scritto dal tool nativo `save_memory`) e un

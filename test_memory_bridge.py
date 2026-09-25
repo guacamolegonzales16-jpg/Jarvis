@@ -39,7 +39,7 @@ from typing import Any
 
 # ── LA MEMORIA DI QUESTA PROVA E' USA E GETTA ─────────────────────────
 # Senza questo dirottamento la prova scrive nel database dei ricordi VERI
-# (mark_xlviii_memory.db): il ponte avvia il server MCP, che chiama
+# (abyss_vii_memory.db): il ponte avvia il server MCP, che chiama
 # `get_shared_db()`, che apre il percorso di produzione. Qui i ricordi si
 # scrivono e si cancellano, quindi in condizioni normali non resta niente —
 # ma una prova interrotta a meta' lascia un fatto inventato dentro la

@@ -44,7 +44,7 @@ from typing import Any
 
 RADICE = Path(__file__).resolve().parent.parent
 ICO = RADICE / "config" / "void.ico"
-ID_APP = "VOID.MarkXLVIII"
+ID_APP = "VOID.AbyssVII"
 
 MISURE_ICO = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
 ANGOLI_ICO = 0.22          # raggio degli angoli della piastrella, in frazione del lato

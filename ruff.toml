@@ -1,4 +1,4 @@
-# Configurazione linter del progetto Mark-XLVIII.
+# Configurazione linter del progetto Abyss VII.
 # I file *.bak*.py sono versioni archiviate della UI: non vanno analizzate.
 target-version = "py314"
 line-length = 120
