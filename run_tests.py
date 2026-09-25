@@ -52,6 +52,7 @@ _PRODUZIONE = (
     ".env",                             # i segreti
     ".cache/copertine",                 # le copertine dei libri imparate
     "config/libri.json",                # i libri della libreria
+    "memory/studenti",                  # le schede degli studenti delle verifiche simulate
     "logs/conferme.log",                # le conferme chieste davvero all'utente
     ".cache/ripasso.json",              # fin dove V.O.I.D. ha riletto il diario
     ".cache/nomi_spotify.json",         # i nomi di Spotify per il prossimo avvio

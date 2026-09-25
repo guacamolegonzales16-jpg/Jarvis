@@ -144,6 +144,7 @@ from actions.compiti_libro     import prepara as compiti_prepara
 from actions.compiti_libro     import MOTORI as C_MOTORI
 from actions.studio_libro      import esegui as studio_esegui
 from actions.studio_libro      import prepara as studio_prepara
+from actions.verifica_simulata import verifica_simulata
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
@@ -1237,6 +1238,58 @@ TOOL_DECLARATIONS = [
                 },
             },
             "required": ["materia"]
+        }
+    },
+    {
+        "name": "verifica_simulata",
+        "description": (
+            "Verifiche simulate di matematica per uno studente, con la sua scheda.\n"
+            "action='prepara': 'prepara una verifica simulata sulle disequazioni fratte per Luca, livello "
+            "medio'. Genera da 6 a 8 esercizi di difficoltà crescente, ricontrolla ogni risultato con il "
+            "calcolo simbolico e scrive due PDF (testo e soluzioni), che NON apre: dice dove sono. Se lo "
+            "studente ha errori registrati, metà degli esercizi li allena. Argomenti: equazioni e disequazioni "
+            "(fratte, con valore assoluto, sistemi), scomposizioni, prodotti notevoli, rette, parabole, "
+            "circonferenze, derivate, integrali, limiti, serie, matrici, equazioni differenziali. Passa "
+            "l'argomento come lo dice l'utente: se non è supportato il tool lo dice, e tu NON inventi esercizi.\n"
+            "action='registra_errori': dopo la correzione, 'Luca ha sbagliato gli esercizi 3 e 5'.\n"
+            "action='mostra_scheda': 'cosa sbaglia di solito Luca?'.\n"
+            "action='cancella_scheda': 'cancella la scheda di Luca'. Il tool chiede lui la conferma: non "
+            "chiederla prima tu."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "enum": ["prepara", "registra_errori", "mostra_scheda", "cancella_scheda"],
+                },
+                "argomento": {
+                    "type": "STRING",
+                    "description": "Solo per 'prepara': l'argomento come lo dice l'utente ('disequazioni fratte').",
+                },
+                "studente": {
+                    "type": "STRING",
+                    "description": "Solo il nome di battesimo ('Luca'), mai il cognome. Vuoto = nessuna scheda.",
+                },
+                "livello": {"type": "STRING", "enum": ["facile", "medio", "difficile"]},
+                "numero": {"type": "INTEGER", "description": "Quanti esercizi, da 6 a 8. Vuoto = secondo il livello."},
+                "esercizi": {
+                    "type": "STRING",
+                    "description": "Per 'registra_errori': i numeri degli esercizi sbagliati, '3, 5'.",
+                },
+                "tipo": {
+                    "type": "STRING",
+                    # Gli stessi di argomenti.TIPI_ERRORE, scritti per esteso: i test leggono
+                    # queste dichiarazioni con ast.literal_eval (test_scheda_studente li confronta).
+                    "enum": ["condizione_esistenza", "studio_segno", "verso_disequazione", "casi_valore_assoluto",
+                             "intersezione_sistema", "calcolo_algebrico", "scomposizione", "prodotti_notevoli",
+                             "retta", "parabola", "circonferenza", "regole_derivazione", "regola_catena",
+                             "integrazione", "integrale_definito", "forma_indeterminata", "serie", "determinante",
+                             "matrice_inversa", "equazione_caratteristica", "condizioni_iniziali"],
+                    "description": "Per 'registra_errori', solo se l'utente dice che TIPO di errore è.",
+                },
+            },
+            "required": ["action"]
         }
     },
     {
@@ -2718,7 +2771,7 @@ class VoidLive:
         "browser_control", "desktop_control", "computer_control", "computer_settings",
         "send_message", "tiktok_control", "youtube_video", "pc_tweaks",
         "diagnose_slowdown", "matematica", "digita_testo",
-        "compiti_libro", "studio_libro", "riassumi",
+        "compiti_libro", "studio_libro", "riassumi", "verifica_simulata",
     })
 
     async def _tool_al_sicuro(self, fc) -> types.FunctionResponse:
@@ -3327,6 +3380,12 @@ class VoidLive:
 
             elif name == "conversazioni":
                 r = await loop.run_in_executor(None, lambda: conversazioni(parameters=args, player=self.ui))
+                result = r or "Done."
+
+            elif name == "verifica_simulata":
+                # I conti (SymPy) girano nel processo a parte del pacchetto,
+                # non qui: questo thread aspetta e scrive i PDF.
+                r = await loop.run_in_executor(None, lambda: verifica_simulata(parameters=args, player=self.ui))
                 result = r or "Done."
 
             elif name == "pc_tweaks":

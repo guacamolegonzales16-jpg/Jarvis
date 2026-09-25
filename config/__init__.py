@@ -159,19 +159,28 @@ _LUCCHETTO = threading.RLock()
 
 def _scrivi_json(dati: dict) -> None:
     """Rimpiazza api_keys.json con `dati`, tutto in una volta o niente."""
-    _CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    scrivi_json_atomico(_CONFIG_PATH, dati)
+
+
+def scrivi_json_atomico(percorso: Path, dati: object) -> None:
+    """Rimpiazza il file JSON `percorso` con `dati`, tutto in una volta o niente.
+
+    Chi scrive da piu' thread tiene il suo lucchetto: qui c'e' solo la
+    scrittura (la usano anche le schede delle verifiche simulate).
+    """
+    percorso.parent.mkdir(parents=True, exist_ok=True)
     testo = json.dumps(dati, indent=4, ensure_ascii=False)
     # Il temporaneo nella STESSA cartella: os.replace non attraversa i
     # dischi, e con la cartella temporanea di sistema su un altro volume
     # fallirebbe.
-    fd, provvisorio = tempfile.mkstemp(dir=str(_CONFIG_PATH.parent),
-                                       prefix=_CONFIG_PATH.name + ".", suffix=".tmp")
+    fd, provvisorio = tempfile.mkstemp(dir=str(percorso.parent),
+                                       prefix=percorso.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(testo)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(provvisorio, _CONFIG_PATH)
+        os.replace(provvisorio, percorso)
     except BaseException:
         # Un temporaneo lasciato in giro non fa danni, ma non serve a
         # nessuno; il file vero, comunque, non e' stato toccato.

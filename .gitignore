@@ -25,6 +25,8 @@ memory/long_term.json.migrato
 memory/conversazioni.db
 memory/conversazioni.db-wal
 memory/conversazioni.db-shm
+# Le schede degli studenti delle verifiche simulate: dati di altre persone
+memory/studenti/
 *.db
 *.db-wal
 *.db-shm

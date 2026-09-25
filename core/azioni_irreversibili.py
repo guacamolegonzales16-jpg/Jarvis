@@ -230,6 +230,15 @@ def _digita_in_chat(_azione: str, a: dict) -> Azione | None:
                   f"{testo}|{h}|{processo}")
 
 
+def _scheda_studente(_azione: str, a: dict) -> Azione | None:
+    chi = _s(a, "studente")
+    if not chi:
+        return None          # senza un nome verifica_simulata non cancella niente
+    return Azione("verifica_simulata:cancella_scheda", f"scheda dello studente {chi}",
+                  f"Vuoi che cancelli la scheda di {chi}, con gli argomenti e gli errori registrati? Non si potrà "
+                  "recuperare. Sì o no?", chi.lower())
+
+
 def _risolvi_computer_settings(args: dict) -> dict:
     from actions.computer_settings import risolvi_azione
 
@@ -249,6 +258,7 @@ AZIONI: tuple[Voce, ...] = (
     Voce("browser_control", frozenset({"close_tab", "close", "close_all"}), _chiudi_browser),
     Voce("computer_control", frozenset({"hotkey"}), _tasti_che_chiudono),
     Voce("digita_testo", None, _digita_in_chat),
+    Voce("verifica_simulata", frozenset({"cancella_scheda"}), _scheda_studente),
 )
 
 # Per la strada veloce: un tool che non e' qui non paga niente.
