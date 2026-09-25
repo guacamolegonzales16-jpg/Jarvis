@@ -332,22 +332,38 @@ def confronta(prima: str, dopo: str, variabile: str = "") -> tuple[str, str]:
         return IGNOTO, f"il calcolo si è fermato ({type(e).__name__})"
 
 
-def _lavoratore() -> None:
-    """Il processo a parte: una richiesta JSON per riga, una risposta per riga."""
+def servi(gestisci: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+    """Il ciclo di un processo a parte: una richiesta JSON per riga, una risposta per riga.
+
+    Chi chiama ha gia' importato quello che serve (SymPy): "pronto" si dice
+    dopo, cosi' il tetto di tempo delle richieste non conta l'avvio. Lo usa
+    anche actions/verifica_simulata/lavoratore.py, con un'altra `gestisci`.
+    """
     sys.stdin.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    print(json.dumps({"pronto": True}), flush=True)
+    for riga in sys.stdin:
+        r: dict[str, Any] = {}
+        try:
+            r = json.loads(riga)
+            risposta = gestisci(r)
+        except Exception as e:  # noqa: BLE001 — il processo non deve morire per una richiesta
+            risposta = {"errore": f"{type(e).__name__}"}
+        print(json.dumps({**risposta, "id": r.get("id") if isinstance(r, dict) else None}, ensure_ascii=False),
+              flush=True)
+
+
+def _lavoratore() -> None:
+    """Il processo a parte dei passaggi."""
     import sympy  # noqa: F401 — si paga qui, una volta, prima di dirsi pronti
 
     import actions.matematica  # noqa: F401
 
-    print(json.dumps({"pronto": True}), flush=True)
-    for riga in sys.stdin:
-        try:
-            r = json.loads(riga)
-            esito, perche = confronta(r.get("prima", ""), r.get("dopo", ""), r.get("var", ""))
-        except Exception as e:  # noqa: BLE001 — il processo non deve morire per una richiesta
-            r, esito, perche = {}, IGNOTO, f"{type(e).__name__}"
-        print(json.dumps({"id": r.get("id"), "esito": esito, "perche": perche}, ensure_ascii=False), flush=True)
+    def gestisci(r: dict[str, Any]) -> dict[str, Any]:
+        esito, perche = confronta(r.get("prima", ""), r.get("dopo", ""), r.get("var", ""))
+        return {"esito": esito, "perche": perche}
+
+    servi(gestisci)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -355,10 +371,16 @@ def _lavoratore() -> None:
 # ══════════════════════════════════════════════════════════════════════
 
 class Verificatore:
-    """Il processo a parte che confronta i passaggi, con il tetto di tempo."""
+    """Il processo a parte che confronta i passaggi, con il tetto di tempo.
 
-    def __init__(self, tetto_s: float = TETTO_S) -> None:
+    `modulo` e' il modulo che fa da lavoratore (`python -m modulo
+    --lavoratore`): quello dei passaggi, o un altro che parla lo stesso
+    protocollo (servi()). `richiedi` manda una richiesta qualunque.
+    """
+
+    def __init__(self, tetto_s: float = TETTO_S, modulo: str = "actions.verifica_passaggi") -> None:
         self.tetto_s = tetto_s
+        self.modulo = modulo
         self._lucchetto = threading.Lock()
         self._processo: subprocess.Popen[str] | None = None
         self._risposte: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -378,7 +400,7 @@ class Verificatore:
         self._risposte = queue.Queue()
         risposte = self._risposte
         self._processo = subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-m", "actions.verifica_passaggi", "--lavoratore"],
+            [sys.executable, "-X", "utf8", "-m", self.modulo, "--lavoratore"],
             cwd=str(_RADICE), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -407,37 +429,44 @@ class Verificatore:
                 pass
         self._processo = None
 
-    def confronta(self, prima: str, dopo: str, variabile: str = "") -> tuple[str, str]:
-        """Come confronta(), ma nel processo a parte e con il tetto di tempo."""
+    def richiedi(self, richiesta: dict[str, Any], tetto_s: float | None = None) -> tuple[dict[str, Any] | None, str]:
+        """(risposta, "") o (None, perché no): una richiesta al processo a parte, con il tetto di tempo."""
+        tetto = self.tetto_s if tetto_s is None else tetto_s
         with self._lucchetto:
             try:
                 self._avvia()
             except OSError as e:
-                return IGNOTO, f"verifica non disponibile ({e})"
+                return None, f"verifica non disponibile ({e})"
             if not self._pronto.wait(AVVIO_S):
                 self._ferma()
-                return IGNOTO, "il calcolatore dei passaggi non è partito"
+                return None, "il calcolatore dei passaggi non è partito"
             self._conta += 1
-            richiesta = {"id": self._conta, "prima": prima, "dopo": dopo, "var": variabile}
             try:
                 assert self._processo is not None and self._processo.stdin is not None
-                self._processo.stdin.write(json.dumps(richiesta, ensure_ascii=False) + "\n")
+                self._processo.stdin.write(json.dumps({**richiesta, "id": self._conta}, ensure_ascii=False) + "\n")
                 self._processo.stdin.flush()
             except (OSError, AssertionError):
                 self._ferma()
-                return IGNOTO, "il calcolatore dei passaggi si è fermato"
+                return None, "il calcolatore dei passaggi si è fermato"
             while True:
                 try:
-                    r = self._risposte.get(timeout=self.tetto_s)
+                    r = self._risposte.get(timeout=tetto)
                 except queue.Empty:
                     # Un conto che non finisce: si uccide il processo, il
                     # passaggio resta non verificabile, e il prossimo
                     # confronto ne fa partire uno nuovo.
                     self._ferma()
                     self.riavvii += 1
-                    return IGNOTO, f"il calcolo ci mette più di {self.tetto_s:g} secondi"
+                    return None, f"il calcolo ci mette più di {tetto:g} secondi"
                 if r.get("id") == self._conta:
-                    return str(r.get("esito") or IGNOTO), str(r.get("perche") or "")
+                    return r, ""
+
+    def confronta(self, prima: str, dopo: str, variabile: str = "") -> tuple[str, str]:
+        """Come confronta(), ma nel processo a parte e con il tetto di tempo."""
+        r, perche = self.richiedi({"prima": prima, "dopo": dopo, "var": variabile})
+        if r is None:
+            return IGNOTO, perche
+        return str(r.get("esito") or IGNOTO), str(r.get("perche") or "")
 
     def chiudi(self) -> None:
         with self._lucchetto:

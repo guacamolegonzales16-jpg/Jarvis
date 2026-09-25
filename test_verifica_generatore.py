@@ -3,8 +3,8 @@ test_verifica_generatore.py
 ---------------------------
 Il generatore delle verifiche simulate (actions/verifica_simulata):
 
-  - un test per ogni argomento supportato: da 6 a 8 esercizi tutti
-    dell'argomento, con risultato, passaggi e "Come si ragiona";
+  - un test per ogni argomento supportato: una verifica vera, con il
+    controllo indipendente di SymPy, da 6 a 8 esercizi tutti dell'argomento;
   - la difficolta' crescente, a ogni livello e per ogni argomento;
   - i risultati "puliti" (interi o frazioni piccole, niente decimali);
   - lo stesso seme da' la stessa verifica;
@@ -20,12 +20,14 @@ from dataclasses import asdict
 from fractions import Fraction
 from typing import Any
 
+from actions.verifica_passaggi import VERIFICATO
 from actions.verifica_simulata.argomenti import (
     ARGOMENTI,
     TIPI_ERRORE,
     ArgomentoNonSupportato,
     riconosci_argomento,
 )
+from actions.verifica_simulata.controllo import prova_modello
 from actions.verifica_simulata.generatore import MASSIMO, MINIMO, prepara_verifica
 from actions.verifica_simulata.modelli import CATALOGO, LIVELLI, costruisci
 from core.console import assicura_utf8
@@ -43,13 +45,13 @@ def _solo_costruzione(modello: str, livello: str, seme: int) -> dict[str, Any]:
 
 def _per_argomento(chiave: str):
     def prova() -> None:
-        v = prepara_verifica([chiave], "medio", seme=7, prova=_solo_costruzione)
+        v = prepara_verifica([chiave], "medio", seme=7, prova=prova_modello)
         assert not v.scartati, v.scartati
         assert MINIMO <= len(v.esercizi) <= MASSIMO, len(v.esercizi)
         for b in v.esercizi:
             assert b.argomento == chiave, (b.modello, b.argomento)
             assert b.risultato and b.metodo, b.modello
-            assert b.passi, b.modello
+            assert any(p.stato == VERIFICATO for p in b.passi), (b.modello, [p.stato for p in b.passi])
     prova.__name__ = f"test_argomento_{chiave}"
     return prova
 

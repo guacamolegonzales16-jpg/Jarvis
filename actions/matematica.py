@@ -910,8 +910,8 @@ def serie(testo: str, variabile: str = "", intorno: str = "0",
             "questo che rende utile lo sviluppo."]
 
 
-def matrice(testo: str, operazione: str = "determinante") -> list[str]:
-    """Matrici scritte come [[1,2],[3,4]]."""
+def leggi_matrice(testo: str) -> Any:
+    """[[1,2],[3,4]] → sp.Matrix, ogni elemento passato dal lettore."""
     grezzo = (testo or "").strip()
     if not re.fullmatch(r"[\s\[\]\d,.+\-*/()a-zA-Z^]*", grezzo):
         raise ErroreMatematica("La matrice si scrive così: [[1,2],[3,4]].")
@@ -920,12 +920,17 @@ def matrice(testo: str, operazione: str = "determinante") -> list[str]:
         righe_testo = re.findall(r"\[([^\[\]]+)\]", grezzo)
         dati = [[leggi(c, sistemare=True) for c in re.split(r"[,;]", r)]
                 for r in righe_testo]
-        M = sp.Matrix(dati)
+        return sp.Matrix(dati)
     except ErroreMatematica:
         raise
     except Exception as e:
         raise ErroreMatematica(
             "Non riesco a leggere la matrice. Si scrive [[1,2],[3,4]].") from e
+
+
+def matrice(testo: str, operazione: str = "determinante") -> list[str]:
+    """Matrici scritte come [[1,2],[3,4]]."""
+    M = leggi_matrice(testo)
 
     op = (operazione or "determinante").strip().lower()
     testa = [f"Matrice {M.rows}×{M.cols}:", f"   {M.tolist()}", ""]
@@ -964,8 +969,8 @@ def matrice(testo: str, operazione: str = "determinante") -> list[str]:
                     "trasposta."]
 
 
-def equazione_differenziale(testo: str, funzione: str = "y",
-                            variabile: str = "x") -> list[str]:
+def leggi_edo(testo: str, funzione: str = "y", variabile: str = "x") -> tuple[Any, Any, Any]:
+    """"y'' + 3*y' + 2*y = 0" → (sp.Eq, la funzione y, la variabile x)."""
     x = simbolo(variabile)
     f = sp.Function(funzione)
     testo_pronto = pulisci(testo)
@@ -978,21 +983,30 @@ def equazione_differenziale(testo: str, funzione: str = "y",
                           testo_pronto)
 
     eq: Any
-    soluzione: Any
     vocab = _vocabolario()
     vocab[funzione] = f
     vocab["Derivative"] = sp.Derivative
     vocab[variabile] = x
     membri = spezza_equazione(testo_pronto)
+    if membri:
+        eq = sp.Eq(
+            parse_expr(membri[0], local_dict=vocab, global_dict={}),
+            parse_expr(membri[1], local_dict=vocab, global_dict={}))
+    else:
+        eq = sp.Eq(parse_expr(testo_pronto, local_dict=vocab,
+                              global_dict={}), 0)
+    return eq, f, x
+
+
+def equazione_differenziale(testo: str, funzione: str = "y",
+                            variabile: str = "x") -> list[str]:
+    eq: Any
+    soluzione: Any
     try:
-        if membri:
-            eq = sp.Eq(
-                parse_expr(membri[0], local_dict=vocab, global_dict={}),
-                parse_expr(membri[1], local_dict=vocab, global_dict={}))
-        else:
-            eq = sp.Eq(parse_expr(testo_pronto, local_dict=vocab,
-                                  global_dict={}), 0)
+        eq, f, x = leggi_edo(testo, funzione, variabile)
         soluzione = sp.dsolve(eq, f(x))
+    except ErroreMatematica:
+        raise
     except Exception as e:
         raise ErroreMatematica(
             f"Non riesco a risolvere questa equazione differenziale: "
