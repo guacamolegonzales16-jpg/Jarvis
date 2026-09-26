@@ -40,6 +40,7 @@ from pathlib import Path
 import numpy as np
 from PyQt6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPointF,
     QRect,
     QRectF,
@@ -81,6 +82,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ui_sfera import SferaAngolo
 from ui_volto import VoltoUmano
 
 _OS = platform.system()
@@ -203,6 +205,12 @@ def _poligono(n: int) -> tuple[QPolygonF, np.ndarray]:
     return poly, np.frombuffer(cast(Any, memoria), dtype=np.float64).reshape(max(1, n), 2)
 
 
+# Il contorno scuro della sfera senza sfondo (ui_sfera.py): quanto e' opaco
+# rispetto alla linea bianca che accompagna, e quanti pixel in piu' e' largo.
+OMBRA_ALFA = 0.55
+OMBRA_SPESSORE = 1.6
+
+
 class FlowMesh(QWidget):
     """Widget quadrato centrato che disegna la mesh, con scia di movimento.
 
@@ -281,6 +289,15 @@ class FlowMesh(QWidget):
     def surge(self) -> None:
         """Comando inviato: picco pieno."""
         self._energy = 1.0
+
+    @property
+    def stato(self) -> tuple[float, ...]:
+        """Tutto quello che decide un fotogramma: se non cambia, il disegno e' lo stesso.
+
+        Lo usa anche la sfera nell'angolo (ui_sfera.py), che disegna questa
+        stessa massa in un'altra finestra e salta i fotogrammi uguali.
+        """
+        return (self._t, self._rot_x, self._rot_y, self._energy, self._voice, self._gain)
 
     def raggio_disegnato(self) -> float:
         """Il raggio della sfera a schermo, in pixel.
@@ -377,7 +394,7 @@ class FlowMesh(QWidget):
         # secondo): ridisegnarla ogni volta costava una sfera intera per
         # evento, e ogni passata in piu' del velo accorciava la scia proprio
         # mentre l'animazione andava.
-        chiave = (self._t, self._rot_x, self._rot_y, self._energy, self._voice, self._gain)
+        chiave = self.stato
         if need or chiave != self._disegnato:
             self._disegnato = chiave
             bp = QPainter(buf)
@@ -386,7 +403,7 @@ class FlowMesh(QWidget):
             # Scia: il nero semitrasparente lascia un residuo di ~250 ms.
             # Con meno fotogrammi al secondo ne servono di piu' opachi, o la
             # scia durerebbe il doppio e si vedrebbe la differenza.
-            bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, self._velo_scia()))
+            bp.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, self.velo_scia()))
 
             self._draw_mesh(bp, w, h)
             bp.end()
@@ -395,8 +412,11 @@ class FlowMesh(QWidget):
         p.drawImage(0, 0, buf)
         p.end()
 
-    def _velo_scia(self) -> int:
+    def velo_scia(self) -> int:
         """Opacita' del velo nero, tarata sulla cadenza attuale.
+
+        Pubblica perche' la usa anche la sfera nell'angolo (ui_sfera.py), per
+        una scia lunga uguale.
 
         La quantita' di scia che resta dopo un secondo e' (1-a) elevato al
         numero di fotogrammi: per tenerla uguale cambiando cadenza, `a`
@@ -415,7 +435,7 @@ class FlowMesh(QWidget):
         return self._t
 
     def disegna_sfera(self, p: QPainter, cx: float, cy: float, raggio: float,
-                      forza: float = 1.0) -> None:
+                      forza: float = 1.0, *, ombra: bool = False) -> None:
         """La sfera, con il suo stato di adesso, dove e grande quanto si vuole.
 
         Normalmente la disegna questo widget al proprio centro. Il volto
@@ -428,6 +448,9 @@ class FlowMesh(QWidget):
 
         `raggio` è quello a riposo, senza il respiro della voce, che si
         aggiunge qui; `forza` moltiplica tutte le opacità, per sfumarla.
+        `ombra` la disegna scura e un po' piu' spessa: sotto quella bianca
+        fa da contorno, e la sfera nell'angolo (ui_sfera.py), che non ha
+        sfondo, si legge anche sopra una pagina bianca.
         """
         e = self._energy
         v = self._voice
@@ -467,14 +490,14 @@ class FlowMesh(QWidget):
         alfa_meridiani = ((0.05 + depth[mid] * 0.28) * g).tolist()
         for j, (poly, vista) in enumerate(self._meridiani):
             vista[:] = xy[:, j]
-            p.setPen(self._penna(alfa_meridiani[j]))
+            p.setPen(self._penna(alfa_meridiani[j], ombra=ombra))
             p.drawPolyline(poly)
 
         # --- paralleli (uno sì uno no, per non affollare) ---
         for (poly, vista), i in zip(self._paralleli, _RIGHE_PARALLELI, strict=True):
             vista[:NLON] = xy[i]
             vista[NLON] = xy[i, 0]
-            p.setPen(self._penna((0.04 + float(depth[i, 0]) * 0.20) * g))
+            p.setPen(self._penna((0.04 + float(depth[i, 0]) * 0.20) * g, ombra=ombra))
             p.drawPolyline(poly)
 
         # --- nodi, raggruppati in fasce di profondità ---
@@ -492,23 +515,22 @@ class FlowMesh(QWidget):
                 self._nodi[band] = poly, vista = _poligono(scelti.shape[0])
             vista[:] = scelti
             d = (band + 0.5) / 5.0
-            p.setPen(self._penna((0.10 + d * 0.60 + glow) * g, band + 1))
+            p.setPen(self._penna((0.10 + d * 0.60 + glow) * g, band + 1, ombra=ombra))
             p.drawPoints(poly)
 
-    def _penna(self, alpha: float, fascia: int = 0) -> QPen:
-        """La penna bianca con quell'opacita'.
+    def _penna(self, alpha: float, fascia: int = 0, ombra: bool = False) -> QPen:
+        """La penna bianca con quell'opacita' (o quella scura del contorno).
 
         `fascia` 0 e' la linea sottile della griglia; da 1 a 5 il nodo
         rotondo della fascia di profondita' corrispondente.
         """
-        chiave = (fascia, max(0, min(255, int(alpha * 255))))
+        chiave = (fascia + 10 * ombra, max(0, min(255, int(alpha * (OMBRA_ALFA if ombra else 1.0) * 255))))
         penna = self._penne.get(chiave)
         if penna is None:
-            colore = QColor(255, 255, 255, chiave[1])
-            if fascia == 0:
-                penna = QPen(colore, 0.8)
-            else:
-                penna = QPen(colore, 0.8 + (fascia - 0.5) / 5.0 * 3.0)
+            colore = QColor(0, 0, 0, chiave[1]) if ombra else QColor(255, 255, 255, chiave[1])
+            spessore = 0.8 if fascia == 0 else 0.8 + (fascia - 0.5) / 5.0 * 3.0
+            penna = QPen(colore, spessore + (OMBRA_SPESSORE if ombra else 0.0))
+            if fascia:
                 penna.setCapStyle(Qt.PenCapStyle.RoundCap)
             self._penne[chiave] = penna
         return penna
@@ -1866,6 +1888,10 @@ class MainWindow(QMainWindow):
 
         # --- nucleo ---------------------------------------------------
         self._mesh = FlowMesh(root)
+        # La stessa massa, da sola nell'angolo dello schermo, quando si
+        # chiama V.O.I.D. con l'HUD dietro (ui_sfera.py). E' una finestra a
+        # parte, senza genitore: resta visibile anche con l'HUD ridotto a icona.
+        self._sfera_angolo = SferaAngolo(self._mesh)
 
         # --- il volto della modalità umana ---------------------------
         # Sta sopra la mesh e la copre: i due non si vedono mai insieme.
@@ -1976,6 +2002,7 @@ class MainWindow(QMainWindow):
             lambda: self._append_log("SYS: Telefono collegato.")
         )
         self._wake_sig.connect(self._mesh.surge)
+        self._wake_sig.connect(self._su_richiamo)
         self._volto_sig.connect(self._mostra_volto)
         self._desktop_sig.connect(self._segna_desktop)
         # C'e' gia' il collegamento? Si guarda in un thread: leggerlo passa
@@ -2282,6 +2309,9 @@ class MainWindow(QMainWindow):
 
     def _apply_state(self, state: str) -> None:
         self._state = state
+        if state in ("DORMANT", "SLEEPING"):
+            # Lo scambio e' finito: la sfera nell'angolo se ne va.
+            self._sfera_angolo.sparisci()
         label, floor, gain = self.STATES.get(state, ("IN ASCOLTO", 0.0, 1.0))
         if self._muted and state == "LISTENING":
             label, floor = "MUTO", 0.0
@@ -2422,6 +2452,10 @@ class MainWindow(QMainWindow):
 
     def _toggle_mute(self) -> None:
         self._muted = not self._muted
+        if self._muted:
+            # Da muto lo stato DORMANT non arriva piu' (main.py non lo manda):
+            # la sfera nell'angolo resterebbe li' per sempre.
+            self._sfera_angolo.sparisci()
         self._append_log("SYS: Microfono muto." if self._muted
                          else "SYS: Microfono attivo.")
         self._apply_state(self._state)
@@ -2600,6 +2634,26 @@ class MainWindow(QMainWindow):
     def wake_ack(self) -> None:
         """Riscontro visivo del richiamo: la massa reagisce subito."""
         self._wake_sig.emit()
+
+    def in_primo_piano(self) -> bool:
+        """Vero se l'HUD e' la finestra attiva, e quindi la si vede."""
+        return self.isActiveWindow() and not self.isMinimized()
+
+    def _su_richiamo(self) -> None:
+        """"Ok void" con l'HUD dietro o ridotto a icona: la sfera nell'angolo.
+
+        Con l'HUD davanti la sfera si vede gia' li', e una seconda
+        nell'angolo sarebbe un doppione.
+        """
+        if not self._muted and not self.in_primo_piano():
+            self._sfera_angolo.appari()
+
+    def changeEvent(self, a0: QEvent | None) -> None:
+        super().changeEvent(a0)
+        if (a0 is not None and a0.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange)
+                and self.in_primo_piano()):
+            # L'utente e' tornato sull'HUD: la sfera nell'angolo non serve piu'.
+            self._sfera_angolo.sparisci()
 
     # ------------------------------------------------------------ camera
 

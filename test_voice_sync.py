@@ -242,14 +242,14 @@ resti = []
 for intervallo in (U.FlowMesh.FRAME_MS, U.FlowMesh.FRAME_MS_CALMO):
     mm = U.FlowMesh()
     mm._timer.setInterval(intervallo)
-    velo = mm._velo_scia() / 255.0
+    velo = mm.velo_scia() / 255.0
     resti.append((1 - velo) ** (250.0 / intervallo))
 check("dopo 250 ms ne resta la stessa quantita'",
       abs(resti[0] - resti[1]) < 0.01, f"({resti[0]:.4f} vs {resti[1]:.4f})")
 mm = U.FlowMesh()
 mm._timer.setInterval(U.FlowMesh.FRAME_MS_CALMO)
 check("alla cadenza ridotta il velo e' piu' opaco",
-      mm._velo_scia() > 82, f"({mm._velo_scia()})")
+      mm.velo_scia() > 82, f"({mm.velo_scia()})")
 
 print("--- 12. i punti non si riallocano ogni fotogramma ---")
 m3 = U.FlowMesh()
