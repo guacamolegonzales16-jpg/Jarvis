@@ -130,7 +130,9 @@ from actions.pc_diagnostics    import diagnose_slowdown
 from actions.spotify_control   import known_names, spotify_control
 from actions.gmail_control     import gmail_control
 from actions.calendar_control  import calendar_control
-from actions.classeviva_control import classeviva_control
+from actions.classeviva_control import ClasseVivaError, classeviva_control
+from actions.classeviva_control import is_linked as registro_collegato
+from actions.voti_nuovi       import VotiNuovi
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -1036,7 +1038,8 @@ TOOL_DECLARATIONS = [
             "compiti e verifiche. Usa questo tool per QUALSIASI domanda "
             "sulla scuola: 'che compiti ho per domani', 'che voti ho "
             "preso', 'com'è la media di matematica', 'ho verifiche questa "
-            "settimana'. Non usare calendar per i compiti: quelli stanno "
+            "settimana', 'quanto devo prendere per avere 7 in chimica'. Non "
+            "usare calendar per i compiti: quelli stanno "
             "nel registro, non nell'agenda di Google.\n"
             "LE DATE LE TRADUCI TU in AAAA-MM-GG, partendo dalla data di "
             "oggi che trovi nel contesto. 'per domani' è dal=al=domani; "
@@ -1055,9 +1058,12 @@ TOOL_DECLARATIONS = [
                     "type": "STRING",
                     "description": (
                         "voti (ultimi voti) | medie (media per materia e "
-                        "generale) | compiti | verifiche (verifiche e "
-                        "interrogazioni segnate in agenda) | agenda (tutto "
-                        "quello che c'è in agenda) | stato"
+                        "generale) | obiettivo ('quanto devo prendere per "
+                        "avere 7 in latino', 'cosa mi serve per la "
+                        "sufficienza': vogliono materia e obiettivo; il conto "
+                        "lo fa il tool, non farlo tu) | compiti | verifiche "
+                        "(verifiche e interrogazioni segnate in agenda) | "
+                        "agenda (tutto quello che c'è in agenda) | stato"
                     ),
                 },
                 "materia": {
@@ -1081,11 +1087,22 @@ TOOL_DECLARATIONS = [
                 },
                 "periodo": {
                     "type": "STRING",
-                    "description": "Per voti/medie: 'primo' o 'secondo' (quadrimestre/trimestre). Vuoto = tutto l'anno.",
+                    "description": (
+                        "Per voti/medie/obiettivo: 'primo' o 'secondo' (quadrimestre/trimestre). "
+                        "Vuoto = tutto l'anno per voti e medie, il periodo di adesso per obiettivo."
+                    ),
                 },
                 "quanti": {
                     "type": "INTEGER",
                     "description": "Per voti: quanti elencarne (predefinito 8).",
+                },
+                "obiettivo": {
+                    "type": "NUMBER",
+                    "description": "Per obiettivo: la media da raggiungere, da 1 a 10 (la sufficienza è 6).",
+                },
+                "prossimi": {
+                    "type": "INTEGER",
+                    "description": "Per obiettivo: in quanti prossimi voti ('nelle prossime due'). Predefinito 1.",
                 },
             },
             "required": ["action"],
@@ -2193,6 +2210,13 @@ class VoidLive:
         threading.Thread(target=_chiedi_nomi, daemon=True, name="nomi-spotify").start()
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
+        # I voti nuovi del registro, da dire alla prima chiamata (vedi
+        # _guarda_i_voti). Quando V.O.I.D. e' stato chiamato l'ultima volta
+        # e quando ha finito di rispondere dentro uno scambio: i voti si
+        # dicono dopo una risposta di questo scambio, mai prima.
+        self._voti_nuovi = VotiNuovi()
+        self._chiamato_alle = 0.0
+        self._risposto_alle = 0.0
         # La frase dell'utente nel turno in corso: serve a riconoscere un
         # turno fatto solo del richiamo (vedi _e_solo_richiamo).
         self._ascoltato_ora = ""
@@ -2406,6 +2430,7 @@ class VoidLive:
         """
         if not self._scambio_aperto:
             return
+        self._risposto_alle = time.monotonic()
         self._armed_until = time.monotonic() + LISTEN_WINDOW_S
         print(f"[VOID] 👂 Ho finito — {LISTEN_WINDOW_S:.0f}s per rispondere "
               "senza richiamarmi")
@@ -3807,6 +3832,68 @@ class VoidLive:
                 print(f"[Ripasso] ⚠️  Non riuscito, riprovo fra un'ora: {type(e).__name__}: {e}")
             await asyncio.sleep(ripasso.OGNI_S)
 
+    # Ogni quanto si guardano i voti del registro (actions/voti_nuovi.py). I
+    # docenti li mettono la mattina e il pomeriggio: un quarto d'ora di
+    # ritardo non conta, e sono due richieste leggere, in un thread.
+    VOTI_OGNI_S = 15 * 60
+    # Dopo la risposta, quanto silenzio prima di aggiungere i voti nuovi:
+    # abbastanza da non parlare sopra chi sta per chiedere altro.
+    PAUSA_PRIMA_DEI_VOTI_S = 2.0
+
+    async def _guarda_i_voti(self) -> None:
+        """Guarda il registro ogni VOTI_OGNI_S e dice i voti nuovi alla prima occasione.
+
+        Registro non collegato o che non risponde: si riprova al giro dopo,
+        e nel frattempo non cambia niente. Vive quanto il programma.
+        """
+        prossimo = 0.0
+        while True:
+            if time.monotonic() >= prossimo:
+                prossimo = time.monotonic() + self.VOTI_OGNI_S
+                try:
+                    if await asyncio.to_thread(registro_collegato):
+                        await asyncio.to_thread(self._voti_nuovi.controlla)
+                except ClasseVivaError as e:
+                    print(f"[Voti] Registro non letto, riprovo fra {self.VOTI_OGNI_S // 60} minuti: {e}")
+                except Exception as e:
+                    print(f"[Voti] ⚠️  Controllo non riuscito: {type(e).__name__}: {e}")
+            try:
+                await self._di_i_voti_nuovi()
+            except Exception as e:
+                print(f"[Voti] ⚠️  Voti nuovi non detti: {type(e).__name__}: {e}")
+            await asyncio.sleep(1.0)
+
+    def _momento_per_i_voti(self) -> bool:
+        """E' la pausa giusta per dire i voti nuovi.
+
+        Alla prima chiamata dopo averli trovati, ma non subito: prima
+        V.O.I.D. risponde a quello che l'utente ha chiesto, poi — se nessuno
+        parla da PAUSA_PRIMA_DEI_VOTI_S e non c'e' niente in corso — li
+        aggiunge. Da dormiente mai: tace finche' non e' chiamato. E la
+        risposta deve essere di questo scambio: quella dello scambio prima
+        farebbe dire i voti appena si dice "ok void", sopra la domanda.
+        """
+        risposto = self._risposto_alle
+        return (risposto > self._chiamato_alle
+                and risposto > self._last_user_speech
+                and time.monotonic() - risposto >= self.PAUSA_PRIMA_DEI_VOTI_S
+                and self._is_armed() and not self.ui.muted and self._libero())
+
+    async def _di_i_voti_nuovi(self) -> bool:
+        """Manda [VOTI] a Gemini, se c'e' qualcosa da dire ed e' il momento."""
+        if self.session is None or not self._voti_nuovi.da_dire() or not self._momento_per_i_voti():
+            return False
+        testo, ids = self._voti_nuovi.messaggio()
+        if not testo:
+            return False
+        # Senza aspettare: con la connessione in cambio i voti restano da
+        # dire, e si riprova alla pausa dopo.
+        if not await self._manda_al_modello(f"[VOTI] {testo}", "voti nuovi", attesa_s=0.0):
+            return False
+        self.ui.write_log("SYS: Voti nuovi dal registro.")
+        await asyncio.to_thread(self._voti_nuovi.detti, ids)
+        return True
+
     async def _manda_al_modello(self, testo: str, cosa: str, attesa_s: float = 20.0) -> bool:
         """Manda un messaggio di servizio a Gemini, anche a connessione in cambio.
 
@@ -3956,6 +4043,7 @@ class VoidLive:
         self._scambio_aperto = True
 
         if not gia_sveglio:
+            self._chiamato_alle = time.monotonic()
             print(f"[VOID] 👂 Chiamato — in ascolto "
                   f"(guadagno {self._gain.gain:.1f}x)")
             self.ui.write_log("SYS: Chiamato per nome — in ascolto.")
@@ -4693,6 +4781,7 @@ class VoidLive:
                   "avvio lo stesso indice, dashboard e memoria")
         self._memoria_via.set()
         avvia_indicizzazione()
+        in_sottofondo(self._guarda_i_voti(), "voti-nuovi")
         await self._avvia_dashboard()
 
     async def _avvia_dashboard(self) -> None:

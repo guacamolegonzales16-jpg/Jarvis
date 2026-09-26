@@ -56,6 +56,7 @@ _PRODUZIONE = (
     "logs/conferme.log",                # le conferme chieste davvero all'utente
     ".cache/ripasso.json",              # fin dove V.O.I.D. ha riletto il diario
     ".cache/nomi_spotify.json",         # i nomi di Spotify per il prossimo avvio
+    ".cache/voti_visti.json",           # i voti del registro gia' visti, e quelli da dire
 )
 
 

@@ -2,7 +2,9 @@
 actions/classeviva_control.py
 ------------------------------
 Il registro elettronico ClasseViva (Spaggiari) a voce: voti, medie,
-compiti e verifiche.
+compiti e verifiche, e quanto serve nei prossimi voti per arrivare a una
+media ("quanto devo prendere per avere 7 in chimica?"). I voti nuovi, detti
+senza che li si chieda, stanno in actions/voti_nuovi.py.
 
 L'API E' QUELLA DELL'APP, NON UNA PUBBLICA
 Spaggiari non pubblica un'API per gli studenti. Quella usata qui e' la
@@ -38,6 +40,7 @@ V.O.I.D. lo deve dire.
 from __future__ import annotations
 
 import html
+import math
 import re
 import threading
 import unicodedata
@@ -107,6 +110,16 @@ PAROLE_VERIFICA = re.compile(
 
 # Il 5 e' il sei meno qualcosa: sotto il 6 e' insufficiente.
 SUFFICIENZA = 6.0
+
+# Il voto piu' basso e il piu' alto che si possono prendere: fuori da qui
+# un obiettivo non ha senso, e un voto necessario non si puo' prendere.
+VOTO_MINIMO = 1.0
+VOTO_MASSIMO = 10.0
+# "Quanto devo prendere nelle prossime tre?": oltre dieci voti non e' piu'
+# una domanda sul prossimo compito.
+PROSSIMI_MASSIMI = 10
+
+_ORDINALI = ("primo", "secondo", "terzo", "quarto")
 
 _GIORNI = ("lunedì", "martedì", "mercoledì", "giovedì", "venerdì",
            "sabato", "domenica")
@@ -390,6 +403,9 @@ _SINONIMI = {
     "motoria": ("motori",),
     "educazione fisica": ("motori", "fisica"),
     "ed fisica": ("motori", "fisica"),
+    # Sul registro vero (2026-09-26) l'inglese e' «LINGUA E CULTURA
+    # STRANIERA 1»: la parola "inglese" non c'e'.
+    "inglese": ("ingles", "stranier"),
     "civica": ("civica",),
     "religione": ("religion", "irc"),
     "informatica": ("informat",),
@@ -402,15 +418,25 @@ _SINONIMI = {
 _VUOTE = {"di", "e", "la", "il", "lo", "le", "del", "della", "in", "ed"}
 
 
+def _radice(parola: str) -> str:
+    """Le prime sei lettere; di una parola di cinque o sei, tutte meno l'ultima.
+
+    La desinenza e' l'ultima lettera: "latino" e "latina" sono lunghe
+    sei, e con sei lettere "latino" non trovava «LINGUA E CULTURA LATINA».
+    """
+    if len(parola) > 6:
+        return parola[:6]
+    return parola[:-1] if len(parola) >= 5 else parola
+
+
 def materia_corrisponde(richiesta: str, desc: Any) -> bool:
     """Se la materia detta a voce è quella scritta nel registro.
 
     Si confrontano le radici: "italiano" deve trovare "ITALIANA", "mate"
-    deve trovare "MATEMATICA", "inglese" deve trovare "LINGUA INGLESE".
-    Ogni parola della richiesta deve comparire come inizio di una parola
-    del registro, guardando al più le prime sei lettere — abbastanza per
-    distinguere le materie, poche abbastanza da non inciampare su
-    maschile e femminile.
+    deve trovare "MATEMATICA", "latino" deve trovare "LATINA". Ogni
+    parola della richiesta deve comparire come inizio di una parola del
+    registro, guardando la radice (_radice) — abbastanza per distinguere
+    le materie, poco abbastanza da non inciampare su maschile e femminile.
     """
     r = _senza_accenti(richiesta).strip()
     d = _senza_accenti(str(desc or ""))
@@ -423,7 +449,7 @@ def materia_corrisponde(richiesta: str, desc: Any) -> bool:
     parole_r = [p for p in re.findall(r"[a-z0-9]+", r) if p not in _VUOTE]
     if not parole_r:
         return False
-    return all(any(pd.startswith(pr[:6]) for pd in parole_d) for pr in parole_r)
+    return all(any(pd.startswith(_radice(pr)) for pd in parole_d) for pr in parole_r)
 
 
 def giorno_detto(g: date, oggi: date | None = None) -> str:
@@ -480,15 +506,102 @@ def _numero(x: float) -> str:
 #  Voti e medie
 # ══════════════════════════════════════════════════════════════════════
 
-def _periodo_richiesto(testo: Any) -> int | None:
+# I periodi dell'anno si chiedono al registro una volta al giorno: non
+# cambiano, e "quanto devo prendere" li usa a ogni domanda.
+_periodi_letti: dict[str, Any] = {}
+
+
+def periodi() -> list[dict[str, Any]]:
+    """I periodi dell'anno (quadrimestri, trimestri), in ordine di data.
+
+    Ognuno e' {"pos", "desc", "inizio", "fine"}; "pos" e' il periodPos
+    dei voti. Il secondo quadrimestre NON e' il periodo 2: sul registro
+    vero (2026-09-26) i quadrimestri sono Q1 e Q3, periodPos 1 e 3, e
+    "voti del secondo quadrimestre" non avrebbe trovato niente.
+
+    Vuoto se il registro non li dice: chi li usa ha un ripiego.
+    """
+    s = _sessione_valida()
+    with _lock:
+        if _periodi_letti.get("giorno") == date.today() and _periodi_letti.get("ident") == s["ident"]:
+            return list(_periodi_letti["elenco"])
+    try:
+        dati = _get("/students/{id}/periods")
+    except ClasseVivaError as e:
+        print(f"[ClasseViva] periodi dell'anno non letti: {e}")
+        return []
+    elenco = []
+    for p in dati.get("periods") or []:
+        inizio, fine = _data(p.get("dateStart")), _data(p.get("dateEnd"))
+        if not isinstance(p.get("periodPos"), int) or inizio is None or fine is None:
+            continue
+        elenco.append({"pos": p["periodPos"], "desc": " ".join(str(p.get("periodDesc") or "").split()),
+                       "inizio": inizio, "fine": fine})
+    elenco.sort(key=lambda p: p["inizio"])
+    with _lock:
+        _periodi_letti.update(giorno=date.today(), ident=s["ident"], elenco=elenco)
+    return list(elenco)
+
+
+def periodo_corrente(elenco: list[dict[str, Any]], oggi: date | None = None) -> int | None:
+    """Il periodo in cui cade oggi; fra un periodo e l'altro, l'ultimo cominciato."""
+    oggi = oggi or date.today()
+    cominciati = [p for p in elenco if p["inizio"] <= oggi]
+    for p in cominciati:
+        if oggi <= p["fine"]:
+            return p["pos"]
+    return cominciati[-1]["pos"] if cominciati else None
+
+
+def periodo_dei_voti(voti: list[dict[str, Any]]) -> int | None:
+    """Il periodo del voto piu' recente: il ripiego quando il registro non dice i periodi."""
+    datati = [v for v in voti if not v.get("canceled") and isinstance(v.get("periodPos"), int)]
+    if not datati:
+        return None
+    return max(datati, key=lambda v: str(v.get("evtDate", "")))["periodPos"]
+
+
+def nome_periodo(pos: int | None, elenco: list[dict[str, Any]]) -> str:
+    """"primo quadrimestre", "secondo trimestre"; "tutto l'anno" senza periodo."""
+    if pos is None:
+        return "tutto l'anno"
+    for i, p in enumerate(elenco):
+        if p["pos"] == pos:
+            desc = p["desc"].lower() or "periodo"
+            if desc.startswith(_ORDINALI) or i >= len(_ORDINALI):
+                return desc
+            return f"{_ORDINALI[i]} {desc}"
+    # Senza l'elenco del registro il numero non dice l'ordine (il secondo
+    # quadrimestre e' il 3): meglio vago che sbagliato.
+    return "questo periodo"
+
+
+def nel_periodo(pos: int | None, elenco: list[dict[str, Any]]) -> str:
+    """"nel primo quadrimestre", "in questo periodo", "in tutto l'anno"."""
+    nome = nome_periodo(pos, elenco)
+    return f"in {nome}" if nome in ("tutto l'anno", "questo periodo") else f"nel {nome}"
+
+
+def _periodo_richiesto(testo: Any, elenco: list[dict[str, Any]] | None = None) -> int | None:
+    """"primo quadrimestre" → la posizione del periodo nel registro.
+
+    Con l'elenco dei periodi si conta in ordine di data (il secondo
+    quadrimestre e' il periodo 3, vedi periodi()); senza, vale il numero
+    detto. None: nessun periodo nel testo, cioe' tutto l'anno.
+    """
     t = _senza_accenti(str(testo or ""))
     if not t.strip():
         return None
-    for chiave, pos in (("primo", 1), ("1", 1), ("secondo", 2), ("2", 2),
-                        ("terzo", 3), ("3", 3), ("pentamestre", 2)):
-        if chiave in t:
-            return pos
-    return None
+    indice = next((i for chiave, i in (("primo", 0), ("1", 0), ("secondo", 1), ("2", 1),
+                                       ("terzo", 2), ("3", 2), ("pentamestre", 1))
+                   if chiave in t), None)
+    if indice is None:
+        return None
+    if not elenco:
+        return indice + 1
+    # Un periodo che quest'anno non c'e' (il terzo, con i quadrimestri):
+    # nessun voto ha posizione 0, e l'elenco dira' che non ce ne sono.
+    return elenco[indice]["pos"] if indice < len(elenco) else 0
 
 
 def fa_media(v: dict[str, Any]) -> bool:
@@ -497,8 +610,8 @@ def fa_media(v: dict[str, Any]) -> bool:
             and str(v.get("color", "")).lower() != "blue")
 
 
-def media(voti: list[dict[str, Any]]) -> float | None:
-    """Media pesata dei voti che fanno media, o None se non ce ne sono."""
+def _somma_e_pesi(voti: list[dict[str, Any]]) -> tuple[float, float]:
+    """Somma pesata e somma dei pesi dei voti che fanno media."""
     somma = pesi = 0.0
     for v in voti:
         if not fa_media(v):
@@ -512,6 +625,12 @@ def media(voti: list[dict[str, Any]]) -> float | None:
             continue
         somma += valore * peso
         pesi += peso
+    return somma, pesi
+
+
+def media(voti: list[dict[str, Any]]) -> float | None:
+    """Media pesata dei voti che fanno media, o None se non ce ne sono."""
+    somma, pesi = _somma_e_pesi(voti)
     return somma / pesi if pesi else None
 
 
@@ -532,9 +651,32 @@ def _materie_disponibili(voti: list[dict[str, Any]]) -> str:
     return ", ".join(nomi) if nomi else "nessuna"
 
 
+def descrivi_voto(v: dict[str, Any]) -> str:
+    """"ieri, Matematica: 5 (scritto, insufficiente) — nota del docente: …"."""
+    g = _data(v.get("evtDate"))
+    quando = giorno_detto(g) if g else "data non indicata"
+    tipo = str(v.get("componentDesc", "") or "").strip().lower()
+    voto = str(v.get("displayValue", "") or "").strip() or "?"
+    dettagli = []
+    if tipo:
+        dettagli.append(tipo)
+    if not fa_media(v):
+        dettagli.append("non fa media")
+    elif v.get("decimalValue") is not None and float(v["decimalValue"]) < SUFFICIENZA:
+        dettagli.append("insufficiente")
+    riga = f"{quando}, {nome_materia(v.get('subjectDesc'))}: {voto}"
+    if dettagli:
+        riga += f" ({', '.join(dettagli)})"
+    nota = _pulisci(v.get("notesForFamily"), 160)
+    if nota:
+        riga += f" — nota del docente: {nota}"
+    return riga
+
+
 def elenco_voti(voti: list[dict[str, Any]], materia: str = "",
-                periodo: Any = "", quanti: int = QUANTI_PREDEFINITI) -> str:
-    pos = _periodo_richiesto(periodo)
+                periodo: Any = "", quanti: int = QUANTI_PREDEFINITI,
+                elenco_periodi: list[dict[str, Any]] | None = None) -> str:
+    pos = _periodo_richiesto(periodo, elenco_periodi)
     scelti = _filtra_voti(voti, materia, pos)
     if not scelti:
         if materia and not _filtra_voti(voti, "", pos):
@@ -544,34 +686,16 @@ def elenco_voti(voti: list[dict[str, Any]], materia: str = "",
                     f"{_materie_disponibili(voti)}.")
         return "Nel registro non c'è ancora nessun voto."
     scelti.sort(key=lambda v: (str(v.get("evtDate", "")), v.get("evtId") or 0), reverse=True)
-    righe = []
-    for v in scelti[:quanti]:
-        g = _data(v.get("evtDate"))
-        quando = giorno_detto(g) if g else "data non indicata"
-        tipo = str(v.get("componentDesc", "") or "").strip().lower()
-        voto = str(v.get("displayValue", "") or "").strip() or "?"
-        dettagli = []
-        if tipo:
-            dettagli.append(tipo)
-        if not fa_media(v):
-            dettagli.append("non fa media")
-        elif v.get("decimalValue") is not None and float(v["decimalValue"]) < SUFFICIENZA:
-            dettagli.append("insufficiente")
-        riga = f"- {quando}, {nome_materia(v.get('subjectDesc'))}: {voto}"
-        if dettagli:
-            riga += f" ({', '.join(dettagli)})"
-        nota = _pulisci(v.get("notesForFamily"), 160)
-        if nota:
-            riga += f" — nota del docente: {nota}"
-        righe.append(riga)
+    righe = [f"- {descrivi_voto(v)}" for v in scelti[:quanti]]
     titolo = f"Ultimi voti{' di ' + materia if materia else ''}"
     if len(scelti) > quanti:
         titolo += f" ({quanti} su {len(scelti)})"
     return titolo + ":\n" + "\n".join(righe)
 
 
-def elenco_medie(voti: list[dict[str, Any]], materia: str = "", periodo: Any = "") -> str:
-    pos = _periodo_richiesto(periodo)
+def elenco_medie(voti: list[dict[str, Any]], materia: str = "", periodo: Any = "",
+                 elenco_periodi: list[dict[str, Any]] | None = None) -> str:
+    pos = _periodo_richiesto(periodo, elenco_periodi)
     scelti = _filtra_voti(voti, materia, pos)
     if not scelti:
         if materia:
@@ -600,6 +724,153 @@ def elenco_medie(voti: list[dict[str, Any]], materia: str = "", periodo: Any = "
     testo += ("\n(Medie calcolate da V.O.I.D. sui voti del registro, esclusi "
               "quelli blu e gli annullati: possono differire da quelle del docente.)")
     return testo
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  Quanto serve per arrivare a una media
+# ══════════════════════════════════════════════════════════════════════
+
+def voto_necessario(voti: list[dict[str, Any]], obiettivo: float, prossimi: int = 1,
+                    peso: float = 1.0) -> float:
+    """Il voto (medio, se sono piu') che serve nei prossimi voti per avere `obiettivo` di media.
+
+    Ogni voto nuovo conta `peso`: quello del prossimo compito non si sa, e
+    lo si conta come un voto normale. Puo' uscire sopra il 10 (non ci si
+    arriva) o sotto l'1 (ci si e' gia', qualunque voto venga).
+    """
+    somma, pesi = _somma_e_pesi(voti)
+    nuovi = prossimi * peso
+    return (obiettivo * (pesi + nuovi) - somma) / nuovi
+
+
+def dieci_necessari(voti: list[dict[str, Any]], obiettivo: float) -> int | None:
+    """Quanti 10 di fila servono per arrivare all'obiettivo; None se non basta nessun numero."""
+    if obiettivo >= VOTO_MASSIMO:
+        return None
+    somma, pesi = _somma_e_pesi(voti)
+    return max(1, math.ceil((obiettivo * pesi - somma) / (VOTO_MASSIMO - obiettivo) - 1e-9))
+
+
+def _media_con(voti: list[dict[str, Any]], valore: float, prossimi: int) -> float:
+    """La media se i prossimi voti fossero tutti `valore`."""
+    somma, pesi = _somma_e_pesi(voti)
+    return (somma + valore * prossimi) / (pesi + prossimi)
+
+
+def voto_da_scuola(x: float) -> str:
+    """Il voto di scuola piu' basso che arriva a x: 6,63 → "7-", 6,5 → "6 e mezzo".
+
+    I voti di scuola vanno a quarti (6+ = 6,25, 6½ = 6,5, 7- = 6,75), ed
+    e' cosi' che il registro li scrive.
+    """
+    intero, quarto = divmod(math.ceil(x * 4 - 1e-9), 4)
+    return (f"{intero}", f"{intero}+", f"{intero} e mezzo", f"{intero + 1}-")[quarto]
+
+
+def cosa_serve(voti: list[dict[str, Any]], obiettivo: float, prossimi: int = 1) -> str:
+    """Quanto serve nei prossimi voti per avere `obiettivo` di media, in una frase.
+
+    `voti` sono quelli di una materia in un periodo. La usano la domanda
+    "quanto devo prendere" e l'avviso di una media scesa sotto il 6.
+    Il voto si dice arrotondato per eccesso ("almeno 6,63" deve bastare
+    davvero) e, se non e' gia' un voto di scuola, anche come voto di
+    scuola: nessuno prende 6,63, si prende un 7-.
+    """
+    t = _numero(obiettivo)
+    x = voto_necessario(voti, obiettivo, prossimi)
+    if x > VOTO_MASSIMO + 1e-9:
+        quanti_voti = "un voto" if prossimi == 1 else f"{prossimi} voti"
+        frase = (f"A {t} con {quanti_voti} non ci arrivi: anche con 10 la media salirebbe a "
+                 f"{_numero(_media_con(voti, VOTO_MASSIMO, prossimi))}.")
+        n = dieci_necessari(voti, obiettivo)
+        if n is not None:
+            frase += f" Servirebbero almeno {n} voti da 10 di fila."
+        return frase
+    dove = "nel prossimo voto" if prossimi == 1 else f"nei prossimi {prossimi} voti"
+    if x <= VOTO_MINIMO:
+        return (f"Sei sopra {t} qualunque voto prendi: anche con un 1 {dove} la media "
+                f"resterebbe {_numero(_media_con(voti, VOTO_MINIMO, prossimi))}.")
+    numero = _numero(math.ceil(x * 100 - 1e-9) / 100)
+    scuola = voto_da_scuola(x)
+    if prossimi == 1:
+        serve = f"ti serve almeno {numero} {dove}" + ("" if scuola == numero else f", cioè un {scuola}")
+    else:
+        serve = (f"ti serve una media di almeno {numero} {dove}"
+                 + ("" if scuola == numero else f" (in voti di scuola, {scuola})"))
+    attuale = media(voti)
+    if attuale is not None and attuale >= obiettivo:
+        return f"Per non scendere sotto {t} {serve}."
+    return f"Per arrivare a {t} {serve}."
+
+
+def _peso(v: dict[str, Any]) -> float:
+    try:
+        return float(v.get("weightFactor") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _scegli_materie(nomi: set[str], richiesta: str) -> list[str]:
+    """Fra le materie trovate, quella detta per intero, se ce n'e' una sola.
+
+    "storia" trova «Storia» e «Disegno e storia dell'arte» (sul registro
+    vero ci sono tutte e due): la prima e' detta tutta, la seconda no.
+    "scienze" trova due materie dette a meta', e restano tutte e due.
+    """
+    if len(nomi) <= 1:
+        return sorted(nomi)
+    radici = {_radice(p) for p in re.findall(r"[a-z0-9]+", _senza_accenti(richiesta)) if p not in _VUOTE}
+
+    def detta_tutta(nome: str) -> bool:
+        return all(any(p.startswith(r) for r in radici)
+                   for p in re.findall(r"[a-z0-9]+", _senza_accenti(nome)) if p not in _VUOTE)
+
+    intere = [n for n in nomi if detta_tutta(n)]
+    return intere if len(intere) == 1 else sorted(nomi)
+
+
+def elenco_obiettivo(voti: list[dict[str, Any]], materia: str, obiettivo: float | None,
+                     pos: int | None, elenco_periodi: list[dict[str, Any]], prossimi: int = 1,
+                     materie_anno: list[str] | None = None) -> str:
+    """"Quanto devo prendere per avere 7 in chimica?", materia per materia.
+
+    `pos` e' il periodo (di solito quello di adesso: la pagella che
+    viene), None per tutto l'anno. `materie_anno` sono le materie del
+    registro anche senza voti, per non dire "non la trovo" a una materia
+    che ha solo cominciato.
+    """
+    if not materia.strip():
+        return "Per dire quanto serve mi manca la materia: il conto si fa materia per materia."
+    if obiettivo is None:
+        return (f"L'obiettivo dev'essere una media fra {_numero(VOTO_MINIMO)} e {_numero(VOTO_MASSIMO)}, "
+                "per esempio 6 o 7,5.")
+    validi = [v for v in voti if not v.get("canceled")]
+    anno = [nome_materia(d) for d in materie_anno or [] if d]
+    nomi = ({nome_materia(v.get("subjectDesc")) for v in validi if materia_corrisponde(materia, v.get("subjectDesc"))}
+            | {n for n in anno if materia_corrisponde(materia, n)})
+    if not nomi:
+        conosciute = sorted({nome_materia(v.get("subjectDesc")) for v in validi} | set(anno))
+        return (f"Nel registro non trovo la materia «{materia}». Le materie sono: "
+                f"{', '.join(conosciute) or 'nessuna'}.")
+    periodo = nome_periodo(pos, elenco_periodi)
+    righe = []
+    pesati = False
+    for nome in _scegli_materie(nomi, materia):
+        stessi = [v for v in validi if nome_materia(v.get("subjectDesc")) == nome
+                  and (pos is None or v.get("periodPos") == pos)]
+        contati = [v for v in stessi if fa_media(v)]
+        attuale = media(stessi)
+        if attuale is None:
+            stato = "ancora nessun voto che faccia media"
+        else:
+            stato = f"media {_numero(attuale)} su {len(contati)} vot{'o' if len(contati) == 1 else 'i'}"
+        pesati = pesati or any(_peso(v) != 1.0 for v in contati)
+        righe.append(f"- {nome}, {periodo}: {stato}. {cosa_serve(stessi, obiettivo, prossimi)}")
+    testo = "\n".join(righe)
+    if pesati:
+        testo += "\n(Alcuni voti hanno un peso diverso da 1: il prossimo l'ho contato come un voto normale.)"
+    return testo + ("\n(Medie calcolate da V.O.I.D. sui voti del registro, esclusi quelli blu e gli "
+                    "annullati: il docente può tenere conto d'altro.)")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -832,6 +1103,48 @@ def _quanti(args: dict) -> int:
     return max(1, min(n, QUANTI_MASSIMI))
 
 
+def _prossimi(args: dict) -> int:
+    try:
+        n = int(args.get("prossimi") or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(n, PROSSIMI_MASSIMI))
+
+
+def _voto_detto(testo: Any) -> float | None:
+    """7, "7,5", "6.5" → numero; None se non e' una media possibile."""
+    try:
+        x = float(str(testo).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return None
+    return x if VOTO_MINIMO <= x <= VOTO_MASSIMO else None
+
+
+def _materie_dell_anno() -> list[str]:
+    """Le materie dell'anno, anche senza voti. Vuoto se il registro non risponde."""
+    try:
+        return [str(m.get("description") or "")
+                for m in _get("/students/{id}/subjects").get("subjects") or [] if isinstance(m, dict)]
+    except ClasseVivaError:
+        return []
+
+
+def _obiettivo(args: dict, materia: str) -> str:
+    """L'azione "obiettivo": quanto serve, nel periodo di adesso se non se ne dice un altro."""
+    voti = _tutti_i_voti()
+    elenco = periodi()
+    if str(args.get("periodo") or "").strip():
+        pos = _periodo_richiesto(args.get("periodo"), elenco)
+    else:
+        # "Quanto devo prendere" parla della pagella che viene: il periodo di adesso.
+        pos = periodo_corrente(elenco) if elenco else periodo_dei_voti(voti)
+    materie_anno = None
+    if materia and not any(materia_corrisponde(materia, v.get("subjectDesc")) for v in voti):
+        materie_anno = _materie_dell_anno()
+    return elenco_obiettivo(voti, materia, _voto_detto(args.get("obiettivo")), pos, elenco,
+                            _prossimi(args), materie_anno)
+
+
 def classeviva_control(parameters: dict | None = None, response=None,
                        player=None) -> str:
     """Legge il registro. Vedi TOOL_DECLARATIONS in main.py."""
@@ -849,11 +1162,17 @@ def classeviva_control(parameters: dict | None = None, response=None,
         return _spiega_mancanza()
 
     try:
+        # I periodi si chiedono solo se se ne nomina uno: "secondo" e' il
+        # periodo 3, e lo sa solo il registro (vedi periodi()).
+        con_periodo = periodi() if str(args.get("periodo") or "").strip() else None
         if azione in ("voti", "grades", "ultimi_voti", ""):
-            return elenco_voti(_tutti_i_voti(), materia, args.get("periodo"), _quanti(args))
+            return elenco_voti(_tutti_i_voti(), materia, args.get("periodo"), _quanti(args), con_periodo)
 
         if azione in ("medie", "media", "averages", "average"):
-            return elenco_medie(_tutti_i_voti(), materia, args.get("periodo"))
+            return elenco_medie(_tutti_i_voti(), materia, args.get("periodo"), con_periodo)
+
+        if azione in ("obiettivo", "voto_necessario", "quanto_serve", "target"):
+            return _obiettivo(args, materia)
 
         if azione in ("compiti", "homework", "verifiche", "tests", "agenda"):
             tipo = {"homework": "compiti", "tests": "verifiche"}.get(azione, azione)
@@ -871,7 +1190,7 @@ def classeviva_control(parameters: dict | None = None, response=None,
             return f"Registro collegato: profilo di {s['nome'] or s['ident']}."
 
         return (f"Azione «{azione}» non riconosciuta. Quelle possibili: "
-                "voti, medie, compiti, verifiche, agenda, stato.")
+                "voti, medie, compiti, verifiche, agenda, obiettivo, stato.")
     except ClasseVivaError as e:
         return str(e)
 
