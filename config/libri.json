@@ -1,7 +1,7 @@
 {
   "_come_si_compila": [
     "Un libro per voce. 'titolo' e 'sottotitolo' sono ESATTAMENTE le due righe scritte sotto la copertina nella libreria dell'app: V.O.I.D. clicca il pulsante del libro il cui titolo coincide, non 'quello che sembra di matematica'.",
-    "'app' e' il lettore dove sta: 'laz' (laZ Ebook, Zanichelli) o 'bsmart' (myBSmart).",
+    "'app' e' il lettore dove sta: 'laz' (laZ Ebook, Zanichelli), 'bsmart' (myBSmart) o 'hub' (HUB Young: Mondadori, DeA Scuola).",
     "'alias' sono i nomi con cui lo chiami a voce. Un alias deve stare su UN libro solo: se lo stesso nome vale per due libri, V.O.I.D. chiede quale.",
     "'pagine' = [prima, ultima] come sono stampate, misurate aprendo il libro: facoltativo, serve a scegliere fra due volumi quando la consegna dice la pagina, e a fermarsi subito se la pagina non e' in quel libro. Un libro diviso in sezioni ha piu' intervalli: [[\"A1\", \"A136\"], [\"B1\", \"B104\"]]. null = non si sa.",
     "'isbn' e' facoltativo: si usa solo nei messaggi, per riconoscerlo."
@@ -62,6 +62,18 @@
       "_pagine": "non ancora misurate: il libro non e' scaricato sul computer, e nel registro si arriva almeno a pag 394",
       "pagine": null,
       "isbn": "9788808620125"
+    },
+    {
+      "id": "codex_esercizi_1",
+      "titolo": "Il nuovo Codex - Esercizi 1",
+      "sottotitolo": "",
+      "materia": "latino",
+      "app": "hub",
+      "alias": ["latino", "libro di latino", "codex", "il nuovo codex", "nuovo codex", "codex esercizi",
+                "codex esercizi 1", "esercizi di latino", "libro degli esercizi di latino", "lingua latina"],
+      "_pagine": "misurate il 2026-09-26 chiedendole al lettore: la 464 c'e', la 465 no. Prima della 1 ci sono copertina e pagine romane (I-XVI)",
+      "pagine": [1, 464],
+      "isbn": ""
     }
   ]
 }

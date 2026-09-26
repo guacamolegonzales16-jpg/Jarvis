@@ -47,6 +47,7 @@ from typing import Any
 
 import httpx
 
+from actions import materia_compito as MC
 from config import get_config
 
 # ── Dove sta tutto ────────────────────────────────────────────────────
@@ -758,10 +759,17 @@ def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
             continue
         if tipo == "verifiche" and not e_verifica(e):
             continue
+        # Il latino sta sotto Italiano, spesso senza dirlo: per quelle due
+        # materie decide il testo (actions/materia_compito.py). Chiesto
+        # latino, un compito incerto si mostra lo stesso, detto incerto.
+        if materia and MC.materia_condivisa(e.get("subjectDesc")) and (
+                MC.chiede_latino(materia) or MC.chiede_italiano(materia)):
+            if not any(MC.della_richiesta(materia, e.get("subjectDesc"), _testo_evento(e))):
+                continue
         # Nell'agenda la materia a volte manca (le annotazioni generali):
         # se si chiede una materia, si guarda anche nel testo.
-        if materia and not (materia_corrisponde(materia, e.get("subjectDesc"))
-                            or materia_corrisponde(materia, _testo_evento(e))):
+        elif materia and not (materia_corrisponde(materia, e.get("subjectDesc"))
+                              or materia_corrisponde(materia, _testo_evento(e))):
             continue
         scelti.append((g, e))
 
@@ -787,6 +795,10 @@ def elenco_agenda(eventi: list[dict[str, Any]], inizio: date, fine: date,
             giorno_corrente = g
         materia_e = (nome_materia(e.get("subjectDesc")) if e.get("subjectDesc")
                      else str(e.get("authorName", "") or "").title() or "Annotazione")
+        if MC.di_latino(e.get("subjectDesc"), _testo_evento(e)):
+            # Detto "Lingua e letteratura italiana", un compito di latino
+            # finiva detto di italiano, e chiesto dopo come latino non c'era.
+            materia_e = f"Latino (nel registro è sotto «{materia_e}»)"
         testo = _pulisci(_testo_evento(e), CARATTERI_CONSEGNA) or "(senza descrizione)"
         etichetta = ""
         if tipo == "agenda":

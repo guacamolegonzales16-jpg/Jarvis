@@ -1,22 +1,25 @@
 """
 actions/lettore_libri.py
 -------------------------
-Guida i lettori dei libri digitali — laZ Ebook (Zanichelli) e myBSmart
-(Palumbo e gli altri editori di bSmart) — per portarli a una pagina e
-fotografarla. Lo usano actions/compiti_libro.py e actions/studio_libro.py.
+Guida i lettori dei libri digitali — laZ Ebook (Zanichelli), myBSmart
+(Palumbo e gli altri editori di bSmart) e HUB Young (Mondadori, DeA
+Scuola) — per portarli a una pagina e fotografarla. Lo usano
+actions/compiti_libro.py e actions/studio_libro.py.
 
 COME SI GUIDA UN'APP CHE NON SI LASCIA GUIDARE
 Nessuna delle due espone il contenuto all'accessibilita' di Windows:
 laZ Ebook e' fatta in Flutter e l'albero di UI Automation contiene un
 riquadro solo, FLUTTERVIEW; myBSmart e' Electron, e mostra soltanto
-"Chrome Legacy Window", vuota (verificati tutti e due). Quindi si fa quello
-che farebbe una persona: si guarda lo schermo e si usano mouse e tastiera.
-Le due app, viste da qui, sono sorprendentemente uguali:
+"Chrome Legacy Window", vuota (verificati tutti e due). HUB Young e' NW.js,
+cioe' Chromium come myBSmart, e si guida allo stesso modo. Quindi si fa
+quello che farebbe una persona: si guarda lo schermo e si usano mouse e
+tastiera. Le app, viste da qui, sono sorprendentemente uguali:
 - nella barra del lettore c'e' un riquadro col numero di pagina: cliccato
   diventa un campo vuoto, ci si scrive il numero STAMPATO sulla pagina e
   si preme Invio;
-- il lettore apre le due pagine affiancate, pari a sinistra;
-- la libreria ha un pulsante per libro ("LEGGI EBOOK", "EBOOK"), che si
+- il lettore apre le due pagine affiancate, pari a sinistra (HUB Young
+  ne mostra una sola, se non si preme "Doppia": vedi pagine_affiancate);
+- la libreria ha un pulsante per libro ("LEGGI EBOOK", "EBOOK", "Sfoglia"), che si
   dispone secondo la larghezza: quello giusto lo trova il modello sulla
   fotografia.
 Cambia solo dove stanno le cose, e quello sta in un profilo, App.
@@ -71,6 +74,17 @@ class App:
     # menu, in pixel dall'orlo dell'immagine (sinistra, alto, destra, basso).
     margini: tuple[int, int, int, int]
     pulsante: str
+    # Quante pagine mostra il lettore. True: sempre due affiancate, pari a
+    # sinistra. None: lo si guarda sullo schermo a ogni fotografia, perche'
+    # HUB Young ha il tasto Doppia/Singola e l'utente puo' averlo cambiato.
+    affiancate: bool | None = True
+    # I tasti da premere appena aperto un libro: HUB Young lo apre con
+    # l'indice sopra le pagine (visto il 2026-09-26), e Esc lo chiude.
+    dopo_apertura: tuple[str, ...] = ()
+    # Vero se il titolo della finestra dice quale libro e' aperto ("HUB Young
+    # - Il nuovo Codex - Esercizi 1"): dopo il clic si controlla di aver
+    # aperto quello giusto. laZ Ebook non lo dice.
+    titolo_in_finestra: bool = False
 
 
 LAZ = App(
@@ -92,6 +106,20 @@ BSMART = App(
     campo_pagina=(102, 24, "client_basso"), torna_alla_libreria=(30, 31, "client"),
     margini=(0, 95, 64, 46), pulsante="EBOOK")
 
+HUB = App(
+    nome="HUB Young", processo="hub young.exe",
+    avvio=(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "HUB Young", "HUB Young.exe"),
+           "shell:AppsFolder\\{6D809377-6AF0-444B-8957-A3773F02200E}\\HUB Young\\HUB Young.exe"),
+    # Misurati il 2026-09-26 a schermo intero (2560x1440, scala 100%): il
+    # riquadro "Pagina › 337" e la casetta che torna alla libreria stanno
+    # nella barra in alto, a sinistra; in fondo la barra degli strumenti
+    # (Disegna, Doppia, Dizionario...). Un numero di pagina che il libro non
+    # ha non da' nessun avviso: il riquadro torna al numero di prima, e
+    # _vai() lo tratta come una pagina che non si raggiunge.
+    campo_pagina=(290, 58, "client"), torna_alla_libreria=(55, 58, "client"),
+    margini=(0, 96, 0, 96), pulsante="Sfoglia", affiancate=None, dopo_apertura=("esc",),
+    titolo_in_finestra=True)
+
 APP = LAZ.avvio[0].split("\\", 1)[1]          # compatibilita': l'id di laZ Ebook
 
 # Per chi non passa l'app: i nomi di prima, che valgono per laZ Ebook.
@@ -101,18 +129,22 @@ TORNA_ALLA_LIBRERIA = LAZ.torna_alla_libreria[:2]
 MARGINE_SINISTRO, MARGINE_ALTO = LAZ.margini[:2]
 
 _MATERIE_BSMART = ("italiano", "letteratura", "letterat", "antologia", "epica", "narrativa", "poesia")
+_MATERIE_HUB = ("latin",)
 
 # Il campo 'app' di config/libri.json.
-APP_PER_NOME = {"laz": LAZ, "bsmart": BSMART}
+APP_PER_NOME = {"laz": LAZ, "bsmart": BSMART, "hub": HUB}
 
 
 def app_per_materia(materia: str) -> App:
     """Il lettore dove sta il libro di quella materia.
 
-    Oggi matematica e' su laZ Ebook e letteratura su myBSmart; un'altra
-    materia si prova su laZ Ebook, che nella libreria dira' se il libro c'e'.
+    Oggi matematica e' su laZ Ebook, letteratura su myBSmart e latino su
+    HUB Young; un'altra materia si prova su laZ Ebook, che nella libreria
+    dira' se il libro c'e'.
     """
     m = (materia or "").lower()
+    if any(p in m for p in _MATERIE_HUB):
+        return HUB
     return BSMART if any(p in m for p in _MATERIE_BSMART) else LAZ
 
 
@@ -1018,17 +1050,57 @@ def salva_diagnosi(img: Any, stato: dict[str, Any], app: App) -> Path | None:
 #  Il lettore
 # ══════════════════════════════════════════════════════════════════════
 
+# Oltre questo rapporto fra larghezza e altezza, la carta sullo schermo e'
+# di due pagine. Misurato il 2026-09-26 su HUB Young: una pagina 0,75, due
+# 1,5.
+DUE_PAGINE_OLTRE = 1.2
+
+
+def carta(area: Any) -> tuple[int, int, int, int] | None:
+    """Il riquadro delle pagine dentro l'area, senza lo sfondo attorno.
+
+    Lo sfondo e' il colore dei bordi a destra e a sinistra; la carta sono
+    le colonne e le righe che per buona parte ne differiscono. Le frecce
+    per sfogliare, piccole e sullo sfondo, non arrivano a contare.
+    """
+    import numpy as np
+
+    a = np.asarray(area.convert("RGB"), dtype=np.int16)
+    if a.shape[0] < 20 or a.shape[1] < 20:
+        return None
+    bordi = np.concatenate([a[:, :4].reshape(-1, 3), a[:, -4:].reshape(-1, 3)])
+    diversi = (np.abs(a - np.median(bordi, axis=0)) > 15).any(axis=2)
+    colonne = np.flatnonzero(diversi.mean(axis=0) > 0.5)
+    righe = np.flatnonzero(diversi.mean(axis=1) > 0.3)
+    if not len(colonne) or not len(righe):
+        return None
+    return int(colonne[0]), int(righe[0]), int(colonne[-1]) + 1, int(righe[-1]) + 1
+
+
 def pagine_affiancate(img: Any, pagina: Any, scala: float = 1.0, app: App = LAZ) -> dict[str, bytes]:
-    """Le due pagine mostrate, separate e col loro numero.
+    """Le pagine mostrate, separate e col loro numero.
 
     Pari a sinistra e dispari a destra, come in ogni libro stampato: la
     1118 sta a sinistra della 1119, e la B24 a sinistra della B25. Si
     taglia qualche pixel oltre la meta', per non perdere un numero
     d'esercizio che stia a filo.
+
+    Un lettore che puo' mostrare anche una pagina sola (HUB Young) si
+    guarda: se la carta sullo schermo e' alta piu' che larga, e' una pagina
+    sola, ed e' quella chiesta. Senza questo controllo la pagina singola
+    sarebbe stata tagliata a meta' e chiamata "336" e "337".
     """
-    from actions.libri import pagina_pari, pagina_vicina
+    from actions.libri import etichetta, pagina_pari, pagina_vicina
 
     area = _area_pagine(img, scala, app)
+    if app.affiancate is None:
+        riquadro = carta(area)
+        if riquadro is not None:
+            x0, y0, x1, y1 = riquadro
+            area = area.crop((max(0, x0 - 10), max(0, y0 - 10), min(area.width, x1 + 10),
+                              min(area.height, y1 + 10)))
+        if riquadro is None or (riquadro[2] - riquadro[0]) < DUE_PAGINE_OLTRE * (riquadro[3] - riquadro[1]):
+            return {etichetta(pagina): _png(area)}
     meta = area.width // 2
     sinistra = area.crop((0, 0, min(area.width, meta + 20), area.height))
     destra = area.crop((max(0, meta - 20), 0, area.width, area.height))
@@ -1037,13 +1109,14 @@ def pagine_affiancate(img: Any, pagina: Any, scala: float = 1.0, app: App = LAZ)
 
 
 # Il libro lasciato aperto dall'ultimo lavoro, per app: (finestra, id del
-# libro, le pagine com'erano alla fine, la pagina pari mostrata). Serve a non rifare libreria e
+# libro, le pagine com'erano alla fine, le pagine mostrate — una o due, vedi
+# pagine_affiancate). Serve a non rifare libreria e
 # apertura (circa 10 secondi) quando si torna sullo stesso libro — ma SOLO
 # se lo schermo e' identico a come lo si e' lasciato: se qualcuno ha
 # toccato il lettore, anche solo sfogliato, non ci si fida e si ripassa
 # dalla libreria. Un ricordo non verificato e' proprio lo "stato rimasto
 # dalla richiesta prima" che fa aprire il libro sbagliato.
-_RICORDO: dict[str, tuple[int, str, Any, str]] = {}
+_RICORDO: dict[str, tuple[int, str, Any, tuple[str, ...]]] = {}
 # Quanto possono differire le pagine per dirle "come le ho lasciate".
 UGUALI_SOTTO = 0.01
 # Quanti punti possono differire nel riquadro del numero di pagina per
@@ -1265,8 +1338,10 @@ class Lettore:
                                   int(t + inizio[1] + centro[1] * img.height), app)
                     self._riaggancia()
                     _attendi_calma(self.h or h, prima, ATTESA_LIBRO_S, app, pagine=True)
+                    self._dopo_apertura()
                 self._libro_aperto = True
                 self.titolo_aperto = str(stato.get("titolo_scelto") or "")
+                self._controlla_titolo()
                 if self.libro is not None:
                     print(f"[Lettore] aperto «{self.titolo_aperto}» (chiesto «{self.libro.nome}»)")
                     self._di(f"libro aperto: {self.libro.nome}")
@@ -1300,6 +1375,39 @@ class Lettore:
         if img is not None:
             salva_diagnosi(img, stato, app)
         raise LettoreError(f"{app.nome} non arriva alla libreria dei libri (vedo: {vista})")
+
+    def _dopo_apertura(self) -> None:
+        """I tasti che l'app vuole appena aperto un libro (l'indice di HUB Young)."""
+        import pyautogui
+
+        if not self.app.dopo_apertura or self.h is None:
+            return
+        for tasto in self.app.dopo_apertura:
+            _assicura_primo_piano(self.h, self.app)
+            with _MouseNellAngolo():
+                pyautogui.press(tasto)
+        _attendi_calma(self.h, None, 3.0, self.app)
+
+    def _controlla_titolo(self) -> None:
+        """Se il titolo della finestra dice il libro aperto, dev'essere quello chiesto.
+
+        Il libro si sceglie dal titolo letto nella libreria; HUB Young lo
+        scrive anche nel titolo della finestra, e guardarlo costa niente.
+        Un titolo non ancora aggiornato ("HUB Young" e basta) non dice
+        niente e non ferma niente.
+        """
+        import win32gui
+        from actions.libri import titolo_coincide
+
+        if not self.app.titolo_in_finestra or self.libro is None or self.h is None:
+            return
+        _, _, aperto = win32gui.GetWindowText(self.h).partition(" - ")
+        if aperto and titolo_coincide(aperto, self.libro) < SOGLIA_TITOLO:
+            dimentica(self.app)
+            raise LettoreError(f"ho aperto «{aperto.strip()}» invece di «{self.libro.nome}»: mi fermo invece di "
+                               "leggere il libro sbagliato")
+        if aperto:
+            self.titolo_aperto = aperto.strip()
 
     def _scrivi_pagina(self, h: int, numero: Any) -> str:
         """Porta il lettore a `numero`: "cambiata", "ferma" o "rifiutata".
@@ -1461,12 +1569,17 @@ class Lettore:
             return esito
         # Niente e' cambiato: o il lettore era gia' su quella pagina, o
         # il numero non e' entrato. Per saperlo si va alla pagina dopo
-        # la coppia e si torna: questa volta il cambio si deve vedere.
-        altrove = pagina_vicina(pagina_pari(numero), 2)
-        if self._scrivi(h, altrove) == "cambiata":
+        # la coppia e si torna: questa volta il cambio si deve vedere. Se
+        # dopo non si puo' andare, si prova prima: in fondo al libro la
+        # pagina dopo non c'e' (visto il 2026-09-26 su HUB Young, fermo
+        # sulla 464, l'ultima: "non va a pagina 464").
+        for passo in (2, -2):
+            if self._scrivi(h, pagina_vicina(pagina_pari(numero), passo)) != "cambiata":
+                continue
             esito = self._scrivi(h, numero)
             if esito != "ferma":
                 return esito
+            break
         raise LettoreError(f"{self.app.nome} non va a pagina {numero}: forse il libro non ha quella pagina")
 
     def pagina(self, numero: Any) -> bytes | None:
@@ -1484,7 +1597,7 @@ class Lettore:
             raise
 
     def _pagina(self, numero: str) -> bytes | None:
-        from actions.libri import pagina_pari
+        from actions.libri import stessa_pagina
 
         self._riaggancia()
         gia_qui = False
@@ -1492,8 +1605,11 @@ class Lettore:
             ricordo = _RICORDO.get(self.app.processo)
             if self._riusa():
                 # Lo schermo e' identico a come lo si e' lasciato: se mostra
-                # gia' questa coppia di pagine, non c'e' niente da sfogliare.
-                gia_qui = ricordo is not None and ricordo[3] == pagina_pari(numero)
+                # gia' questa pagina, non c'e' niente da sfogliare. Si
+                # guardano le pagine mostrate davvero, non "la coppia della
+                # pari": con una pagina sola sullo schermo (HUB Young) la 336
+                # non c'e' solo perche' c'e' la 337.
+                gia_qui = ricordo is not None and any(stessa_pagina(numero, p) for p in ricordo[3])
             else:
                 self._apri_libro()
         h = self.h
@@ -1524,7 +1640,8 @@ class Lettore:
         assert h is not None
         with misura(self.tempi, "fotografia pagine"):
             img, _ = fotografa(h, self.app)
-            self._scatti.update(pagine_affiancate(img, numero, _scala(h), self.app))
+            mostrate = pagine_affiancate(img, numero, _scala(h), self.app)
+            self._scatti.update(mostrate)
         if self.libro is not None:
-            _RICORDO[self.app.processo] = (h, self.libro.id, _pagine_ridotte(h, self.app), pagina_pari(numero))
+            _RICORDO[self.app.processo] = (h, self.libro.id, _pagine_ridotte(h, self.app), tuple(mostrate))
         return self._scatti.get(numero)

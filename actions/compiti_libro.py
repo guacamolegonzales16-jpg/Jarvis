@@ -3,6 +3,8 @@ actions/compiti_libro.py
 -------------------------
 "Fammi i compiti di matematica per venerdì": dal registro alla consegna,
 dal libro agli esercizi, e le soluzioni complete in un file Word.
+I compiti di latino passano di qui per consegna, libro e modello, e poi
+fanno il loro lavoro in actions/compiti_latino.py (niente conti da verificare).
 
 COME FUNZIONA
 1. La consegna. Arriva dal registro (actions/classeviva_control.py, che
@@ -158,14 +160,16 @@ _FORMA_JSON = "\n\nRispondi SOLO con un oggetto JSON di questa forma, senza altr
 
 def chiedi_json(motore: str, parti: list[str | bytes], schema: Callable[[Any], Any], forma: str,
                 temperatura: float, veloce: bool, alta_risoluzione: bool = False,
-                paziente: bool = True) -> dict[str, Any]:
+                paziente: bool = True, lungo: bool = False) -> dict[str, Any]:
     """Testo e immagini al modello scelto; la risposta come dizionario.
 
     Gemini riceve lo schema JSON e lo rispetta per costruzione; Claude Code
     non ha lo schema, e riceve la forma della risposta scritta in fondo.
     `paziente=False`: con i modelli occupati non si aspetta (ModelliOccupati
     subito). Serve alle richieste facoltative, come la seconda stesura di
-    una catena, che non valgono due minuti di attesa.
+    una catena, che non valgono due minuti di attesa. `lungo`: niente tetto
+    corto sui primi modelli della catena (vedi riassunto.genera), per le
+    richieste lente per natura.
     """
     aspetta: Callable[[Callable[[], str]], str] = _paziente if paziente else (lambda chiedi: chiedi())
     if motore in _CLAUDE:
@@ -187,7 +191,10 @@ def chiedi_json(motore: str, parti: list[str | bytes], schema: Callable[[Any], A
     contenuto = [gt.Part.from_bytes(data=p, mime_type="image/png") if isinstance(p, bytes) else p for p in parti]
     altro = {"media_resolution": gt.MediaResolution.MEDIA_RESOLUTION_HIGH} if alta_risoluzione else {}
     configurazione = _configurazione(gt, schema(gt), temperatura, veloce, **altro)
-    return _json(aspetta(lambda: genera(contenuto if len(contenuto) > 1 else contenuto[0], configurazione)))
+    parte = contenuto if len(contenuto) > 1 else contenuto[0]
+    if lungo:
+        return _json(aspetta(lambda: genera(parte, configurazione, lungo=True)))
+    return _json(aspetta(lambda: genera(parte, configurazione)))
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -233,31 +240,80 @@ def _espandi(elenco: str) -> list[str]:
     return [n for n in numeri if not (n in visti or visti.add(n))]
 
 
+# Fra un elenco di esercizi e la sua pagina: poche parole, senza la fine di
+# una frase e senza altri numeri ("pag 1118 n 286", "pag 40, es. 3",
+# "esercizi 1 e 2 dall'italiano a pag 340").
+_VICINI = re.compile(r"[^.;\d]{0,30}")
+# L'elenco comincia con "esercizio/esercizi" (anche "esercizi numero 1 e 2"):
+# e' il modo di scrivere che mette la pagina DOPO i numeri.
+_ESERCIZI_PRIMA = re.compile(r"\b(?:es(?:ercizi[oi]?)?|ex)\.?\s*(?:nn?\.?|num(?:eri|ero)?)?\s*$", re.IGNORECASE)
+
+
+def _elenchi(testo: str) -> list[tuple[int, int, bool, list[str]]]:
+    """Gli elenchi di esercizi nel testo: (inizio, fine, comincia con "esercizi", numeri)."""
+    fuori = []
+    for segnale in _SEGNALE_NUMERI.finditer(testo):
+        if fuori and segnale.start() < fuori[-1][1]:
+            continue
+        posizione, fine, numeri = segnale.end(), segnale.end(), []
+        while (elenco := _ELENCO.match(testo, posizione)) is not None:
+            numeri.extend(_espandi(elenco.group(0)))
+            fine = elenco.end()
+            # L'elenco continua anche dopo una nota fra parentesi:
+            # "n 302 (metodo grafico), 323" sono due esercizi.
+            seguito = _SEGUITO.match(testo, elenco.end())
+            if seguito is None:
+                break
+            posizione = seguito.end()
+        if numeri:
+            esercizi = _ESERCIZI_PRIMA.search(testo, max(0, segnale.start() - 12), segnale.end()) is not None
+            fuori.append((segnale.start(), fine, esercizi, numeri))
+    return fuori
+
+
 def riferimenti(consegna: str) -> list[Riferimento]:
     """Pagine ed esercizi scritti in una consegna.
 
-    Gli esercizi appartengono all'ultima pagina nominata prima di loro:
-    "pag 1118 n 286, 287; pag 1120 n 12" sono due pagine. Una pagina
-    senza numeri ("studiare da pag 3 a pag 5") e' da studiare, non da
-    svolgere: resta nell'elenco con i numeri vuoti.
+    Di solito gli esercizi appartengono all'ultima pagina nominata prima di
+    loro: "pag 1118 n 286, 287; pag 1120 n 12" sono due pagine. Ma si
+    scrive anche al contrario, con la pagina dopo: "esercizio 1 pag 337",
+    "esercizi numero 1 e 2 dall'italiano a pag 340" (la consegna di latino
+    del 2026-09-28). Prima quell'esercizio 1 finiva perso, o attaccato
+    alla pagina nominata prima, nella frase precedente. Quindi un elenco va
+    con la pagina subito prima se gli sta vicina; altrimenti con quella
+    subito dopo, se e' vicina lei; altrimenti, come sempre, con quella prima.
+    Fra due pagine vicine tutte e due decide il modo di scrivere: "pag 40
+    n 3 pag 41 n 5" e' la prima; "pag 335, esercizio 1 pag 337" (la 337
+    non ha numeri suoi) e' la seconda.
+
+    Una pagina senza numeri ("studiare da pag 3 a pag 5") e' da studiare,
+    non da svolgere: resta nell'elenco con i numeri vuoti.
     """
     testo = consegna or ""
     pagine = list(_PAGINA.finditer(testo))
+    elenchi = _elenchi(testo)
+    per_pagina: dict[int, list[str]] = {}
+    for inizio, fine, esercizi, numeri in elenchi:
+        prima = next((i for i in range(len(pagine) - 1, -1, -1) if pagine[i].end() <= inizio), None)
+        dopo = next((i for i, m in enumerate(pagine) if m.start() >= fine), None)
+        vicina_prima = prima is not None and _VICINI.fullmatch(testo[pagine[prima].end():inizio]) is not None
+        vicina_dopo = dopo is not None and _VICINI.fullmatch(testo[fine:pagine[dopo].start()]) is not None
+        if vicina_prima and vicina_dopo:
+            # La pagina dopo ha un elenco suo? Allora questo e' della prima.
+            ha_numeri = dopo is not None and any(
+                _VICINI.fullmatch(testo[pagine[dopo].end():s]) for s, _, _, _ in elenchi if s >= pagine[dopo].end())
+            scelta = dopo if esercizi and not ha_numeri else prima
+        elif vicina_dopo and not vicina_prima:
+            scelta = dopo
+        else:
+            # Vicina la prima, o nessuna delle due: la pagina prima, come
+            # sempre. Nessuna pagina prima: l'elenco non ha pagina e si lascia.
+            scelta = prima
+        if scelta is not None:
+            per_pagina.setdefault(scelta, []).extend(numeri)
     fuori: list[Riferimento] = []
     for i, m in enumerate(pagine):
-        fine = pagine[i + 1].start() if i + 1 < len(pagine) else len(testo)
-        tratto = testo[m.end():fine]
-        numeri: list[str] = []
-        for segnale in _SEGNALE_NUMERI.finditer(tratto):
-            posizione = segnale.end()
-            while (elenco := _ELENCO.match(tratto, posizione)) is not None:
-                numeri.extend(_espandi(elenco.group(0)))
-                # L'elenco continua anche dopo una nota fra parentesi:
-                # "n 302 (metodo grafico), 323" sono due esercizi.
-                seguito = _SEGUITO.match(tratto, elenco.end())
-                if seguito is None:
-                    break
-                posizione = seguito.end()
+        numeri = per_pagina.get(i, [])
         prima = parti_pagina(m.group(1))
         if prima is None:
             continue
@@ -1224,6 +1280,18 @@ def _scrivi_docx(righe: list[Riga], percorso: Path) -> Path:
             p.add_run(resto).bold = tipo == "risultato"
         elif tipo == "testo":
             doc.add_paragraph().add_run(testo).italic = True
+        elif tipo in _RIENTRO_VOCE:
+            # Il latino (actions/compiti_latino.py): la frase del libro, la
+            # risposta sotto e la spiegazione, con le parole evidenziate in
+            # neretto come sul libro.
+            p = doc.add_paragraph()
+            p.paragraph_format.left_indent = Pt(_RIENTRO_VOCE[tipo] * 2.83)
+            for pezzo, neretto in con_neretto(testo):
+                run = p.add_run(pezzo)
+                run.bold = neretto
+                if tipo == "spiegazione":
+                    run.font.size = Pt(10)
+                    run.font.color.rgb = RGBColor(*_GRIGIO_SCURO)
         elif tipo.startswith(("passo", "formula")):
             # Il numero e' scritto nel testo, non dato dallo stile "List
             # Number": quello continuava la numerazione da un esercizio
@@ -1266,7 +1334,22 @@ _STILE_PDF = {
     "passo_ok": (11, "", 6.0), "passo_errore": (11, "", 6.0), "passo_nv": (11, "", 6.0),
     "formula": (11, "", 14.0), "formula_ok": (11, "", 14.0), "formula_errore": (11, "", 14.0),
     "formula_nv": (11, "", 14.0), "metodo": (11, "", 0.0),
+    "voce": (11, "", 0.0), "risposta_voce": (11, "", 6.0), "spiegazione": (10, "", 6.0),
 }
+# Le righe del latino e il loro rientro in mm, uguale nei due formati.
+_RIENTRO_VOCE = {"voce": 0.0, "risposta_voce": 6.0, "spiegazione": 6.0}
+_GRIGIO_SCURO = (0x44, 0x44, 0x44)
+
+
+def con_neretto(testo: str) -> list[tuple[str, bool]]:
+    """"Bona **det**!" → [("Bona ", False), ("det", True), ("!", False)].
+
+    Gli asterischi spaiati non segnano niente: si tolgono, invece di
+    mettere in neretto mezza riga.
+    """
+    if testo.count("**") % 2:
+        testo = testo.replace("**", "")
+    return [(pezzo, i % 2 == 1) for i, pezzo in enumerate(testo.split("**")) if pezzo]
 
 
 def _caratteri_disponibili() -> tuple[str, Path, Path, Path] | None:
@@ -1332,6 +1415,19 @@ def scrivi_pdf(righe: list[Riga], percorso: Path) -> Path | None:
             pdf.set_font(nome, "", dimensione)
             pdf.write(dimensione * 0.55, resto)
             pdf.ln(dimensione * 0.55)
+        elif tipo in _RIENTRO_VOCE:
+            # A pezzi, come il metodo: il neretto delle parole evidenziate.
+            margine = pdf.l_margin
+            pdf.set_left_margin(margine + rientro)
+            pdf.set_x(margine + rientro)
+            if tipo == "spiegazione":
+                pdf.set_text_color(*_GRIGIO_SCURO)
+            for pezzo, neretto in con_neretto(testo):
+                pdf.set_font(nome, "B" if neretto else "", dimensione)
+                pdf.current_font_is_set_on_page = False
+                pdf.write(dimensione * 0.55, pezzo)
+            pdf.ln(dimensione * 0.55)
+            pdf.set_left_margin(margine)
         elif segnato in _SEGNO_PASSO:
             # Il passaggio (o la sua formula) in nero e, sulla stessa riga,
             # il segno colorato della verifica. write() va a capo da solo:
@@ -1729,13 +1825,29 @@ def _precarica(moduli: tuple[str, ...] = PRECARICA) -> threading.Thread:
     return filo
 
 
+class DomandaConsegna(CompitiError):
+    """Nel registro c'e' un compito che forse e' della materia chiesta: si chiede prima."""
+
+    def __init__(self, incerti: list[str]) -> None:
+        super().__init__("non so se è della materia chiesta: " + " / ".join(incerti))
+        self.incerti = incerti
+
+
 def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
     """Il testo dei compiti di quella materia, dal registro.
 
     Con il giorno: quelli da consegnare quel giorno. Senza: quelli dei
     prossimi sette giorni.
+
+    Il latino non ha una materia sua: sta sotto "Lingua e letteratura
+    italiana", spesso senza dirlo (vedi actions/materia_compito.py). Per
+    latino e italiano quindi si guarda anche il testo: chiesto latino, si
+    prendono i pezzi di latino; chiesto italiano, si lasciano. Un compito
+    che dal testo non si capisce, chiesto latino, fa DomandaConsegna, ma
+    solo se non c'e' niente di sicuro.
     """
     import actions.classeviva_control as CV
+    from actions import materia_compito as MC
 
     if not CV.is_linked():
         raise CompitiError("il registro ClasseViva non è collegato, quindi non so quali sono i compiti: dimmi "
@@ -1746,17 +1858,38 @@ def consegne_dal_registro(materia: str, giorno: date | None) -> list[str]:
         eventi, avviso = CV.agenda_e_compiti(inizio, fine)
     except CV.ClasseVivaError as e:
         raise CompitiError(str(e)) from None
-    testi = []
+    testi: list[str] = []
+    incerti: list[str] = []
+    guarda_il_testo = MC.chiede_latino(materia) or MC.chiede_italiano(materia)
     for e in eventi:
         g = CV._data(e.get("evtDatetimeBegin"))
-        if (e.get("evtCode") == CV.CODICE_COMPITI and g is not None and inizio <= g <= fine
-                and CV.materia_corrisponde(materia, e.get("subjectDesc"))):
+        if e.get("evtCode") != CV.CODICE_COMPITI or g is None or not inizio <= g <= fine:
+            continue
+        if guarda_il_testo and MC.materia_condivisa(e.get("subjectDesc")):
+            sicuri, dubbi = MC.della_richiesta(materia, e.get("subjectDesc"), CV._testo_evento(e))
+            testi += sicuri
+            incerti += dubbi
+        elif CV.materia_corrisponde(materia, e.get("subjectDesc")):
             testi.append(CV._testo_evento(e))
     # Senza la sezione Compiti un elenco vuoto non vuol dire "non ce ne
     # sono": si chiede la consegna invece di dirlo.
     if avviso and not testi:
         raise CompitiError(f"{avviso}, quindi non so quali sono i compiti: dimmi pagina e numeri degli esercizi")
+    if incerti and not testi:
+        raise DomandaConsegna(incerti)
+    if incerti:
+        print(f"[Compiti] sotto Italiano c'è anche «{' / '.join(incerti)[:120]}»: dal testo non so se è {materia}, "
+              "lo lascio")
     return testi
+
+
+def domanda_incerti(incerti: list[str], materia: str, strumento: str, campo: str) -> str:
+    """Cosa chiedere all'utente per un compito che forse e' di `materia`."""
+    testo = " / ".join(incerti)[:300]
+    return (f"NON HO ANCORA COMINCIATO: nel registro il latino è scritto sotto Italiano, e c'è «{testo}»: dal "
+            f"testo non capisco se è di {materia} o di italiano. Chiedi all'utente, in una frase, se è di "
+            f"{materia}. Se sì, richiama {strumento} con gli stessi dati e '{campo}' = quel testo; se no, digli "
+            f"che di {materia} nel registro non c'è niente.")
 
 
 def prepara(parameters: dict | None) -> Preparato | str:
@@ -1790,6 +1923,8 @@ def prepara(parameters: dict | None) -> Preparato | str:
     if not consegna:
         try:
             testi = consegne_dal_registro(materia, giorno)
+        except DomandaConsegna as d:
+            return domanda_incerti(d.incerti, materia, "compiti_libro", "consegna")
         except CompitiError as e:
             return f"Non posso partire: {e}."
         quando = f"per {CV.giorno_detto(giorno)}" if giorno else "nei prossimi sette giorni"
@@ -1851,15 +1986,24 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None,
     global ultimi_tempi
     if not _in_corso.acquire(blocking=False):
         return "Sto già facendo dei compiti: aspetta che finisca quelli."
+    from actions import compiti_latino
+
+    # Il latino ha un lavoro suo in mezzo (niente conti da verificare), e
+    # tutto il resto uguale: consegna, libro, modello, file.
+    latino = compiti_latino.e_latino(prep.materia, prep.libro)
     tempi = ultimi_tempi = Tempi()
-    _precarica()
+    if latino:
+        _precarica(("docx", "fpdf"))
+    else:
+        _precarica()
     try:
         lettore = Lettore(prep.materia, prep.motore, tempi=tempi, libro=prep.libro, avvisa=a_voce,
                           fermati=fermati)
-        percorso, riassunto = svolgi(prep.consegna, prep.materia, prep.giorno, lettore.pagina,
-                                     avanzamento=avanzamento, motore=prep.motore, tempi=tempi,
-                                     a_voce=a_voce, fermati=fermati, fine_schermo=fine_schermo,
-                                     libro=prep.libro.nome if prep.libro is not None else "")
+        fai = compiti_latino.svolgi if latino else svolgi
+        percorso, riassunto = fai(prep.consegna, prep.materia, prep.giorno, lettore.pagina,
+                                  avanzamento=avanzamento, motore=prep.motore, tempi=tempi,
+                                  a_voce=a_voce, fermati=fermati, fine_schermo=fine_schermo,
+                                  libro=prep.libro.nome if prep.libro is not None else "")
         # Il file non si apre da solo: su questo computer Word non c'e', e
         # la finestra "Apri con" di Windows finiva davanti al lettore —
         # una volta ha perfino fatto fallire i compiti dopo. V.O.I.D. dice

@@ -112,6 +112,9 @@ calendar: the diary — appointments, meetings, anything with a date and a
   that one is an alarm on this computer.
 classeviva: the school register — grades, averages, homework, tests.
   "che compiti ho per domani?", "che voti ho preso?", "ho verifiche?".
+  Latin homework is written in the register under Italian: the tool labels
+  it "Latino", so call it Latin. Pass materia 'latino' to compiti_libro and
+  studio_libro anyway: they find it.
   Homework is in the register, never in `calendar`. Never state a grade,
   an average or a piece of homework the tool did not return.
 studio_libro: "fammi il riassunto delle pagine di italiano per domani",
@@ -130,9 +133,10 @@ studio_libro: "fammi il riassunto delle pagine di italiano per domani",
   usually exercises" and routing on that guess is how a request for a summary
   ended up as homework (2026-09-21). If the request is genuinely ambiguous,
   ask in one sentence.
-compiti_libro: "fammi i compiti di matematica per venerdì", "svolgi pag 1118
-  n 286". It reads the assignment from the register and the exercises from
-  the Zanichelli book by itself, and writes a Word file and a PDF beside it
+compiti_libro: "fammi i compiti di matematica per venerdì", "fammi i compiti
+  di latino per lunedì", "svolgi pag 1118 n 286". It reads the assignment from
+  the register and the exercises from the book by itself (maths on laZ Ebook,
+  Latin on HUB Young), and writes a Word file and a PDF beside it
   (it does not open them: say where they are). Before it starts,
   the user chooses the model (Gemini, Claude Sonnet or Claude Opus): never
   choose for them. Never invent a solution while it works; the result comes

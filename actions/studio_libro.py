@@ -7,10 +7,11 @@ pagine, dal libro a un riassunto con le spiegazioni, in un file Word e a voce.
 COME FUNZIONA
 1. Le pagine. Dal registro ("Italiano: studiare da pag 9 a pag 12") o
    dette a voce ("pagine 180-185"). Nel registro di questa classe i
-   compiti di latino stanno sotto la stessa materia di italiano, scritti
-   "Latino: ...": quelli si scartano.
+   compiti di latino stanno sotto la stessa materia di italiano, con o
+   senza "Latino:" davanti: chiesto italiano si scartano, chiesto latino
+   si prendono solo loro (actions/materia_compito.py).
 2. Il libro. Il lettore giusto per la materia (actions/lettore_libri.py:
-   letteratura su myBSmart) sfoglia e fotografa le pagine. Solo quelle
+   letteratura su myBSmart, latino su HUB Young) sfoglia e fotografa le pagine. Solo quelle
    assegnate: il libro non si scarica e non si estrae.
 3. Il modello — quello scelto dall'utente, come per i compiti — legge le
    fotografie e scrive gli appunti: riassunto, sezioni, concetti chiave,
@@ -38,8 +39,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from actions.compiti_libro import (_CLAUDE, CompitiError, _in_corso, _maiuscola, _precarica, apri_file,
-                                   cartella_documenti, chiedi_json, consegne_dal_registro, motore_detto)
+from actions.compiti_libro import (_CLAUDE, CompitiError, DomandaConsegna, _in_corso, _maiuscola, _precarica, apri_file,
+                                   cartella_documenti, chiedi_json, consegne_dal_registro, domanda_incerti,
+                                   motore_detto)
 from actions.libri import LibriError
 from actions.libri import scegli as scegli_libro
 from actions.riassunto import RiassuntoError
@@ -542,6 +544,8 @@ def prepara(parameters: dict | None) -> Preparato | str:
     else:
         try:
             testi = [t for t in consegne_dal_registro(materia, giorno) if della_materia(t, materia)]
+        except DomandaConsegna as d:
+            return domanda_incerti(d.incerti, materia, "studio_libro", "pagine")
         except CompitiError as e:
             return f"Non posso partire: {e}. Dimmi quali pagine."
         quando = f"per {CV.giorno_detto(giorno)}" if giorno else "nei prossimi sette giorni"

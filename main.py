@@ -1243,7 +1243,8 @@ TOOL_DECLARATIONS = [
             "Fa il riassunto e la spiegazione delle PAGINE DA STUDIARE sul libro "
             "digitale e scrive gli appunti in un file Word, che poi apre. Vale per "
             "QUALUNQUE materia, matematica compresa: letteratura e italiano stanno "
-            "su myBSmart, le altre su laZ Ebook, e il tool sceglie da sé. Usa "
+            "su myBSmart, latino su HUB Young, le altre su laZ Ebook, e il tool "
+            "sceglie da sé. Usa "
             "questo tool per 'fammi il riassunto delle pagine di italiano per "
             "domani', 'spiegami le pagine 180-185 di letteratura', 'fammi il "
             "riassunto delle pagine 1132-1133 di matematica'. Prende da solo le "
@@ -1299,11 +1300,15 @@ TOOL_DECLARATIONS = [
     {
         "name": "compiti_libro",
         "description": (
-            "Svolge i compiti assegnati sul libro digitale Zanichelli (app laZ "
-            "Ebook) e scrive le soluzioni complete in un file Word e in un PDF "
-            "accanto, che NON apre: dice solo dove li ha salvati. "
+            "Svolge i compiti assegnati sul libro digitale (matematica su laZ "
+            "Ebook, latino sul Nuovo Codex in HUB Young) e scrive le soluzioni "
+            "complete in un file Word e in un PDF accanto, che NON apre: dice "
+            "solo dove li ha salvati. "
             "Usa questo tool per 'fammi i compiti di matematica per venerdì', "
-            "'svolgi gli esercizi di pag 1118 n 286 e 292'. Se invece l'utente "
+            "'fammi i compiti di latino per lunedì', "
+            "'svolgi gli esercizi di pag 1118 n 286 e 292'. Nel registro il latino "
+            "è scritto sotto Italiano: passa comunque materia 'latino', il tool lo "
+            "riconosce dal testo. Se invece l'utente "
             "chiede un RIASSUNTO o una SPIEGAZIONE di certe pagine, usa "
             "studio_libro anche quando la materia è matematica. Prende da solo la "
             "consegna dal registro ClasseViva (non chiamare prima classeviva), "
@@ -1327,7 +1332,7 @@ TOOL_DECLARATIONS = [
             "properties": {
                 "materia": {
                     "type": "STRING",
-                    "description": "La materia, come la dice l'utente ('matematica').",
+                    "description": "La materia, come la dice l'utente ('matematica', 'latino').",
                 },
                 "giorno": {
                     "type": "STRING",
