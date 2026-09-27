@@ -73,6 +73,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -1631,6 +1632,147 @@ class TastoChat(QPushButton):
         p.end()
 
 
+class RiquadroAllegati(QWidget):
+    """Il riquadro in basso a sinistra, sopra il tasto del remoto: allega i file.
+
+    Si clicca per sceglierli, o ci si trascinano sopra. Vuoto ha il filo
+    tratteggiato, come un posto dove appoggiare qualcosa; con dei file
+    dentro il filo e' pieno e dice come va l'analisi. La × in alto a destra
+    li toglie. Chi legge i file e' V.O.I.D. (actions/allegati.py): qui si
+    mostra soltanto.
+    """
+
+    scegli = pyqtSignal()
+    lasciati = pyqtSignal(list)      # i percorsi trascinati sopra
+    tolti = pyqtSignal()
+
+    # Cosa dice la seconda riga, e quanto e' chiara (alpha).
+    STATI = {"vuoto": ("TRASCINA QUI O CLICCA", 41), "analisi": ("ANALIZZO…", 150),
+             "pronto": ("CHIEDIMI PURE", 97), "errore": ("NON LETTO", 150)}
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.stato = "vuoto"
+        self.nomi: list[str] = []
+        self._sopra = False              # un file trascinato ci sta passando sopra
+        self._k = 1.0
+
+    def riscala(self, k: float) -> None:
+        self._k = k
+        self.update()
+
+    def mostra(self, stato: str, nomi: list[str] | None = None, perche: str = "") -> None:
+        self.stato = stato if stato in self.STATI else "vuoto"
+        if nomi is not None:
+            self.nomi = list(nomi)
+        if self.stato == "vuoto":
+            self.nomi = []
+        suggerimento = "\n".join(self.nomi)
+        if perche:
+            suggerimento = f"{suggerimento}\n{perche}".strip()
+        self.setToolTip(suggerimento or "Allega un file: V.O.I.D. lo legge e risponde alle domande su di lui")
+        self.update()
+
+    def _zona_togli(self) -> QRectF:
+        s = 16 * self._k
+        return QRectF(self.width() - s - 2, 2, s, s)
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        p = QPainter(self)
+        r = QRectF(self.rect())
+        p.fillRect(r, C.VOID)
+        sotto = self.underMouse() or self._sopra
+        testo_alfa, filo_alfa = TASTO_REMOTO_SOPRA if sotto else TASTO_REMOTO_ALFA[False]
+        if self._sopra:
+            p.fillRect(r, QColor(255, 255, 255, 14))
+        if self.stato == "vuoto":
+            # Tratteggiato: il posto dove si appoggia un file.
+            penna = QPen(_bianco(filo_alfa / 255))
+            penna.setWidthF(1.0)
+            penna.setCosmetic(True)
+            penna.setDashPattern([3.0, 3.0])
+            p.setPen(penna)
+            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+        else:
+            _filo(p, r, (filo_alfa if sotto else 70) / 255)
+
+        k = self._k
+        seconda = mono(max(6, int(7 * k)), QFont.Weight.Light, 1.2 * k)
+        margine = 8 * k
+        largo = r.width() - 2 * margine
+        if self.stato == "vuoto":
+            riga = "+  ALLEGA FILE"
+        elif len(self.nomi) == 1:
+            riga = self.nomi[0]
+        else:
+            riga = f"{len(self.nomi)} FILE"
+        # Le scritte di servizio larghe come quella del tasto sotto; un nome
+        # di file stretto, o in 150 pixel ne resterebbero sei lettere.
+        nome = self.stato != "vuoto" and len(self.nomi) == 1
+        prima = mono(max(7, int(8 * k)), QFont.Weight.Normal, (0.4 if nome else 2.2) * k)
+        riga = QFontMetrics(prima).elidedText(riga, Qt.TextElideMode.ElideMiddle,
+                                              int(largo - (18 * k if self.stato != "vuoto" else 0)))
+        detto, alfa = self.STATI[self.stato]
+        p.setFont(prima)
+        p.setPen(_bianco(testo_alfa / 255))
+        p.drawText(QRectF(margine, r.height() * 0.14, largo, r.height() * 0.44),
+                   Qt.AlignmentFlag.AlignCenter, riga)
+        p.setFont(seconda)
+        p.setPen(_bianco(alfa / 255))
+        p.drawText(QRectF(margine, r.height() * 0.54, largo, r.height() * 0.36),
+                   Qt.AlignmentFlag.AlignCenter, detto)
+        if self.stato != "vuoto":
+            # La × per togliere gli allegati.
+            z = self._zona_togli()
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            penna = QPen(_bianco((200 if z.contains(QPointF(self.mapFromGlobal(QCursor.pos()))) else 97) / 255))
+            penna.setWidthF(1.0)
+            penna.setCosmetic(True)
+            p.setPen(penna)
+            m = z.width() * 0.3
+            p.drawLine(QPointF(z.left() + m, z.top() + m), QPointF(z.right() - m, z.bottom() - m))
+            p.drawLine(QPointF(z.right() - m, z.top() + m), QPointF(z.left() + m, z.bottom() - m))
+        p.end()
+
+    def event(self, a0: QEvent | None) -> bool:
+        # Entrando e uscendo col mouse cambia il filo; muovendosi, la ×.
+        if a0 is not None and a0.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverLeave,
+                                             QEvent.Type.HoverMove):
+            self.update()
+        return super().event(a0)
+
+    def mouseReleaseEvent(self, a0: Any) -> None:
+        if a0 is None or a0.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.stato != "vuoto" and self._zona_togli().contains(a0.position()):
+            self.tolti.emit()
+            return
+        self.scegli.emit()
+
+    def dragEnterEvent(self, a0: QDragEnterEvent | None) -> None:
+        mime = a0.mimeData() if a0 is not None else None
+        if a0 is not None and mime is not None and mime.hasUrls():
+            a0.acceptProposedAction()
+            self._sopra = True
+            self.update()
+
+    def dragLeaveEvent(self, a0: Any) -> None:
+        self._sopra = False
+        self.update()
+
+    def dropEvent(self, a0: QDropEvent | None) -> None:
+        self._sopra = False
+        self.update()
+        mime = a0.mimeData() if a0 is not None else None
+        percorsi = [u.toLocalFile() for u in (mime.urls() if mime is not None else []) if u.isLocalFile()]
+        if percorsi:
+            self.lasciati.emit(percorsi)
+
+
 class PannelloChat(Veil):
     """La chat di lato: la stessa di sotto, portata qui dentro.
 
@@ -1808,6 +1950,7 @@ class MainWindow(QMainWindow):
     _wake_sig       = pyqtSignal()
     _volto_sig      = pyqtSignal(bool)
     _desktop_sig    = pyqtSignal(bool, str)
+    _allegati_sig   = pyqtSignal(str, list, str)
 
     # Etichette di stato: come V.O.I.D. si presenta all'utente.
     # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
@@ -1877,6 +2020,11 @@ class MainWindow(QMainWindow):
         # Chi accende e spegne la modalità umana: il tasto F3 e il comando
         # scritto passano da qui, la voce passa dal tool human_mode.
         self.on_human_mode = None
+        # I file allegati nel riquadro in basso a sinistra: VoidLive li fa
+        # leggere (actions/allegati.py). Una lista di percorsi; e il clic
+        # sulla × che li toglie.
+        self.on_allegati = None
+        self.on_allegati_tolti = None
 
         self._muted = False
         self._state = "LISTENING"
@@ -1920,11 +2068,6 @@ class MainWindow(QMainWindow):
 
         self._log = Registro(root)
 
-        self._file_hint = QLabel("", root)
-        self._file_hint.setFont(mono(9, QFont.Weight.Light))
-        self._file_hint.setStyleSheet("color: rgba(255,255,255,97);")
-        self._file_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
         # --- monitor di sistema ---------------------------------------
         self._left_panel = self._build_left_panel(root)
 
@@ -1961,6 +2104,18 @@ class MainWindow(QMainWindow):
         self._desktop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._desktop_btn.setStyleSheet(self._stile_tasto_remoto(False))
         self._desktop_btn.clicked.connect(self._crea_collegamento)
+
+        # --- allegati -------------------------------------------------
+        # Sopra il tasto del remoto: si clicca per scegliere i file, o ce li
+        # si trascina (vanno bene anche in un punto qualunque della
+        # finestra). Prima c'era solo il trascinamento sulla finestra, che
+        # nessuno sapeva, e un nome in mezzo allo schermo; e V.O.I.D. non ne
+        # sapeva niente finche' non glielo si diceva.
+        self._riquadro_allegati = RiquadroAllegati(root)
+        self._riquadro_allegati.scegli.connect(self._scegli_allegati)
+        self._riquadro_allegati.lasciati.connect(self._allega)
+        self._riquadro_allegati.tolti.connect(self._togli_allegati)
+        self._riquadro_allegati.mostra("vuoto")
 
         # --- chat di lato ---------------------------------------------
         # Prima dei riquadri: il controllo remoto e il primo setup, che
@@ -2005,6 +2160,7 @@ class MainWindow(QMainWindow):
         self._wake_sig.connect(self._su_richiamo)
         self._volto_sig.connect(self._mostra_volto)
         self._desktop_sig.connect(self._segna_desktop)
+        self._allegati_sig.connect(self._riquadro_allegati.mostra)
         # C'e' gia' il collegamento? Si guarda in un thread: leggerlo passa
         # da COM, e il primo Dispatch non deve fermare la prima schermata.
         self._guarda_collegamento(crea=False)
@@ -2063,7 +2219,7 @@ class MainWindow(QMainWindow):
         self._status.setFont(mono(max(7, int(8 * k)),
                                   QFont.Weight.Normal, 3.4 * k))
         self._log.riscala(k)
-        self._file_hint.setFont(mono(max(7, int(9 * k)), QFont.Weight.Light))
+        self._riquadro_allegati.riscala(k)
         self._remote_btn.setFont(mono(max(7, int(8 * k)),
                                       QFont.Weight.Normal, 2.2 * k))
         self._desktop_btn.setFont(mono(max(7, int(8 * k)),
@@ -2103,8 +2259,8 @@ class MainWindow(QMainWindow):
         # finisce sopra il prompt: sta al posto della massa, non al posto
         # dell'interfaccia. Dentro questo riquadro si dimensiona da solo.
         #
-        # Il fondo e' legato alla prima riga della colonna in basso
-        # (_layout_bottom, file_hint a 0.685), non scelto a parte: prima
+        # Il fondo e' legato alla colonna in basso (_layout_bottom: il
+        # prompt comincia a 0.72), non scelto a parte: prima
         # arrivava a 0.74 e il riquadro, che e' opaco, copriva il prompt.
         # Il busto e' tagliato proprio sul bordo basso del riquadro, quindi
         # anche i punti della dissolvenza finivano sopra la chat.
@@ -2119,12 +2275,13 @@ class MainWindow(QMainWindow):
         # Prima della colonna in basso, che si misura sulla loro larghezza.
         self._metti_tasto_remoto(w, h)
         self._metti_tasto_desktop(w, h)
+        self._metti_allegati()
 
-        # Anteprima camera a sinistra, appoggiata sopra il tasto del
-        # controllo remoto: l'angolo in basso a sinistra e' suo, e quello
-        # in basso a destra e' del riquadro dei contenuti.
+        # Anteprima camera a sinistra, appoggiata sopra il riquadro degli
+        # allegati: l'angolo in basso a sinistra e' suo, e quello in basso
+        # a destra e' del riquadro dei contenuti.
         margine = int(22 * k)
-        self._cam.setGeometry(margine, self._remote_btn.y() - int(10 * k) - int(180 * k),
+        self._cam.setGeometry(margine, self._riquadro_allegati.y() - int(10 * k) - int(180 * k),
                               int(240 * k), int(180 * k))
 
         # Chat di lato, il suo tasto e il riquadro dei contenuti, che si
@@ -2150,6 +2307,22 @@ class MainWindow(QMainWindow):
               .horizontalAdvance(self._remote_btn.text()) + int(28 * k))
         bh = int(26 * k)
         self._remote_btn.setGeometry(margine, h - bh - margine, bw, bh)
+
+    def _metti_allegati(self) -> None:
+        """Il riquadro degli allegati, appoggiato sopra il tasto del remoto.
+
+        Largo quanto il tasto quando dice CONTROLLO REMOTO, allineato a lui;
+        e' anche dentro la riserva che la chat lascia da quella parte
+        (_layout_bottom), quindi il registro non gli passa mai sotto. Non
+        segue il tasto quando diventa SCOLLEGA REMOTO, piu' stretto: un
+        riquadro che cambia misura da solo sembra un guasto.
+        """
+        k = self._k
+        margine = int(22 * k)
+        aw = (QFontMetrics(self._remote_btn.font()).horizontalAdvance(self.TASTO_REMOTO[False])
+              + int(28 * k))
+        ah = int(44 * k)
+        self._riquadro_allegati.setGeometry(margine, self._remote_btn.y() - int(10 * k) - ah, aw, ah)
 
     def _metti_tasto_desktop(self, w: int | None = None, h: int | None = None) -> None:
         """Nell'angolo in basso a destra, come il remoto in quello a sinistra.
@@ -2293,7 +2466,6 @@ class MainWindow(QMainWindow):
         if self._content_veil.isVisible():
             libero = max(280, self._content_veil.x() - 30)
 
-        self._file_hint.setGeometry(0, int(h * 0.685), libero, int(16 * k))
         self._status.setGeometry(0, int(h * 0.78), libero, int(14 * k))
         if self._chat_di_lato:
             return              # registro e prompt li dispone il pannello
@@ -2381,8 +2553,7 @@ class MainWindow(QMainWindow):
             # sopra di lui. Il riquadro ormai non tocca più la colonna in
             # basso, ma una finestra ridimensionata a metà apertura non
             # deve poter nascondere il prompt nemmeno per un fotogramma.
-            for sopra in (self._left_panel, self._file_hint, self._prompt,
-                          self._status, self._log):
+            for sopra in (self._left_panel, self._prompt, self._status, self._log):
                 sopra.raise_()
             # Per ultimi la chat di lato e il suo tasto: il volto e' largo
             # quanto la finestra, e le scritte in basso (etichette piene
@@ -2718,19 +2889,51 @@ class MainWindow(QMainWindow):
             a0.acceptProposedAction()
 
     def dropEvent(self, a0: QDropEvent | None) -> None:
+        # Trascinati in un punto qualunque della finestra: come nel riquadro.
         mime = a0.mimeData() if a0 is not None else None
-        urls = mime.urls() if mime is not None else []
-        if not urls:
-            return
-        path = urls[0].toLocalFile()
-        if Path(path).is_file():
-            self._current_file = path
-            self._file_hint.setText(f"⌸  {Path(path).name}")
-            self._append_log(f"SYS: File pronto — {Path(path).name}")
-            self._mesh.surge()
+        percorsi = [u.toLocalFile() for u in (mime.urls() if mime is not None else []) if u.isLocalFile()]
+        if percorsi:
+            self._allega(percorsi)
 
     def current_file(self) -> str | None:
         return self._current_file
+
+    # Cosa offre la finestra di scelta: prima quello che V.O.I.D. sa leggere.
+    FILTRO_ALLEGATI = ("File che V.O.I.D. sa leggere (*.pdf *.png *.jpg *.jpeg *.webp *.heic *.gif *.bmp "
+                       "*.docx *.pptx *.xlsx *.txt *.md *.csv *.json *.py *.mp3 *.wav *.m4a *.mp4 *.mov);;"
+                       "Tutti i file (*)")
+
+    def _scegli_allegati(self) -> None:
+        percorsi, _ = QFileDialog.getOpenFileNames(self, "Allega a V.O.I.D.", str(Path.home()),
+                                                   self.FILTRO_ALLEGATI)
+        if percorsi:
+            self._allega(percorsi)
+
+    def _allega(self, percorsi: list[str]) -> None:
+        """File scelti o trascinati: al riquadro e a VoidLive, che li fa leggere."""
+        # Trascinati arrivano come "C:/Users/...": nel registro e a V.O.I.D.
+        # si scrivono come li scrive Windows.
+        file = [str(Path(p)) for p in percorsi if Path(p).is_file()]
+        if not file:
+            self._append_log("SYS: Si allegano solo file, non cartelle.")
+            return
+        # file_processor (convertire, ridimensionare) lo cerca ancora qui.
+        self._current_file = file[0]
+        nomi = [Path(p).name for p in file]
+        self._append_log("SYS: Allegato — " + ", ".join(nomi))
+        self._mesh.surge()
+        if not callable(self.on_allegati):
+            self._riquadro_allegati.mostra("errore", nomi, "V.O.I.D. non è ancora pronto.")
+            return
+        self._riquadro_allegati.mostra("analisi", nomi)
+        self.on_allegati(file)
+
+    def _togli_allegati(self) -> None:
+        self._current_file = None
+        self._riquadro_allegati.mostra("vuoto")
+        self._append_log("SYS: Allegati tolti.")
+        if callable(self.on_allegati_tolti):
+            self.on_allegati_tolti()
 
     # ------------------------------------------------------------ setup
 
@@ -2849,6 +3052,22 @@ class VoidUI:
     def on_human_mode(self, cb):
         self._win.on_human_mode = cb
 
+    @property
+    def on_allegati(self):
+        return self._win.on_allegati
+
+    @on_allegati.setter
+    def on_allegati(self, cb):
+        self._win.on_allegati = cb
+
+    @property
+    def on_allegati_tolti(self):
+        return self._win.on_allegati_tolti
+
+    @on_allegati_tolti.setter
+    def on_allegati_tolti(self, cb):
+        self._win.on_allegati_tolti = cb
+
     # --- metodi thread-safe -----------------------------------------
 
     def notify_phone_connected(self) -> None:
@@ -2875,6 +3094,10 @@ class VoidUI:
 
     def write_log(self, text: str):
         self._win._log_sig.emit(text)
+
+    def stato_allegati(self, stato: str, nomi: list[str] | None = None, perche: str = "") -> None:
+        """Thread-safe: cosa dice il riquadro degli allegati (vuoto, analisi, pronto, errore)."""
+        self._win._allegati_sig.emit(stato, list(nomi or []), perche)
 
     def wait_for_api_key(self):
         while not self._win._ready:

@@ -200,7 +200,7 @@ win._content_veil.show_content("PROVA", "contenuto")
 app.processEvents()
 r = win._content_veil.geometry()
 for nome, wdg in (("prompt", win._prompt), ("stato", win._status),
-                  ("log", win._log), ("nome file", win._file_hint)):
+                  ("log", win._log), ("allegati", win._riquadro_allegati)):
     check(f"il riquadro non copre {nome}", not r.intersects(wdg.geometry()),
           f"({wdg.geometry().right()} vs {r.left()})")
 
