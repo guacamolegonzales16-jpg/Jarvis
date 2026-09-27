@@ -470,6 +470,25 @@ def get_file_info(path: str, name: str = "") -> str:
     except Exception as e:
         return f"Non riesco a leggere le informazioni del file: {e}"
 
+def open_file(params: dict) -> str:
+    """Apre un file o una cartella col suo programma (vedi actions/apri_file.py).
+
+    `path` puo' essere il percorso intero, una cartella nota piu' il nome
+    ("documents/V.O.I.D. Compiti/...") o il solo nome del file; `name`, se
+    c'e', si aggiunge a `path`. La risposta comincia con "NON L'HO APERTO"
+    quando non si apre, perche' il modello non dica il contrario.
+    """
+    from actions.apri_file import ApriError, apri
+
+    cartella = str(params.get("path") or "").strip()
+    nome = str(params.get("name") or "").strip()
+    richiesta = f"{cartella}/{nome}" if cartella and nome else (cartella or nome)
+    try:
+        return apri(richiesta)
+    except ApriError as e:
+        return f"NON L'HO APERTO: {str(e).rstrip('.')}."
+
+
 def file_controller(
     parameters: dict | None = None,
     response=None,
@@ -485,6 +504,9 @@ def file_controller(
         player.write_log(f"[file] {action} {name or path}")
 
     try:
+        if action in ("open", "apri"):
+            return open_file(params)
+
         if action == "list":
             return list_files(path)
 

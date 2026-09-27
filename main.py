@@ -543,7 +543,8 @@ TOOL_DECLARATIONS = [
         "description": (
             "Opens any application on the computer. Use whenever the user asks to "
             "open, launch, or start any app, website, or program. Always call this "
-            "tool — never just say you opened it."
+            "tool — never just say you opened it. Not for a file or a folder "
+            "(\"apri il PDF dei compiti\"): that is file_controller with action='open'."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1772,12 +1773,19 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "file_controller",
-        "description": "Manages files and folders: list, create, delete, move, copy, rename, read, write, find, disk usage.",
+        "description": (
+            "Manages files and folders: open, list, create, delete, move, copy, rename, read, write, find, "
+            "disk usage. 'open' shows a file or a folder to the user with its program (PDF, Word, images, "
+            "videos, folders): \"apri il file dei compiti\", \"aprimi il PDF\", \"apri la cartella dei "
+            "compiti\". The files you made yourself (homework, study notes, simulated tests) are found by "
+            "their name alone, e.g. path='2026-09-28 Latino.pdf'. Never say you cannot open a file without "
+            "calling this first; if the answer starts with NON L'HO APERTO, it is not open."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
-                "path":        {"type": "STRING", "description": "File/folder path or shortcut: desktop, downloads, documents, home"},
+                "action":      {"type": "STRING", "description": "open | list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
+                "path":        {"type": "STRING", "description": "File/folder path or shortcut: desktop, downloads, documents, home. For 'open': the full path, or just the file name"},
                 "destination": {"type": "STRING", "description": "Destination path for move/copy"},
                 "new_name":    {"type": "STRING", "description": "New name for rename"},
                 "content":     {"type": "STRING", "description": "Content for create_file/write"},
@@ -2873,6 +2881,9 @@ class VoidLive:
         "studio_libro": "schermo",
         "browser_control": "schermo",
         "tiktok_control": "schermo",
+        # 'open' mette una finestra nuova davanti: mentre i compiti
+        # sfogliano il libro, coprirebbe la pagina da fotografare.
+        "file_controller": "schermo",
         # Gli appunti sono uno solo per tutto Windows: due tool che li
         # usano insieme si sovrascrivono a vicenda.
         "leggi_appunti": "appunti",

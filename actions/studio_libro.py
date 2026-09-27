@@ -612,17 +612,17 @@ def esegui(prep: Preparato, avanzamento: Callable[[str], None] | None = None) ->
         lettore = Lettore(prep.materia, prep.motore, libro=prep.libro, avvisa=avanzamento)
         percorso, ap = studia(prep.pagine, prep.materia, prep.motore, lettore.pagina,
                               prep.consegna, prep.domanda, prep.giorno, avanzamento=avanzamento)
-        apri_file(percorso)
+        aperto = apri_file(percorso)
     except (StudioError, LettoreError, RiassuntoError, CompitiError) as e:
         # RiassuntoError comprende i modelli pieni e la quota finita: il
         # messaggio dice gia' quale dei due, e quando riprovare.
         return f"Non sono riuscito a fare il riassunto di {prep.materia}: {str(e).rstrip('.')}."
     finally:
         _in_corso.release()
-    return testo_per_la_voce(ap, percorso)
+    return testo_per_la_voce(ap, percorso, aperto)
 
 
-def testo_per_la_voce(ap: Appunti, percorso: Path) -> str:
+def testo_per_la_voce(ap: Appunti, percorso: Path, aperto: bool = True) -> str:
     """Quello che V.O.I.D. riceve: abbastanza per spiegare e rispondere dopo."""
     pezzi = [f"Appunti di {ap.materia}, pagine {_intervalli(ap.pagine)}: {ap.titolo}.",
              f"RIASSUNTO: {ap.riassunto}"]
@@ -635,7 +635,8 @@ def testo_per_la_voce(ap: Appunti, percorso: Path) -> str:
         pezzi.append(f"APPROFONDIMENTO — {a['argomento']}: {a['spiegazione']}")
     if ap.mancanti:
         pezzi.append(f"Pagine non lette: {_intervalli(ap.mancanti)}.")
-    pezzi.append(f"File: {percorso.name}, nella cartella Documenti\\{CARTELLA}. L'ho aperto.")
+    pezzi.append(f"File: {percorso.name}, nella cartella Documenti\\{CARTELLA}. "
+                 + ("L'ho aperto." if aperto else "NON l'ho aperto: su questo computer non c'è un programma per i Word."))
     # Tutto, fino a un tetto largo: e' il materiale da cui V.O.I.D. spiega a
     # voce e risponde alle domande dopo, e spiegazioni tagliate a meta'
     # sarebbero il contrario di quello che si e' chiesto.

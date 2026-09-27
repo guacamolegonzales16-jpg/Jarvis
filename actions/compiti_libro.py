@@ -1772,11 +1772,18 @@ def _passaggi_detti(fatti: list[Esercizio]) -> str:
     return detto
 
 
-def apri_file(percorso: Path) -> None:
+def apri_file(percorso: Path) -> bool:
+    """Apre il file se c'e' un programma per lui; True se si e' aperto.
+
+    Passa da actions/apri_file: con os.startfile diretto, un .docx su un
+    computer senza Word faceva comparire "Scegli un'app" davanti a tutto.
+    """
+    from actions.apri_file import ApriError, apri_percorso
     try:
-        os.startfile(str(percorso))  # type: ignore[attr-defined]
-    except (OSError, AttributeError):
-        pass
+        apri_percorso(percorso)
+    except (ApriError, OSError):
+        return False
+    return True
 
 
 # ══════════════════════════════════════════════════════════════════════
