@@ -5396,6 +5396,8 @@ def main():
     except Exception as e:
         print(f"[VOID] ⚠️  Segreti non spostati in .env ({e}): restano dove sono e funzionano lo stesso")
     ui = VoidUI("face.png")
+    # Le parti dell'HUD tolte o rimesse dall'ingranaggio in alto a destra.
+    ui.carica_interfaccia()
     vivo: list[VoidLive] = []
 
     def runner():

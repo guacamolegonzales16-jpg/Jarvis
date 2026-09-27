@@ -14,6 +14,10 @@ Composizione:
   - a destra, a meta' altezza, un tasto quadrato che fa scendere a
     tendina la chat di lato (PannelloChat): registro e prompt lasciano il
     fondo e ci entrano, e ci tornano quando si richiude;
+  - in alto a destra l'ingranaggio delle impostazioni: il suo menu
+    (MenuImpostazioni) ha gli indici, per ora INTERFACCIA, che toglie e
+    rimette sfera, statistiche, allegati, i due tasti degli angoli e il
+    tasto della chat;
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
@@ -27,6 +31,7 @@ Comandi:      /remote  /mute  /clear  /umano
 
 from __future__ import annotations
 
+import math
 import platform
 import sys
 import textwrap
@@ -41,6 +46,7 @@ import numpy as np
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
+    QObject,
     QPointF,
     QRect,
     QRectF,
@@ -61,6 +67,7 @@ from PyQt6.QtGui import (
     QImage,
     QKeyEvent,
     QKeySequence,
+    QMouseEvent,
     QPainter,
     QPaintEvent,
     QPen,
@@ -1328,6 +1335,10 @@ class EspansioneRemota(QWidget):
         self._tasto = tasto
         self._velo = velo
         self._collegato = collegato
+        # Il tasto tolto dalle impostazioni: F2 apre lo stesso il riquadro
+        # (dal suo angolo), ma alla fine il tasto non si rimette, e mentre
+        # la cornice vola via al suo posto non si ridisegna.
+        self.tasto_spento = False
         self._m = 0.0             # cornice: 0 sul tasto, 1 sul riquadro
         self._q = 0.0             # contenuto: 0 spento, 1 acceso
         self._apre = False
@@ -1455,7 +1466,8 @@ class EspansioneRemota(QWidget):
         self._tasto.hide()
 
     def _esci(self) -> None:
-        self._tasto.show()
+        if not self.tasto_spento:
+            self._tasto.show()
         self.hide()
         self._partenza = None
         self._foto = QPixmap()
@@ -1510,7 +1522,7 @@ class EspansioneRemota(QWidget):
         # 1. Il tasto di adesso, al suo posto, mentre la cornice se ne va (e
         #    che sparisce mentre torna, prima che ci si posi sopra).
         g = _morbido(0.35, 0.95, m)
-        if g > 0.0:
+        if g > 0.0 and not self.tasto_spento:
             rt, testo, font, a_testo, a_filo = ora
             _filo(p, rt, a_filo * g)
             p.setFont(font)
@@ -1862,6 +1874,489 @@ class PannelloChat(Veil):
         p.end()
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  Le impostazioni: l'ingranaggio in alto a destra e il suo menu
+# ══════════════════════════════════════════════════════════════════════
+
+# Le parti dell'HUD che l'indice INTERFACCIA toglie e rimette, nell'ordine
+# del menu: la chiave con cui si salvano in api_keys.json, e il nome.
+PARTI_INTERFACCIA = (
+    ("sfera", "SFERA"),
+    ("statistiche", "STATISTICHE"),
+    ("allegati", "CARICA FILE"),
+    ("remoto", "CONTROLLO REMOTO"),
+    ("collegamento", "COLLEGAMENTO SUL DESKTOP"),
+    ("chat", "CHAT"),
+)
+
+# Gli indici del menu, per ora uno solo. Un indice nuovo e' una voce qui e
+# le sue righe in MenuImpostazioni._righe().
+INDICI_IMPOSTAZIONI = (("interfaccia", "INTERFACCIA"),)
+
+
+def leggi_interfaccia() -> dict[str, bool]:
+    """Le parti dell'HUD accese e spente, come le ha lasciate l'utente.
+
+    Stanno in api_keys.json sotto "interfaccia". Una parte che manca, o
+    che non vale proprio false, e' accesa: una voce scritta male non deve
+    far sparire un pezzo dell'HUD senza che l'utente l'abbia chiesto.
+    """
+    try:
+        from config import get_config
+        salvate = get_config().get("interfaccia")
+    except Exception:
+        salvate = None
+    if not isinstance(salvate, dict):
+        salvate = {}
+    return {chiave: salvate.get(chiave) is not False for chiave, _ in PARTI_INTERFACCIA}
+
+
+# L'ultima scelta ancora da scrivere, e chi la scrive. Vedi salva_interfaccia.
+_interfaccia_da_scrivere: dict[str, bool] | None = None
+_lucchetto_interfaccia = threading.Lock()
+
+
+def salva_interfaccia(valori: dict[str, bool]) -> threading.Thread:
+    """Scrive le parti accese e spente in api_keys.json, in un thread.
+
+    Non nel ciclo di Qt: la scrittura e' atomica, con fsync, e al clic
+    l'interruttore deve scattare subito. Con due clic svelti partono due
+    thread, e l'ordine in cui arrivano al disco non e' detto: quindi ognuno
+    scrive l'ULTIMA scelta, non quella del suo clic, e tenendo il lucchetto
+    per tutta la scrittura. Chi arriva dopo e la trova gia' scritta non fa
+    niente. Restituisce il thread, per chi deve aspettarlo (le prove).
+    """
+    global _interfaccia_da_scrivere
+    with _lucchetto_interfaccia:
+        _interfaccia_da_scrivere = {chiave: bool(valori.get(chiave, True)) for chiave, _ in PARTI_INTERFACCIA}
+    lavoro = threading.Thread(target=_scrivi_interfaccia, name="salva-interfaccia", daemon=True)
+    lavoro.start()
+    return lavoro
+
+
+def _scrivi_interfaccia() -> None:
+    global _interfaccia_da_scrivere
+    with _lucchetto_interfaccia:
+        voluti, _interfaccia_da_scrivere = _interfaccia_da_scrivere, None
+        if voluti is None:
+            return
+        try:
+            from config import salva_impostazioni
+            salva_impostazioni({"interfaccia": voluti})
+        except Exception as e:
+            print(f"[UI] ⚠️  Impostazioni dell'interfaccia non salvate: {e}")
+
+
+class TastoImpostazioni(QPushButton):
+    """L'ingranaggio in alto a destra: apre e chiude il menu delle impostazioni.
+
+    Della famiglia del tasto della chat, che gli sta sotto sulla stessa
+    colonna: stesso quadrato, stesso filo, disegnato a mano allo stesso
+    modo. Mentre il menu scende l'ingranaggio gira di un dente (`giro`, in
+    gradi, lo tiene la finestra): con sei denti sessanta gradi lo lasciano
+    identico a prima, e chiudendo torna indietro.
+    """
+
+    DENTI = 6
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        # Come gli altri tasti: cliccarlo non toglie il cursore al prompt.
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setToolTip("Impostazioni")
+        self.giro = 0.0
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        p = QPainter(self)
+        r = QRectF(self.rect())
+        testo, filo = (TASTO_REMOTO_SOPRA if self.underMouse()
+                       else TASTO_REMOTO_ALFA[self.isChecked()])
+        p.fillRect(r, C.VOID)
+        if self.isDown():
+            p.fillRect(r, QColor(255, 255, 255, 20))
+        _filo(p, r, filo / 255)
+
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        penna = QPen(_bianco(testo / 255))
+        penna.setWidthF(1.0)
+        penna.setCosmetic(True)
+        p.setPen(penna)
+        s = r.width()
+        p.translate(s / 2.0, s / 2.0)
+        p.rotate(self.giro)
+        # La corona: per ogni dente la base larga sul cerchio di dentro e la
+        # cima piu' stretta su quello di fuori, come si ricava da una ruota.
+        fuori, dentro = s * 0.32, s * 0.22
+        passo = 360.0 / self.DENTI
+        punti = []
+        for i in range(self.DENTI):
+            a = i * passo
+            for gradi, raggio in ((a - 17, dentro), (a - 9, fuori), (a + 9, fuori), (a + 17, dentro)):
+                rad = math.radians(gradi)
+                punti.append(QPointF(raggio * math.cos(rad), raggio * math.sin(rad)))
+        p.drawPolygon(QPolygonF(punti))
+        p.drawEllipse(QPointF(0.0, 0.0), s * 0.09, s * 0.09)
+        p.end()
+
+
+class MenuImpostazioni(QWidget):
+    """Il menu che scende dall'ingranaggio: gli indici, e dentro ognuno le sue voci.
+
+    Per ora l'indice e' uno, INTERFACCIA: le sei parti dell'HUD, ognuna con
+    il suo interruttore ovale che la toglie e la rimette. Tutta la riga e'
+    cliccabile, non solo l'interruttore: e' largo trenta pixel.
+
+    Disegnato a mano come il riquadro degli allegati, con il filo e il nero
+    degli altri riquadri. Scende dall'alto come la chat di lato (stessa
+    curva), si apre sempre dagli indici, e cambiando pagina si allunga o si
+    accorcia invece di saltare. Cosa accendere lo decide la finestra
+    (MainWindow.mostra_parte): qui si mostra lo stato e si dice cosa e'
+    stato cliccato.
+    """
+
+    cambiata = pyqtSignal(str, bool)     # una parte dell'interfaccia, accesa o spenta
+    scorre = pyqtSignal(float)           # quanto e' aperto, da 0 a 1: l'ingranaggio gira con lui
+
+    APRI_MS = 240
+    CHIUDI_MS = 180
+    PAGINA_MS = 200
+    POMELLO_MS = 140          # l'interruttore che scatta da una parte all'altra
+    APRI = _curva(0.05, 0.7, 0.1, 1.0)
+    CHIUDI = _curva(0.3, 0.0, 0.8, 0.15)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setMouseTracking(True)
+        self._k = 1.0
+        self.pagina = ""                  # "" sono gli indici; se no, l'indice aperto
+        self.valori = {chiave: True for chiave, _ in PARTI_INTERFACCIA}
+        # Dove sta disegnato il pomello di ogni interruttore: 0 a sinistra
+        # (spento), 1 a destra (acceso). Insegue `valori`.
+        self._pomelli = {chiave: 1.0 for chiave, _ in PARTI_INTERFACCIA}
+        self._sopra = -1                  # la riga sotto il mouse: 0 la testata, -1 nessuna
+        self._ancora: tuple[int, int] | None = None   # l'angolo in alto a destra
+        self._largo = 0
+        self._m = 0.0                     # 0 chiuso, 1 aperto
+        self._verso = 0.0                 # dove sta andando _m
+        self._alto_pagina = 0.0
+
+        self._apertura = QVariantAnimation(self)
+        self._apertura.valueChanged.connect(self._su_apertura)
+        self._apertura.finished.connect(self._fine_apertura)
+        self._allunga = QVariantAnimation(self)
+        self._allunga.valueChanged.connect(self._su_allunga)
+        self._corsa = QTimer(self)
+        self._corsa.setInterval(16)
+        self._corsa.timeout.connect(self._muovi_pomelli)
+        self._ultimo = 0.0
+        self.riscala(1.0)
+        self.hide()
+
+    # ---------------------------------------------------------------- API
+
+    @property
+    def aperto(self) -> bool:
+        """Aperto, o si sta aprendo."""
+        return self._verso > 0.0
+
+    def riscala(self, k: float) -> None:
+        self._k = k
+        self._font_titolo = mono(max(7, int(9 * k)), QFont.Weight.Normal, 2.4 * k)
+        self._font_riga = mono(max(7, int(8 * k)), QFont.Weight.Normal, 2.2 * k)
+        margine, _, _, _ = self._misure()
+        # Largo quanto serve alla voce piu' lunga di TUTTE le pagine: un
+        # menu che cambia larghezza fra una pagina e l'altra sembra un altro.
+        fm = QFontMetricsF(self._font_riga)
+        voci = max(fm.horizontalAdvance(nome) for _, nome in PARTI_INTERFACCIA + INDICI_IMPOSTAZIONI)
+        titolo = QFontMetricsF(self._font_titolo).horizontalAdvance("IMPOSTAZIONI")
+        self._largo = round(max(voci + 18 * k + self._interruttore_largo(), titolo + 30 * k,
+                                220 * k) + 2 * margine)
+        self._allunga.stop()
+        self._alto_pagina = self._alto_di(self.pagina)
+        self._metti()
+
+    def ancora(self, destra: int, cima: int) -> None:
+        """Dove si appende: il suo angolo in alto a destra."""
+        self._ancora = (destra, cima)
+        self._metti()
+
+    def segna(self, chiave: str, acceso: bool) -> None:
+        """Lo stato di una parte deciso da fuori: il pomello salta, non scorre."""
+        if chiave in self.valori and self.valori[chiave] != acceso:
+            self.valori[chiave] = acceso
+            self._pomelli[chiave] = 1.0 if acceso else 0.0
+            self.update()
+
+    def apri(self) -> None:
+        if self._verso == 1.0:
+            return
+        if self._m <= 0.0:
+            # Chiuso del tutto: si riparte dagli indici. A meta' chiusura
+            # invece si torna indietro da dov'e', con la pagina che c'era.
+            self.pagina = ""
+            self._allunga.stop()
+            self._alto_pagina = self._alto_di("")
+        self._verso = 1.0
+        self.show()
+        self.raise_()
+        self._anima(1.0, self.APRI_MS, self.APRI)
+
+    def chiudi(self) -> None:
+        if self._verso == 0.0:
+            return
+        self._verso = 0.0
+        self._anima(0.0, self.CHIUDI_MS, self.CHIUDI)
+
+    def apri_pagina(self, pagina: str) -> None:
+        """Da un indice alle sue voci, o ("") di nuovo agli indici."""
+        self.pagina = pagina
+        self._allunga.stop()
+        self._allunga.setStartValue(float(self._alto_pagina))
+        self._allunga.setEndValue(float(self._alto_di(pagina)))
+        self._allunga.setDuration(self.PAGINA_MS)
+        self._allunga.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutCubic))
+        self._allunga.start()
+        # Sotto il mouse adesso c'e' un'altra riga.
+        self._segna_sopra(self._riga_a(self.mapFromGlobal(QCursor.pos()).y()) if self.underMouse() else -1)
+        self.update()
+
+    def cambia(self, chiave: str) -> None:
+        """Il clic su una parte: l'interruttore scatta, e la finestra lo sa."""
+        acceso = not self.valori[chiave]
+        self.valori[chiave] = acceso
+        self._ultimo = time.monotonic()
+        self._corsa.start()
+        self.cambiata.emit(chiave, acceso)
+
+    # ------------------------------------------------------------- misure
+
+    def _misure(self) -> tuple[float, float, float, float]:
+        """Margine ai lati, altezza della testata, di una riga, e il vuoto
+        sopra e sotto le righe."""
+        k = self._k
+        return 14 * k, 34 * k, 30 * k, 6 * k
+
+    def _interruttore_largo(self) -> float:
+        return 28 * self._k
+
+    def _righe(self, pagina: str | None = None) -> list[tuple[str, str, str]]:
+        """(tipo, chiave, nome) delle righe di una pagina."""
+        pagina = self.pagina if pagina is None else pagina
+        if pagina == "interfaccia":
+            return [("parte", chiave, nome) for chiave, nome in PARTI_INTERFACCIA]
+        return [("indice", chiave, nome) for chiave, nome in INDICI_IMPOSTAZIONI]
+
+    def _alto_di(self, pagina: str) -> float:
+        _, testata, riga, vuoto = self._misure()
+        return testata + 2 * vuoto + len(self._righe(pagina)) * riga
+
+    def _riga_rect(self, i: int) -> QRectF:
+        """La riga i (da 0), in coordinate del menu."""
+        _, testata, riga, vuoto = self._misure()
+        return QRectF(1, testata + vuoto + i * riga, self.width() - 2, riga)
+
+    def _riga_a(self, y: float) -> int:
+        """Cosa c'e' all'altezza y: 0 la testata, 1.. le righe, -1 niente."""
+        _, testata, riga, vuoto = self._misure()
+        if y < 0:
+            return -1
+        if y < testata:
+            return 0
+        i = math.floor((y - testata - vuoto) / riga)
+        return i + 1 if 0 <= i < len(self._righe()) else -1
+
+    def zona_riga(self, i: int) -> QRectF:
+        """Per le prove: la riga i (da 0) della pagina aperta."""
+        return self._riga_rect(i)
+
+    def zona_interruttore(self, i: int) -> QRectF:
+        """L'interruttore della riga i, in coordinate del menu."""
+        rr = self._riga_rect(i)
+        margine, _, _, _ = self._misure()
+        w, h = self._interruttore_largo(), 14 * self._k
+        return QRectF(rr.right() - margine - w + 1, rr.center().y() - h / 2, w, h)
+
+    # -------------------------------------------------------------- tempo
+
+    def _anima(self, verso: float, ms: int, curva: QEasingCurve) -> None:
+        self._apertura.stop()     # stop() non emette finished
+        if abs(verso - self._m) < 1e-6:
+            self._fine_apertura()
+            return
+        self._apertura.setStartValue(float(self._m))
+        self._apertura.setEndValue(verso)
+        # Da meta' strada ci vuole meno: la velocita' resta quella.
+        self._apertura.setDuration(max(1, int(ms * max(0.3, abs(verso - self._m)))))
+        self._apertura.setEasingCurve(curva)
+        self._apertura.start()
+
+    def _su_apertura(self, valore: Any) -> None:
+        self._m = float(valore)
+        self._metti()
+        self.scorre.emit(self._m)
+
+    def _fine_apertura(self) -> None:
+        if self._verso == 0.0 and self._m <= 0.0:
+            self._sopra = -1
+            self.hide()
+
+    def _su_allunga(self, valore: Any) -> None:
+        self._alto_pagina = float(valore)
+        self._metti()
+
+    def _muovi_pomelli(self) -> None:
+        """I pomelli verso il loro lato, a velocita' costante nel tempo."""
+        ora = time.monotonic()
+        passo = (ora - self._ultimo) * 1000.0 / self.POMELLO_MS
+        self._ultimo = ora
+        fermi = True
+        for chiave, t in self._pomelli.items():
+            voluto = 1.0 if self.valori[chiave] else 0.0
+            if t != voluto:
+                t = min(voluto, t + passo) if voluto > t else max(voluto, t - passo)
+                self._pomelli[chiave] = t
+                fermi = fermi and t == voluto
+        if fermi:
+            self._corsa.stop()
+        self.update()
+
+    def _metti(self) -> None:
+        if self._ancora is None:
+            return
+        destra, cima = self._ancora
+        alto = max(1, round(self._m * self._alto_pagina))
+        self.setGeometry(destra - self._largo, cima, self._largo, alto)
+        self.update()
+
+    # ------------------------------------------------------------- disegno
+
+    def paintEvent(self, a0: QPaintEvent | None) -> None:
+        p = QPainter(self)
+        r = QRectF(self.rect())
+        k = self._k
+        margine, testata, _, _ = self._misure()
+        p.fillRect(r, C.VOID)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        # La testata: IMPOSTAZIONI fra gli indici; dentro un indice la
+        # freccia per tornare indietro, e il suo nome.
+        zona = QRectF(margine, 0, r.width() - 2 * margine, testata)
+        if self.pagina:
+            alfa = TASTO_REMOTO_SOPRA[0] if self._sopra == 0 else TASTO_REMOTO_ALFA[True][0]
+            self._freccia(p, QPointF(margine + 3 * k, testata / 2), -1, alfa)
+            zona.adjust(16 * k, 0, 0, 0)
+            nome = dict(INDICI_IMPOSTAZIONI).get(self.pagina, self.pagina.upper())
+        else:
+            alfa, nome = 97, "IMPOSTAZIONI"
+        p.setFont(self._font_titolo)
+        p.setPen(_bianco(alfa / 255))
+        p.drawText(zona, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, nome)
+        p.fillRect(QRectF(margine, testata, r.width() - 2 * margine, 1), C.RULE)
+
+        p.setFont(self._font_riga)
+        for i, (tipo, chiave, nome) in enumerate(self._righe()):
+            rr = self._riga_rect(i)
+            if rr.top() >= r.height():
+                break                 # sotto il bordo della tendina
+            sopra = self._sopra == i + 1
+            if sopra:
+                p.fillRect(rr, QColor(255, 255, 255, 12))
+            if tipo == "parte":
+                t = _morbido(0.0, 1.0, self._pomelli[chiave])
+                alfa = TASTO_REMOTO_SOPRA[0] if sopra else _tra(97, 200, t)
+            else:
+                t = 0.0
+                alfa = TASTO_REMOTO_SOPRA[0] if sopra else TASTO_REMOTO_ALFA[True][0]
+            p.setPen(_bianco(alfa / 255))
+            p.drawText(QRectF(margine, rr.y(), rr.width() - 2 * margine, rr.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, nome)
+            if tipo == "parte":
+                self._interruttore(p, self.zona_interruttore(i), t, sopra)
+            else:
+                self._freccia(p, QPointF(rr.right() - margine - 3 * k, rr.center().y()), +1, alfa)
+
+        # Il filo per ultimo: mentre la tendina scende, il bordo basso e' li'.
+        _filo(p, r, 38 / 255)
+        p.end()
+
+    def _freccia(self, p: QPainter, punta: QPointF, verso: int, alfa: float) -> None:
+        """Una freccia sottile: verso destra (+1) per entrare, sinistra (-1) per tornare."""
+        k = self._k
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        penna = QPen(_bianco(alfa / 255))
+        penna.setWidthF(1.0)
+        penna.setCosmetic(True)
+        p.setPen(penna)
+        dx, dy = 3.5 * k * verso, 5.0 * k
+        p.drawPolyline(QPolygonF([QPointF(punta.x() - dx, punta.y() - dy), punta,
+                                  QPointF(punta.x() - dx, punta.y() + dy)]))
+        p.restore()
+
+    def _interruttore(self, p: QPainter, z: QRectF, t: float, sopra: bool) -> None:
+        """L'interruttore ovale: spento vuoto col pomello a sinistra, acceso
+        pieno col pomello a destra e piu' chiaro. `t` e' dove sta il
+        pomello: mentre scatta anche i colori stanno a meta'."""
+        k = self._k
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        raggio = z.height() / 2
+        penna = QPen(_bianco(min(255.0, _tra(70, 170, t) + (50 if sopra else 0)) / 255))
+        penna.setWidthF(1.0)
+        penna.setCosmetic(True)
+        p.setPen(penna)
+        p.setBrush(_bianco(_tra(0, 46, t) / 255))
+        p.drawRoundedRect(z.adjusted(0.5, 0.5, -0.5, -0.5), raggio, raggio)
+        d = z.height() - 6 * k
+        cx = _tra(z.left() + raggio, z.right() - raggio, t)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_bianco(_tra(97, 235, t) / 255))
+        p.drawEllipse(QPointF(cx, z.center().y()), d / 2, d / 2)
+        p.restore()
+
+    # ------------------------------------------------------------- mouse
+
+    def _segna_sopra(self, i: int) -> None:
+        if i == self._sopra:
+            return
+        self._sopra = i
+        # La mano solo dove un clic fa qualcosa: la testata degli indici no.
+        cliccabile = i > 0 or (i == 0 and bool(self.pagina))
+        self.setCursor(Qt.CursorShape.PointingHandCursor if cliccabile else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def mouseMoveEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None:
+            self._segna_sopra(self._riga_a(a0.position().y()))
+
+    def leaveEvent(self, a0: QEvent | None) -> None:
+        self._segna_sopra(-1)
+        super().leaveEvent(a0)
+
+    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is not None:
+            a0.accept()               # il clic e' del menu, non di chi gli sta sotto
+
+    def mouseReleaseEvent(self, a0: QMouseEvent | None) -> None:
+        if a0 is None or a0.button() != Qt.MouseButton.LeftButton:
+            return
+        i = self._riga_a(a0.position().y())
+        if i == 0 and self.pagina:
+            self.apri_pagina("")
+            return
+        righe = self._righe()
+        if 1 <= i <= len(righe):
+            tipo, chiave, _ = righe[i - 1]
+            if tipo == "indice":
+                self.apri_pagina(chiave)
+            else:
+                self.cambia(chiave)
+
+
 class SetupVeil(Veil):
     """Primo avvio: chiave API e sistema operativo."""
 
@@ -2025,6 +2520,13 @@ class MainWindow(QMainWindow):
         # sulla × che li toglie.
         self.on_allegati = None
         self.on_allegati_tolti = None
+        # Una parte dell'HUD tolta o rimessa dal menu delle impostazioni:
+        # riceve tutte le parti, {chiave: accesa}. La collega
+        # VoidUI.carica_interfaccia, che le salva.
+        self.on_interfaccia: Callable[[dict[str, bool]], object] | None = None
+        # Le parti accese, che si vedono (PARTI_INTERFACCIA). Si parte
+        # tutte accese: quelle scelte dall'utente arrivano dopo, da fuori.
+        self._parti = {chiave: True for chiave, _ in PARTI_INTERFACCIA}
 
         self._muted = False
         self._state = "LISTENING"
@@ -2145,6 +2647,17 @@ class MainWindow(QMainWindow):
         # adesso, in un thread, e al clic ne restano 5.
         threading.Thread(target=_scalda_qr, name="scalda-qr", daemon=True).start()
 
+        # --- impostazioni ---------------------------------------------
+        # L'ingranaggio in alto a destra e il menu che scende da lui.
+        # Costruiti dopo tutto il resto: il menu aperto sta sopra a tutto,
+        # e l'ingranaggio resta cliccabile anche con la chat di lato aperta,
+        # che arriva fino al suo angolo.
+        self._tasto_impostazioni = TastoImpostazioni(root)
+        self._tasto_impostazioni.clicked.connect(self._toggle_impostazioni)
+        self._menu_impostazioni = MenuImpostazioni(root)
+        self._menu_impostazioni.cambiata.connect(self._su_parte_cambiata)
+        self._menu_impostazioni.scorre.connect(self._su_scorri_menu)
+
         # --- segnali --------------------------------------------------
         self._state_sig.connect(self._apply_state)
         self._log_sig.connect(self._append_log)
@@ -2227,6 +2740,7 @@ class MainWindow(QMainWindow):
         self._prompt.riscala(k)
         self._riscala_pannello(k)
         self._pannello_chat.riscala(k)
+        self._menu_impostazioni.riscala(k)
         return k
 
     def resizeEvent(self, a0: QResizeEvent | None) -> None:
@@ -2276,17 +2790,12 @@ class MainWindow(QMainWindow):
         self._metti_tasto_remoto(w, h)
         self._metti_tasto_desktop(w, h)
         self._metti_allegati()
-
-        # Anteprima camera a sinistra, appoggiata sopra il riquadro degli
-        # allegati: l'angolo in basso a sinistra e' suo, e quello in basso
-        # a destra e' del riquadro dei contenuti.
-        margine = int(22 * k)
-        self._cam.setGeometry(margine, self._riquadro_allegati.y() - int(10 * k) - int(180 * k),
-                              int(240 * k), int(180 * k))
+        self._metti_camera()
 
         # Chat di lato, il suo tasto e il riquadro dei contenuti, che si
         # sposta quando lei e' aperta.
         self._disponi_chat(w, h)
+        self._metti_impostazioni(w)
         self._remote_veil.setGeometry((w - 330) // 2, (h - 400) // 2, 330, 400)
         self._setup_veil.setGeometry((w - 430) // 2, (h - 320) // 2, 430, 320)
 
@@ -2316,13 +2825,47 @@ class MainWindow(QMainWindow):
         (_layout_bottom), quindi il registro non gli passa mai sotto. Non
         segue il tasto quando diventa SCOLLEGA REMOTO, piu' stretto: un
         riquadro che cambia misura da solo sembra un guasto.
+
+        Col tasto del remoto tolto dalle impostazioni scende al suo posto,
+        nell'angolo.
         """
         k = self._k
         margine = int(22 * k)
         aw = (QFontMetrics(self._remote_btn.font()).horizontalAdvance(self.TASTO_REMOTO[False])
               + int(28 * k))
         ah = int(44 * k)
-        self._riquadro_allegati.setGeometry(margine, self._remote_btn.y() - int(10 * k) - ah, aw, ah)
+        if self._parti["remoto"]:
+            fondo = self._remote_btn.y() - int(10 * k)
+        else:
+            fondo = self._remote_btn.y() + self._remote_btn.height()
+        self._riquadro_allegati.setGeometry(margine, fondo - ah, aw, ah)
+
+    def _metti_camera(self) -> None:
+        """L'anteprima della camera, appoggiata sulla colonna in basso a
+        sinistra: sopra gli allegati, o sopra il tasto del remoto se gli
+        allegati sono tolti, o nell'angolo se mancano tutti e due.
+        L'angolo in basso a destra e' del riquadro dei contenuti.
+        """
+        k = self._k
+        margine = int(22 * k)
+        if self._parti["allegati"]:
+            cima = self._riquadro_allegati.y()
+        elif self._parti["remoto"]:
+            cima = self._remote_btn.y()
+        else:
+            cima = self._remote_btn.y() + self._remote_btn.height() + int(10 * k)
+        alto = int(180 * k)
+        self._cam.setGeometry(margine, cima - int(10 * k) - alto, int(240 * k), alto)
+
+    def _metti_impostazioni(self, w: int) -> None:
+        """L'ingranaggio in alto a destra, sulla colonna del tasto della
+        chat (stessa misura, stesso margine), e il menu appeso sotto di
+        lui, allineato al suo bordo destro."""
+        k = self._k
+        margine = int(22 * k)
+        s = int(30 * k)
+        self._tasto_impostazioni.setGeometry(w - margine - s, margine, s, s)
+        self._menu_impostazioni.ancora(w - margine, margine + s + int(8 * k))
 
     def _metti_tasto_desktop(self, w: int | None = None, h: int | None = None) -> None:
         """Nell'angolo in basso a destra, come il remoto in quello a sinistra.
@@ -2461,8 +3004,18 @@ class MainWindow(QMainWindow):
         # nelle finestre strette. Il tasto sta a sinistra, quindi il
         # riquadro dei contenuti (a destra) non lo copre mai: la riserva
         # resta anche col riquadro aperto. A destra c'e' il suo gemello,
-        # quello del collegamento: si tiene la riserva del piu' largo.
-        riserva = max(self._remote_btn.width(), self._desktop_btn.width()) + int(22 * k)
+        # quello del collegamento: si tiene la riserva del piu' largo, e
+        # conta anche il riquadro degli allegati, che sta alla stessa
+        # altezza e con SCOLLEGA REMOTO e' piu' largo del tasto.
+        # Solo le parti accese (menu delle impostazioni): con gli angoli
+        # vuoti la chat si allarga. Le impostazioni e non isHidden(): il
+        # tasto del remoto si nasconde anche mentre il suo riquadro vola,
+        # e la chat non deve allargarsi e stringersi con lui.
+        angoli = [wdg.width() for nome, wdg in (("remoto", self._remote_btn),
+                                                ("allegati", self._riquadro_allegati),
+                                                ("collegamento", self._desktop_btn))
+                  if self._parti[nome]]
+        riserva = max(angoli, default=0) + int(22 * k)
         if self._content_veil.isVisible():
             libero = max(280, self._content_veil.x() - 30)
 
@@ -2560,9 +3113,14 @@ class MainWindow(QMainWindow):
             # quanto la finestra) non devono passare sopra il pannello.
             self._pannello_chat.raise_()
             self._tasto_chat.raise_()
+            # E sopra tutto le impostazioni: il menu aperto scende fin
+            # dentro il riquadro del volto.
+            self._tasto_impostazioni.raise_()
+            self._menu_impostazioni.raise_()
         else:
             self._volto.chiudi()
-            self._mesh.show()
+            # Solo se la sfera non e' stata tolta dalle impostazioni.
+            self._mesh.setVisible(self._parti["sfera"])
 
     def _toggle_umano(self) -> None:
         """F3 e /umano: accende o spegne senza passare dalla voce.
@@ -2609,6 +3167,9 @@ class MainWindow(QMainWindow):
 
     def _on_escape(self) -> None:
         # Prima chiude ciò che è aperto; se non c'è nulla, interrompe V.O.I.D..
+        if self._menu_impostazioni.aperto:
+            self._apri_impostazioni(False)
+            return
         if self._content_veil.isVisible():
             self._content_veil.hide()
             self._prompt.setFocus()
@@ -2685,6 +3246,108 @@ class MainWindow(QMainWindow):
         self._layout_bottom()
         if messaggio:
             self._append_log(messaggio)
+
+    # ------------------------------------------------------- impostazioni
+
+    def _toggle_impostazioni(self) -> None:
+        self._apri_impostazioni(not self._menu_impostazioni.aperto)
+
+    def _apri_impostazioni(self, aperto: bool) -> None:
+        """Apre o chiude il menu dell'ingranaggio.
+
+        Aperto, un clic fuori lo chiude e basta, come un menu di Windows:
+        lo guarda un filtro sugli eventi di tutta l'applicazione, messo solo
+        finche' il menu e' aperto. Il clic non arriva a chi sta sotto:
+        chiudere il menu cliccando sul tasto della chat non deve aprire la chat.
+        """
+        menu = self._menu_impostazioni
+        app = QApplication.instance()
+        if aperto:
+            menu.apri()
+            self._tasto_impostazioni.raise_()
+            if app is not None:
+                app.installEventFilter(self)
+        else:
+            menu.chiudi()
+            if app is not None:
+                app.removeEventFilter(self)
+        self._tasto_impostazioni.setChecked(aperto)
+
+    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:
+        if (a1 is not None and a1.type() == QEvent.Type.MouseButtonPress
+                and self._menu_impostazioni.aperto and isinstance(a1, QMouseEvent)):
+            punto = a1.globalPosition().toPoint()
+            for wdg in (self._menu_impostazioni, self._tasto_impostazioni):
+                if wdg.rect().contains(wdg.mapFromGlobal(punto)):
+                    return False      # dentro il menu, o sull'ingranaggio che lo chiude da se'
+            self._apri_impostazioni(False)
+            return True
+        return super().eventFilter(a0, a1)
+
+    def _su_scorri_menu(self, m: float) -> None:
+        self._tasto_impostazioni.giro = 360.0 / TastoImpostazioni.DENTI * m
+        self._tasto_impostazioni.update()
+
+    def _su_parte_cambiata(self, nome: str, acceso: bool) -> None:
+        """Un interruttore del menu: la parte si toglie o si rimette, e chi
+        salva le impostazioni lo sa."""
+        self.mostra_parte(nome, acceso)
+        if callable(self.on_interfaccia):
+            self.on_interfaccia(dict(self._parti))
+
+    @property
+    def parti_interfaccia(self) -> dict[str, bool]:
+        return dict(self._parti)
+
+    def applica_interfaccia(self, valori: dict[str, bool]) -> None:
+        """Tutte le parti come in `valori` (quelle che mancano, accese).
+        Non salva: e' la strada di quello che e' gia' salvato."""
+        for chiave, _ in PARTI_INTERFACCIA:
+            self.mostra_parte(chiave, valori.get(chiave) is not False)
+
+    def mostra_parte(self, nome: str, acceso: bool) -> None:
+        """Toglie o rimette una parte dell'HUD (PARTI_INTERFACCIA).
+
+        Tolta vuol dire nascosta, non spenta: quello che fa resta. I file
+        trascinati sulla finestra si allegano lo stesso, F2 riapre il
+        controllo remoto, la chat in basso c'e' sempre. Chi le sta intorno
+        si rimette nello spazio che resta: gli allegati scendono nell'angolo
+        senza il tasto del remoto, la camera si appoggia su quello che c'e',
+        la chat in basso si allarga negli angoli vuoti.
+        """
+        if nome not in self._parti:
+            return
+        acceso = bool(acceso)
+        self._parti[nome] = acceso
+        self._menu_impostazioni.segna(nome, acceso)
+        if nome == "sfera":
+            # Col volto acceso la massa e' nascosta, e deve restarlo: la
+            # rimette _mostra_volto quando il volto si chiude.
+            self._mesh.setVisible(acceso and not self._volto.acceso)
+        elif nome == "statistiche":
+            self._left_panel.setVisible(acceso)
+        elif nome == "allegati":
+            self._riquadro_allegati.setVisible(acceso)
+        elif nome == "remoto":
+            self._espansione.tasto_spento = not acceso
+            # Mentre il riquadro esce dal tasto o ci rientra, il tasto lo
+            # disegna lo strato, e lo rimette (o no) lui quando ha finito.
+            if not self._espansione.isVisible():
+                self._remote_btn.setVisible(acceso)
+            if not acceso and self._remoto_collegato:
+                # Il tasto era l'unico segno che il telefono puo' entrare.
+                self._append_log("SYS: Il controllo remoto resta collegato. Per scollegarlo, "
+                                 "rimetti il tasto dalle impostazioni.")
+        elif nome == "collegamento":
+            self._desktop_btn.setVisible(acceso)
+        elif nome == "chat":
+            # Aperta, la chat si richiude: senza il tasto non si potrebbe.
+            if not acceso and self._chat_aperta:
+                self.apri_chat(False)
+            self._tasto_chat.setVisible(acceso)
+        self._metti_allegati()
+        self._metti_camera()
+        self._layout_bottom()
 
     # ------------------------------------------------------ chat di lato
 
@@ -2996,6 +3659,18 @@ class VoidUI:
         self._win = MainWindow(face_path)
         self._win.show()
         self.root = _RootShim(self._app)
+
+    def carica_interfaccia(self) -> None:
+        """Le parti dell'HUD come le ha lasciate l'utente nel menu delle
+        impostazioni, e da qui in poi ogni cambio si salva.
+
+        La chiama main.py, non il costruttore: le prove che aprono l'HUD
+        devono trovarlo com'e' di fabbrica, non come l'utente l'ha sistemato
+        sul suo computer. Prima del ciclo di Qt: la prima schermata e' gia'
+        quella giusta, senza pezzi che compaiono e spariscono.
+        """
+        self._win.applica_interfaccia(leggi_interfaccia())
+        self._win.on_interfaccia = salva_interfaccia
 
     # --- proprietà ---------------------------------------------------
 
