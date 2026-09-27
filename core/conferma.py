@@ -62,6 +62,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -90,7 +91,8 @@ ORIGINI_FIDATE = ("voce", "dashboard")
 REGISTRO = Path(__file__).resolve().parent.parent / "logs" / "conferme.log"
 
 # Un sì deve essere un sì: si guardano le parole intere, perché "no" sta
-# dentro "sono" e "si" dentro "siamo".
+# dentro "sono" e "si" dentro "siamo". Le parole si confrontano SENZA
+# accenti (vedi _parole): gli elenchi qui sotto passano da _piano.
 _SI = {"sì", "si", "certo", "certamente", "conferma", "confermo", "confermato",
        "procedi", "vai", "avanti", "ok", "okay", "fallo", "esegui", "autorizzo",
        "yes", "esatto", "giusto", "sicuro", "d'accordo", "vabene",
@@ -100,11 +102,35 @@ _SI = {"sì", "si", "certo", "certamente", "conferma", "confermo", "confermato",
 _NO = {"no", "annulla", "annullala", "ferma", "fermati", "fermo", "lascia",
        "stop", "basta", "niente", "mai", "nope", "negativo"}
 # Parole che possono stare accanto a un sì senza renderlo meno chiaro.
+# "ho detto", "ti ho detto di", "già": chi ripete il sì a una domanda
+# rifatta lo dice cosi', e «Ho detto sì.» era finito fra le ambigue (il
+# 2026-09-26, al secondo giro della stessa domanda).
 _CORTESIA = {"grazie", "mille", "pure", "dai", "signore", "prego", "per", "favore",
              "perfetto", "subito", "ora", "adesso", "bene", "va", "allora",
-             "void", "voi", "ok"}
+             "void", "voi", "ok", "ho", "detto", "ti", "te", "l'ho", "di", "già"}
 
-_PAROLE = re.compile(r"[a-zàèéìòóù']+", re.IGNORECASE)
+# Solo lettere senza accento: il testo passa prima da _piano.
+_PAROLE = re.compile(r"[a-z']+", re.IGNORECASE)
+
+
+def _piano(testo: str) -> str:
+    """Minuscolo e senza accenti: «Sí», «Sì» e «Si» diventano tutti «si».
+
+    La trascrizione di Gemini a volte scrive il sì alla spagnola, con
+    l'accento acuto. Con le parole cercate fra le lettere accentate
+    italiane, la «í» spezzava la parola: di «Sí» restava «s», e il sì
+    finiva fra le risposte ambigue. Nel registro delle conferme, fino al
+    2026-09-27: 5 risposte ambigue su 7 erano «Sí.», e due richieste
+    annullate («per due volte la risposta non è stata un sì chiaro») con
+    l'utente che aveva detto sì tutte e due le volte.
+    """
+    scomposto = unicodedata.normalize("NFKD", str(testo or "").lower())
+    return "".join(c for c in scomposto if not unicodedata.combining(c))
+
+
+_SI = {_piano(p) for p in _SI}
+_NO = {_piano(p) for p in _NO}
+_CORTESIA = {_piano(p) for p in _CORTESIA}
 # La parola di richiamo non è una risposta: "ok void" da solo, con "ok" fra i
 # sì, sarebbe passato per una conferma.
 _RICHIAMO = re.compile(r"\b(?:ok|okay|hey|ehi)[\s,]+vo(?:id|i)\b", re.IGNORECASE)
@@ -118,7 +144,7 @@ def _normalizza(testo: str) -> str:
 
 
 def _parole(testo: str) -> list[str]:
-    t = _RICHIAMO.sub(" ", str(testo or "").lower())
+    t = _RICHIAMO.sub(" ", _piano(testo))
     # "va bene" è un sì di due parole; "non va bene" resta ambiguo per il "non".
     t = re.sub(r"\bva\s+bene\b", " vabene ", t)
     return _PAROLE.findall(t)
@@ -332,7 +358,7 @@ def concedi(testo: str, origine: str) -> bool:
         print(f"[Conferma] ⚠️ conferma ignorata: origine «{origine}» non fidata")
         return False
     testo = str(testo or "").strip()
-    if not _PAROLE.search(testo):
+    if not _PAROLE.search(_piano(testo)):
         return False
 
     with _lock:

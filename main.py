@@ -1189,7 +1189,12 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "send_message",
-        "description": "Sends a text message via WhatsApp, Telegram, or other messaging platform.",
+        "description": (
+            "Sends a text message via WhatsApp, Telegram, or other messaging platform. "
+            "LA CONFERMA LA CHIEDE IL TOOL: chiamalo appena hai destinatario, app e testo, "
+            "senza chiedere prima tu \"lo mando?\" — altrimenti l'utente si sente fare la "
+            "stessa domanda due volte, e il sì detto alla tua non vale."
+        ),
         "parameters": {
             "type": "OBJECT",
             "properties": {

@@ -280,6 +280,31 @@ attesi = {
 sbagliati = {t: (CF.giudica(t), a) for t, a in attesi.items() if CF.giudica(t) != a}
 check(f"{len(attesi)} risposte giudicate come si deve", not sbagliati, str(sbagliati))
 
+# Le risposte vere di logs/conferme.log, fino al 2026-09-27: la trascrizione
+# scrive il sì anche alla spagnola, «Sí.», e 5 ambigue su 7 erano quello.
+# Due azioni annullate con l'utente che aveva detto sì due volte.
+dal_registro = {
+    "Sí.": CF.SI, "Sí": CF.SI, "SÍ": CF.SI, "Si.": CF.SI, "Sì. Sì.": CF.SI,
+    "Ho detto sì.": CF.SI, "Ti ho detto di sì.": CF.SI, "Sí, mándalo": CF.SI,
+    "Nò": CF.NO, "Ho detto no.": CF.NO, "Ti ho detto di no": CF.NO,
+    # Restano ambigue: un sì con altro dentro, una lettera sola, un sì e un no.
+    "C": CF.AMBIGUA, "Sì. Cioè, ripetuto tre volte, mo.": CF.AMBIGUA, "Ho detto sì, anzi no": CF.AMBIGUA,
+    "Sí, ma cambia l'oggetto": CF.AMBIGUA, "detto": CF.AMBIGUA,
+}
+sbagliati = {t: (CF.giudica(t), a) for t, a in dal_registro.items() if CF.giudica(t) != a}
+check(f"le {len(dal_registro)} risposte del registro: «Sí» e «ho detto sì» sono un sì",
+      not sbagliati, str(sbagliati))
+
+# E il giro intero, come il 2026-09-27 per chiudere una finestra: «Sí.» e poi
+# di nuovo «Sí.» finivano in «NON L'HO FATTO e non lo faccio».
+posta.chiamate.clear()
+prova("gmail", MAIL)
+domanda_detta()
+risponde("Sí.")
+r = prova("gmail", MAIL)
+check("«Sí.» detto a voce fa partire la mail al primo colpo", len(posta.chiamate) == 1, r[:80])
+pulisci()
+
 posta.chiamate.clear()
 prova("gmail", MAIL)
 domanda_detta()
