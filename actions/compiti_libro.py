@@ -40,6 +40,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
+from actions.formule import EQUAZIONE_FINO_A, RigaPdf, Tratto, ha_frazioni, in_pezzi, paragrafo_word
 from actions.lettore_libri import Tempi, misura
 from actions.libri import Libro, LibriError, pagina_vicina, parti_pagina
 from actions.libri import scegli as scegli_libro
@@ -1259,12 +1260,55 @@ def righe_documento(esercizi: list[Esercizio], materia: str, consegna: str,
     return righe
 
 
+# Le righe dove una barra puo' essere una frazione da scrivere impilata
+# (actions/formule.py). Fuori restano titolo, consegna e legenda (ci sono le
+# date: «per 29/09/2026») e le righe del latino.
+_CON_FRAZIONI = ("testo", "metodo", "risultato", "passo", "formula", "nota")
+
+
+def tratti_con_frazioni(tipo: str, testo: str) -> list[Tratto] | None:
+    """La riga a pezzi, con le frazioni e l'aspetto di ogni pezzo; None se di
+    frazioni non ne ha, e allora si scrive come sempre.
+
+    Lo stesso elenco serve al Word e al PDF: le dimensioni sono quelle di
+    _STILE_PDF, che sono anche quelle del Word (11 punti, le note 9).
+    """
+    if not tipo.startswith(_CON_FRAZIONI):
+        return None
+    dimensione, stile, _ = _STILE_PDF.get(tipo, (11, "", 0.0))
+    colore = _COLORI.get(tipo, (0, 0, 0))
+    if tipo in ("risultato", "metodo"):
+        etichetta, _, resto = testo.partition(": ")
+        pezzi = in_pezzi(resto, solo_matematica=tipo == "risultato")
+        tratti = [Tratto([f"{etichetta}: "], "B", dimensione),
+                  Tratto(pezzi, "B" if tipo == "risultato" else "", dimensione)]
+    else:
+        pezzi = in_pezzi(testo, solo_matematica=tipo.startswith("formula"))
+        tratti = [Tratto(pezzi, stile, dimensione, colore)]
+    if not ha_frazioni(pezzi):
+        return None
+    segnato = tipo.replace("formula", "passo")
+    if segnato in _SEGNO_PASSO:
+        segno, colore_segno = _SEGNO_PASSO[segnato]
+        tratti.append(Tratto([segno], "B" if segnato == "passo_errore" else "I", 9, colore_segno))
+    return tratti
+
+
 def _scrivi_docx(righe: list[Riga], percorso: Path) -> Path:
     from docx import Document
     from docx.shared import Pt, RGBColor
 
     doc = Document()
     for tipo, testo in righe:
+        tratti = tratti_con_frazioni(tipo, testo)
+        if tratti is not None:
+            # Con le frazioni impilate (le equazioni di Word). Una riga che ci
+            # sta diventa un'equazione intera, con le frazioni a grandezza piena.
+            p = doc.add_paragraph()
+            if tipo.startswith(("passo", "formula")):
+                p.paragraph_format.left_indent = Pt(40 if tipo.startswith("formula") else 18)
+            paragrafo_word(p, tratti, a_parte=tipo.startswith("formula") or len(testo) <= EQUAZIONE_FINO_A)
+            continue
         if tipo == "titolo":
             doc.add_heading(testo, level=0)
         elif tipo == "sezione":
@@ -1407,7 +1451,11 @@ def scrivi_pdf(righe: list[Riga], percorso: Path) -> Path | None:
         pdf.current_font_is_set_on_page = False
         pdf.set_text_color(*_COLORI.get(tipo, (0, 0, 0)))
         segnato = tipo.replace("formula", "passo")
-        if tipo == "metodo":
+        tratti = tratti_con_frazioni(tipo, testo)
+        if tratti is not None:
+            # Le frazioni impilate, disegnate a mano (fpdf non fa matematica).
+            RigaPdf(pdf, nome).scrivi(tratti, pdf.l_margin + rientro, largo - rientro)
+        elif tipo == "metodo":
             # Come nel Word: l'etichetta in neretto, poi il testo.
             etichetta, _, resto = testo.partition(": ")
             pdf.set_font(nome, "B", dimensione)
