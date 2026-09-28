@@ -1216,11 +1216,13 @@ class RemoteVeil(Veil):
 #  Il tasto che diventa il riquadro
 # ══════════════════════════════════════════════════════════════════════
 
-# Il tasto del controllo remoto: alpha (su 255) di scritta e filo, da
-# scollegato e da collegato, e sotto il mouse. Li usa il foglio di stile del
-# tasto, e l'espansione li ridisegna uguali.
-TASTO_REMOTO_ALFA = {False: (97, 38), True: (200, 90)}
-TASTO_REMOTO_SOPRA = (255, 120)
+# Il tasto del controllo remoto: alpha (su 255) della scritta, da scollegato
+# e da collegato, e sotto il mouse. Li usa il foglio di stile del tasto, e
+# l'espansione li ridisegna uguali. Un filo non c'e' piu': dei tasti
+# dell'HUD si vede solo la scritta (chiesto dall'utente il 2026-09-28), e
+# gli altri tasti prendono gli stessi alpha.
+TASTO_REMOTO_ALFA = {False: 97, True: 200}
+TASTO_REMOTO_SOPRA = 255
 
 
 def _curva(x1: float, y1: float, x2: float, y2: float) -> QEasingCurve:
@@ -1274,8 +1276,8 @@ def _filo(p: QPainter, r: QRectF, alfa: float) -> None:
     """Il filo di un pixel sul bordo di `r`, come lo disegna il foglio di
     stile: senza antialiasing, un pixel pieno per lato, e gli angoli due
     volte. Il foglio di stile ci passa sopra con due lati, e col bianco
-    trasparente si sommano (38 diventa 70): rifatto uguale, tasto e
-    riquadro si scambiano con lo strato senza cambiare un pixel.
+    trasparente si sommano (38 diventa 70): rifatto uguale, il riquadro
+    si scambia con lo strato senza cambiare un pixel.
     """
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -1293,8 +1295,9 @@ def _filo(p: QPainter, r: QRectF, alfa: float) -> None:
 class EspansioneRemota(QWidget):
     """Il tasto CONTROLLO REMOTO che si apre nel suo riquadro, e ci ritorna.
 
-    Aprendo, la cornice del tasto cresce e vola fino al riquadro, la sua
-    scritta sale e diventa il titolo, e alla fine si accendono QR e chiave;
+    Aprendo, dal posto del tasto parte una cornice che cresce e vola fino
+    al riquadro (il tasto un filo non ce l'ha: si accende per strada), la
+    sua scritta sale e diventa il titolo, e alla fine si accendono QR e chiave;
     intanto al posto del tasto riappare il tasto nuovo, SCOLLEGA REMOTO.
     Chiudendo, tutto al contrario: il riquadro torna a essere il tasto.
 
@@ -1345,7 +1348,7 @@ class EspansioneRemota(QWidget):
         self._foto = QPixmap()
         # Il tasto com'era al clic: si apre da li', anche se intanto e'
         # diventato SCOLLEGA REMOTO (e piu' stretto).
-        self._partenza: tuple[QRectF, str, QFont, float, float] | None = None
+        self._partenza: tuple[QRectF, str, QFont, float] | None = None
         self._zona = QRect()      # dove si e' disegnato l'ultima volta
 
         self._cornice = QVariantAnimation(self)
@@ -1474,14 +1477,14 @@ class EspansioneRemota(QWidget):
 
     # ----------------------------------------------------------- disegno
 
-    def _aspetto_tasto(self) -> tuple[QRectF, str, QFont, float, float]:
-        """Il tasto di adesso: posto, scritta, carattere, alpha di scritta e filo."""
+    def _aspetto_tasto(self) -> tuple[QRectF, str, QFont, float]:
+        """Il tasto di adesso: posto, scritta, carattere, alpha della scritta."""
         t = self._tasto
         # Nascosto non sa se il mouse gli sta sopra, ma quando riappare lo
         # sapra' subito (Qt gli manda l'ingresso): si guarda il cursore.
         sopra = t.rect().contains(t.mapFromGlobal(QCursor.pos()))
-        testo, filo = TASTO_REMOTO_SOPRA if sopra else TASTO_REMOTO_ALFA[bool(self._collegato())]
-        return QRectF(t.geometry()), t.text(), t.font(), testo / 255, filo / 255
+        testo = TASTO_REMOTO_SOPRA if sopra else TASTO_REMOTO_ALFA[bool(self._collegato())]
+        return QRectF(t.geometry()), t.text(), t.font(), testo / 255
 
     def _cornice_a(self, m: float, da: QRectF) -> QRectF:
         """La cornice a questo punto della strada: sempre su pixel interi,
@@ -1515,7 +1518,7 @@ class EspansioneRemota(QWidget):
         m, q = self._m, self._q
         ora = self._aspetto_tasto()
         via = self._partenza or ora
-        r_tasto, testo_tasto, font_tasto, alfa_testo, alfa_filo = via
+        r_tasto, testo_tasto, font_tasto, alfa_testo = via
         titolo, font_titolo, centro_titolo = self._velo.titolo()
         r = self._cornice_a(m, r_tasto)
 
@@ -1523,16 +1526,15 @@ class EspansioneRemota(QWidget):
         #    che sparisce mentre torna, prima che ci si posi sopra).
         g = _morbido(0.35, 0.95, m)
         if g > 0.0 and not self.tasto_spento:
-            rt, testo, font, a_testo, a_filo = ora
-            _filo(p, rt, a_filo * g)
+            rt, testo, font, a_testo = ora
             p.setFont(font)
             p.setPen(_bianco(a_testo * g))
             p.drawText(rt, Qt.AlignmentFlag.AlignCenter, testo)
 
-        # 2. La cornice: nero pieno e il filo, dal filo del tasto a quello
-        #    del riquadro.
+        # 2. La cornice: nero pieno e il filo, che il tasto non ha e si
+        #    accende per strada fino a quello del riquadro.
         p.fillRect(r, C.VOID)
-        _filo(p, r, _tra(alfa_filo, RemoteVeil.FILO_ALFA, m))
+        _filo(p, r, RemoteVeil.FILO_ALFA * m)
 
         # 3. La scritta del tasto che sale e diventa il titolo: viaggiano
         #    insieme, larghe uguali, e per strada l'una sfuma nell'altra.
@@ -1612,8 +1614,7 @@ class TastoChat(QPushButton):
     def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
-        testo = (TASTO_REMOTO_SOPRA if self.underMouse()
-                 else TASTO_REMOTO_ALFA[self.isChecked()])[0]
+        testo = TASTO_REMOTO_SOPRA if self.underMouse() else TASTO_REMOTO_ALFA[self.isChecked()]
         # Nero pieno sotto: col volto acceso il tasto gli sta sopra, e
         # trasparente ci si vedrebbero passare dentro i suoi punti.
         p.fillRect(r, C.VOID)
@@ -1646,11 +1647,12 @@ class TastoChat(QPushButton):
 class RiquadroAllegati(QWidget):
     """Il riquadro in basso a sinistra, sopra il tasto del remoto: allega i file.
 
-    Si clicca per sceglierli, o ci si trascinano sopra. Vuoto ha il filo
-    tratteggiato, come un posto dove appoggiare qualcosa; con dei file
-    dentro il filo e' pieno e dice come va l'analisi. La × in alto a destra
-    li toglie. Chi legge i file e' V.O.I.D. (actions/allegati.py): qui si
-    mostra soltanto.
+    Si clicca per sceglierli, o ci si trascinano sopra. Come gli altri
+    tasti non ha contorno (chiesto dall'utente il 2026-09-28): due righe di
+    scritta, e la seconda dice cosa fare o come va l'analisi. Un file
+    trascinato sopra lo schiarisce tutto, cosi' si vede dove lasciarlo. La
+    × in alto a destra li toglie. Chi legge i file e' V.O.I.D.
+    (actions/allegati.py): qui si mostra soltanto.
     """
 
     scegli = pyqtSignal()
@@ -1696,20 +1698,9 @@ class RiquadroAllegati(QWidget):
         p = QPainter(self)
         r = QRectF(self.rect())
         p.fillRect(r, C.VOID)
-        sotto = self.underMouse() or self._sopra
-        testo_alfa, filo_alfa = TASTO_REMOTO_SOPRA if sotto else TASTO_REMOTO_ALFA[False]
+        testo_alfa = TASTO_REMOTO_SOPRA if self.underMouse() or self._sopra else TASTO_REMOTO_ALFA[False]
         if self._sopra:
             p.fillRect(r, QColor(255, 255, 255, 14))
-        if self.stato == "vuoto":
-            # Tratteggiato: il posto dove si appoggia un file.
-            penna = QPen(_bianco(filo_alfa / 255))
-            penna.setWidthF(1.0)
-            penna.setCosmetic(True)
-            penna.setDashPattern([3.0, 3.0])
-            p.setPen(penna)
-            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-        else:
-            _filo(p, r, (filo_alfa if sotto else 70) / 255)
 
         k = self._k
         seconda = mono(max(6, int(7 * k)), QFont.Weight.Light, 1.2 * k)
@@ -1750,7 +1741,7 @@ class RiquadroAllegati(QWidget):
         p.end()
 
     def event(self, a0: QEvent | None) -> bool:
-        # Entrando e uscendo col mouse cambia il filo; muovendosi, la ×.
+        # Entrando e uscendo col mouse cambia la scritta; muovendosi, la ×.
         if a0 is not None and a0.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverLeave,
                                              QEvent.Type.HoverMove):
             self.update()
@@ -1973,8 +1964,7 @@ class TastoImpostazioni(QPushButton):
     def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
-        testo = (TASTO_REMOTO_SOPRA if self.underMouse()
-                 else TASTO_REMOTO_ALFA[self.isChecked()])[0]
+        testo = TASTO_REMOTO_SOPRA if self.underMouse() else TASTO_REMOTO_ALFA[self.isChecked()]
         if self.isDown():
             p.fillRect(r, QColor(255, 255, 255, 20))
 
@@ -2008,8 +1998,8 @@ class MenuImpostazioni(QWidget):
     il suo interruttore ovale che la toglie e la rimette. Tutta la riga e'
     cliccabile, non solo l'interruttore: e' largo trenta pixel.
 
-    Disegnato a mano come il riquadro degli allegati, con il filo e il nero
-    degli altri riquadri. Scende dall'alto come la chat di lato (stessa
+    Disegnato a mano, con il filo e il nero degli altri riquadri (e' un
+    pannello, non un tasto: il filo gli resta). Scende dall'alto come la chat di lato (stessa
     curva), si apre sempre dagli indici, e cambiando pagina si allunga o si
     accorcia invece di saltare. Cosa accendere lo decide la finestra
     (MainWindow.mostra_parte): qui si mostra lo stato e si dice cosa e'
@@ -2245,7 +2235,7 @@ class MenuImpostazioni(QWidget):
         # freccia per tornare indietro, e il suo nome.
         zona = QRectF(margine, 0, r.width() - 2 * margine, testata)
         if self.pagina:
-            alfa = TASTO_REMOTO_SOPRA[0] if self._sopra == 0 else TASTO_REMOTO_ALFA[True][0]
+            alfa = TASTO_REMOTO_SOPRA if self._sopra == 0 else TASTO_REMOTO_ALFA[True]
             self._freccia(p, QPointF(margine + 3 * k, testata / 2), -1, alfa)
             zona.adjust(16 * k, 0, 0, 0)
             nome = dict(INDICI_IMPOSTAZIONI).get(self.pagina, self.pagina.upper())
@@ -2266,10 +2256,10 @@ class MenuImpostazioni(QWidget):
                 p.fillRect(rr, QColor(255, 255, 255, 12))
             if tipo == "parte":
                 t = _morbido(0.0, 1.0, self._pomelli[chiave])
-                alfa = TASTO_REMOTO_SOPRA[0] if sopra else _tra(97, 200, t)
+                alfa = TASTO_REMOTO_SOPRA if sopra else _tra(97, 200, t)
             else:
                 t = 0.0
-                alfa = TASTO_REMOTO_SOPRA[0] if sopra else TASTO_REMOTO_ALFA[True][0]
+                alfa = TASTO_REMOTO_SOPRA if sopra else TASTO_REMOTO_ALFA[True]
             p.setPen(_bianco(alfa / 255))
             p.drawText(QRectF(margine, rr.y(), rr.width() - 2 * margine, rr.height()),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, nome)
@@ -2404,12 +2394,11 @@ class SetupVeil(Veil):
         self._go = QPushButton("AVVIA")
         self._go.setFont(mono(9, QFont.Weight.Normal, 2.4))
         self._go.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Senza contorno, come i tasti dell'HUD: solo la scritta.
         self._go.setStyleSheet(
-            "QPushButton { background: transparent;"
-            " border: 1px solid rgba(255,255,255,50);"
+            "QPushButton { background: transparent; border: none;"
             " color: rgba(255,255,255,220); padding: 9px 0; }"
-            "QPushButton:hover { border-color: rgba(255,255,255,120);"
-            " color: #ffffff; }"
+            "QPushButton:hover { color: #ffffff; }"
         )
         self._go.clicked.connect(self._submit)
 
@@ -2486,14 +2475,12 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _stile_tasto_remoto(collegato: bool) -> str:
         """Spento come le altre scritte di servizio; acceso piu' chiaro, cosi'
-        si vede a colpo d'occhio che il telefono puo' entrare."""
-        testo, filo = TASTO_REMOTO_ALFA[collegato]
-        testo_sopra, filo_sopra = TASTO_REMOTO_SOPRA
-        return ("QPushButton { background: transparent;"
-                f" border: 1px solid rgba(255,255,255,{filo});"
-                f" color: rgba(255,255,255,{testo}); padding: 0; }}"
-                f"QPushButton:hover {{ border-color: rgba(255,255,255,{filo_sopra});"
-                f" color: rgba(255,255,255,{testo_sopra}); }}"
+        si vede a colpo d'occhio che il telefono puo' entrare. Senza
+        contorno: si vede solo la scritta. `border: none` va scritto lo
+        stesso, o Qt torna al tasto di sistema, cornice compresa."""
+        return ("QPushButton { background: transparent; border: none;"
+                f" color: rgba(255,255,255,{TASTO_REMOTO_ALFA[collegato]}); padding: 0; }}"
+                f"QPushButton:hover {{ color: rgba(255,255,255,{TASTO_REMOTO_SOPRA}); }}"
                 "QPushButton:pressed { background: rgba(255,255,255,20); }")
 
     def __init__(self, face_path: str = ""):
