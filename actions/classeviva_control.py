@@ -23,6 +23,19 @@ Gemini; le mette li' setup_classeviva.py, dopo aver verificato che
 funzionino. A differenza della password per le app di Gmail questa e' la
 password vera dell'account: chi legge quel file entra nel registro.
 
+UN RIFIUTO NON E' SEMPRE UNA PASSWORD SBAGLIATA
+Il registro a volte respinge per qualche minuto credenziali giuste, con lo
+stesso 422 "WrongCredentials" di una password sbagliata (il 2026-09-19 e il
+2026-09-28, al primo accesso del giorno, con la password con cui V.O.I.D.
+era entrato la sera prima; cinque minuti dopo passava). V.O.I.D. diceva
+"le credenziali non vanno, rimettile", e rimettendole il setup le
+respingeva allo stesso modo. Adesso si ricorda l'ultimo accesso riuscito e
+con che credenziali (.cache/classeviva_accesso.json, un'impronta e una
+data, mai la password): se le stesse vengono respinte lo dice, e non
+riprova subito (PAUSE_DOPO_RIFIUTO_MIN), perche' prima ci riprovava due o
+tre volte per domanda, a ogni avvio e ogni quarto d'ora per i voti.
+Ogni rifiuto, con la risposta del server, va in logs/classeviva.log.
+
 SOLO LETTURA
 Questo modulo non scrive niente sul registro: niente giustificazioni,
 niente conferme di lettura delle circolari. Legge voti, agenda e compiti,
@@ -39,19 +52,22 @@ V.O.I.D. lo deve dire.
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import math
 import re
 import threading
 import unicodedata
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from actions import materia_compito as MC
-from config import get_config
+from config import get_config, scrivi_json_atomico
 
 # ── Dove sta tutto ────────────────────────────────────────────────────
 BASE = "https://web.spaggiari.eu/rest/v1"
@@ -78,6 +94,25 @@ CONNESSIONE_FERMA_S = 60.0
 # Il token dura un paio d'ore; lo si rinnova un po' prima che scada, cosi'
 # una richiesta partita all'ultimo minuto non muore a meta'.
 MARGINE_TOKEN = timedelta(minutes=5)
+
+_RADICE = Path(__file__).resolve().parent.parent
+# Come sono andati gli accessi: l'ultimo riuscito e l'ultimo respinto, con
+# l'impronta delle credenziali. Mai la password: quella sta gia' in .env,
+# e qui basta sapere se sono le stesse. Vedi "Un rifiuto non e' sempre..."
+# in cima al modulo. I test lo spostano in una cartella usa e getta.
+ACCESSI = _RADICE / ".cache" / "classeviva_accesso.json"
+# Le risposte del registro agli accessi andati male: con V.O.I.D. avviato
+# da una console le righe del terminale si perdono, e senza la risposta
+# vera non si capisce cosa e' successo.
+REGISTRO_RIFIUTI = _RADICE / "logs" / "classeviva.log"
+# Dopo un rifiuto delle stesse credenziali, quanti minuti prima di
+# riprovare: cresce a ogni rifiuto di fila, e un accesso riuscito la
+# azzera. Se il registro blocca dopo troppi tentativi, insistere
+# allungherebbe il blocco; se no, costa qualche minuto.
+PAUSE_DOPO_RIFIUTO_MIN = (2, 5, 10, 20, 30)
+# Respinte da piu' di cosi' senza un accesso riuscito in mezzo, forse la
+# password e' davvero cambiata (o scaduta) sul registro, e lo si dice.
+FORSE_CAMBIATA_DOPO = timedelta(hours=12)
 
 # Quanti voti elencare quando non lo si chiede: oltre, a voce diventa un
 # elenco che nessuno ascolta fino in fondo.
@@ -252,6 +287,145 @@ def _errore_http(r: httpx.Response) -> ClasseVivaError:
         "non una pubblica.")
 
 
+# ══════════════════════════════════════════════════════════════════════
+#  Accessi riusciti e respinti
+# ══════════════════════════════════════════════════════════════════════
+
+_lock_accessi = threading.Lock()
+
+
+def _impronta(uid: str, pwd: str) -> str:
+    return hashlib.sha256(f"{uid}\n{pwd}".encode("utf-8")).hexdigest()
+
+
+def _leggi_accessi() -> dict[str, Any]:
+    try:
+        dati = json.loads(ACCESSI.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return dati if isinstance(dati, dict) else {}
+
+
+def _scrivi_accessi(dati: dict[str, Any]) -> None:
+    try:
+        scrivi_json_atomico(ACCESSI, dati)
+    except OSError as e:
+        print(f"[ClasseViva] ⚠️  Stato degli accessi non salvato: {e}")
+
+
+def _istante(testo: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(testo))
+    except (TypeError, ValueError):
+        return None
+
+
+def quando_detto(t: datetime) -> str:
+    """"oggi alle 13:03", "ieri alle 20:21", "lunedì 21 settembre alle 9:05"."""
+    return f"{giorno_detto(t.date())} alle {t.hour}:{t.minute:02d}"
+
+
+def segna_accesso_riuscito(uid: str, pwd: str) -> None:
+    """Queste credenziali sono entrate adesso: via ogni pausa, e ci si
+    ricorda quando. La chiama anche setup_classeviva.py."""
+    with _lock_accessi:
+        _scrivi_accessi({"impronta_ok": _impronta(uid, pwd),
+                         "ultimo_ok": datetime.now().isoformat(timespec="seconds")})
+
+
+def ultimo_accesso_con(uid: str, pwd: str) -> datetime | None:
+    """Quando queste credenziali sono entrate l'ultima volta, se lo si sa."""
+    dati = _leggi_accessi()
+    if dati.get("impronta_ok") != _impronta(uid, pwd):
+        return None
+    return _istante(dati.get("ultimo_ok"))
+
+
+def segna_rifiuto(uid: str, pwd: str, stato: int, risposta: str) -> dict[str, Any]:
+    """Queste credenziali sono state respinte adesso: la pausa prima del
+    prossimo tentativo cresce, e la risposta del server va nel registro."""
+    ora = datetime.now()
+    with _lock_accessi:
+        dati = _leggi_accessi()
+        impronta = _impronta(uid, pwd)
+        di_fila = dati.get("impronta_respinta") == impronta
+        rifiuti = int(dati.get("rifiuti", 0) or 0) + 1 if di_fila else 1
+        pausa = PAUSE_DOPO_RIFIUTO_MIN[min(rifiuti, len(PAUSE_DOPO_RIFIUTO_MIN)) - 1]
+        dati.update({
+            "impronta_respinta": impronta,
+            "rifiuti": rifiuti,
+            "respinto_dal": dati.get("respinto_dal") if di_fila and dati.get("respinto_dal")
+            else ora.isoformat(timespec="seconds"),
+            "respinto_alle": ora.isoformat(timespec="seconds"),
+            "riprova_dopo": (ora + timedelta(minutes=pausa)).isoformat(timespec="seconds"),
+        })
+        _scrivi_accessi(dati)
+    ok = ultimo_accesso_con(uid, pwd)
+    entrate = f"erano entrate il {ok.isoformat(timespec='minutes')}" if ok else "non le ho mai viste entrare"
+    _annota(f"accesso respinto (stato {stato}), {rifiuti}° di fila, riprovo fra {pausa} minuti; "
+            f"queste credenziali {entrate}; risposta: {_senza_token(risposta)}")
+    return dati
+
+
+def in_pausa(uid: str, pwd: str) -> dict[str, Any] | None:
+    """Lo stato del rifiuto, se queste credenziali sono state respinte e la
+    pausa non e' finita; se no None."""
+    dati = _leggi_accessi()
+    if dati.get("impronta_respinta") != _impronta(uid, pwd):
+        return None
+    fino = _istante(dati.get("riprova_dopo"))
+    return dati if fino is not None and datetime.now() < fino else None
+
+
+def _senza_token(testo: str) -> str:
+    """La risposta del server per il registro, senza gettoni d'accesso."""
+    return re.sub(r'("token\w*"\s*:\s*")[^"]*', r"\1…", testo.replace("\n", " "))[:400]
+
+
+def _annota(riga: str) -> None:
+    print(f"[ClasseViva] {riga}")
+    try:
+        REGISTRO_RIFIUTI.parent.mkdir(parents=True, exist_ok=True)
+        with REGISTRO_RIFIUTI.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')} {riga}\n")
+    except OSError:
+        pass
+
+
+def spiega_rifiuto(uid: str, pwd: str, dati: dict[str, Any], troppe: bool = False) -> str:
+    """Cosa dire di un accesso respinto, a seconda di cosa si sa.
+
+    Se queste stesse credenziali sono entrate prima, NON e' la password, e
+    va detto con quelle parole: prima il modello chiedeva di reinserirla, e
+    il setup la respingeva allo stesso modo. Se non si sa, le due strade.
+    """
+    alle = _istante(dati.get("respinto_alle")) or datetime.now()
+    riprova = _istante(dati.get("riprova_dopo")) or alle
+    dal = _istante(dati.get("respinto_dal")) or alle
+    riprova_detto = (f"alle {riprova.hour}:{riprova.minute:02d}" if riprova.date() == alle.date()
+                     else quando_detto(riprova))
+    ok = ultimo_accesso_con(uid, pwd)
+    if troppe:
+        testo = (f"ClasseViva ha respinto l'accesso {quando_detto(alle)} per troppe richieste. "
+                 f"Riprovo {riprova_detto}; la password non c'entra.")
+    elif ok is not None:
+        testo = (f"NON È LA PASSWORD: ClasseViva ha respinto l'accesso {quando_detto(alle)}, ma con queste "
+                 f"stesse credenziali sono entrato {quando_detto(ok)}. È un rifiuto temporaneo del registro, "
+                 f"e ogni tentativo respinto può allungarlo: riprovo {riprova_detto}. Non chiedere all'utente "
+                 "di reinserire la password: verrebbe respinta allo stesso modo, basta aspettare.")
+    else:
+        testo = ("ClasseViva ha rifiutato nome utente o password "
+                 f"({quando_detto(alle)}). Le credenziali salvate erano giuste quando sono state messe (il "
+                 "setup le salva solo dopo un accesso riuscito): o la password è cambiata sul registro, o è "
+                 f"un rifiuto temporaneo, che passa da solo in qualche minuto. Riprovo {riprova_detto}; se "
+                 "continua, si rimettono lanciando python setup_classeviva.py.")
+    if not troppe and alle - dal >= FORSE_CAMBIATA_DOPO:
+        testo += (f" Però le respinge da {quando_detto(dal)}: se nel frattempo la password è stata cambiata "
+                  "o è scaduta (il sito, entrando, chiede di cambiarla), va cambiata lì e poi rimessa con "
+                  "python setup_classeviva.py.")
+    return testo
+
+
 def _scadenza(testo: Any) -> datetime:
     """L'istante in cui il token scade, in ora locale senza fuso."""
     try:
@@ -290,8 +464,14 @@ def login(ident: str | None = None) -> dict[str, Any]:
     Se l'account ha più profili il server non da' un token ma l'elenco
     delle scelte: si sceglie e si rifa' il login con quell'ident.
     """
-    corpo = {"ident": ident or profilo_scelto() or None,
-             "pass": password(), "uid": utente()}
+    uid, pwd = utente(), password()
+    # Respinte da poco: niente tentativo, niente rete. Vale anche dopo un
+    # riavvio, e per ogni richiesta dello stesso giro (compiti e agenda ne
+    # facevano due, e i periodi una terza).
+    respinte = in_pausa(uid, pwd)
+    if respinte is not None:
+        raise ClasseVivaError(spiega_rifiuto(uid, pwd, respinte))
+    corpo = {"ident": ident or profilo_scelto() or None, "pass": pwd, "uid": uid}
     try:
         # Senza `with`: il client e' quello condiviso e chiuderlo qui
         # lascerebbe senza rete il prossimo _get.
@@ -304,12 +484,11 @@ def login(ident: str | None = None) -> dict[str, Any]:
     except ValueError:
         dati = {}
 
-    if r.status_code == 422 or "WrongCredentials" in r.text:
-        raise ClasseVivaError(
-            "ClasseViva ha rifiutato nome utente o password. Se li hai "
-            "cambiati sul registro, rilancia python setup_classeviva.py per "
-            "rimetterli.")
+    if r.status_code in (422, 429) or "WrongCredentials" in r.text:
+        dati_rifiuto = segna_rifiuto(uid, pwd, r.status_code, r.text)
+        raise ClasseVivaError(spiega_rifiuto(uid, pwd, dati_rifiuto, troppe=r.status_code == 429))
     if r.status_code >= 400:
+        _annota(f"accesso non riuscito (stato {r.status_code}): {_senza_token(r.text)}")
         raise _errore_http(r)
 
     if not dati.get("token") and dati.get("choices"):
@@ -326,6 +505,7 @@ def login(ident: str | None = None) -> dict[str, Any]:
         raise ClasseVivaError("Il registro ha risposto senza dare accesso: "
                               "risposta inattesa dal login.")
 
+    segna_accesso_riuscito(uid, pwd)
     sessione = {
         "token": str(dati["token"]),
         "ident": str(dati["ident"]),

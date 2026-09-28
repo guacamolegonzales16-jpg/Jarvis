@@ -63,6 +63,9 @@ _RT._registro = _RT.RegistroTool(_PROVE / "registro_prova.db")
 import httpx  # noqa: E402
 
 import actions.classeviva_control as CV  # noqa: E402
+
+CV.ACCESSI = _PROVE / "classeviva_accesso.json"
+CV.REGISTRO_RIFIUTI = _PROVE / "classeviva.log"
 import core.console as C  # noqa: E402
 import main as M  # noqa: E402
 

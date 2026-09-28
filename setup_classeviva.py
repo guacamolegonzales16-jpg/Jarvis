@@ -129,12 +129,44 @@ def _spiega_rifiuto(utente: str, tentativo: int) -> None:
         print(f"\n  Riproviamo ({tentativo + 1} di {TENTATIVI}). Invio lascia l'utente di prima.\n")
 
 
+def _sono_giuste(utente: str, password: str) -> tuple[bool, str]:
+    """Queste credenziali sono gia' entrate? E come dirlo.
+
+    Il registro a volte respinge per qualche minuto credenziali giuste (vedi
+    actions/classeviva_control.py). Prima qui si chiedeva di riscriverle,
+    tre volte, e ogni tentativo respinto poteva allungare il blocco.
+    """
+    gia = CV.ultimo_accesso_con(utente, password)
+    if gia is not None:
+        return True, f"V.O.I.D. è entrato con queste stesse credenziali {CV.quando_detto(gia)}."
+    if CV.is_linked() and (utente, password) == (CV.utente(), CV.password()):
+        return True, "Sono quelle già salvate, che questo script aveva provato prima di salvarle."
+    return False, ""
+
+
+def _spiega_blocco(perche: str, respinte: dict[str, Any] | None) -> None:
+    riprova = CV._istante((respinte or {}).get("riprova_dopo"))
+    print("\n  ⏳ ClasseViva ha respinto l'accesso, ma la password non è sbagliata.")
+    print(f"     {perche}")
+    print("     È un rifiuto temporaneo del registro: di solito passa in qualche minuto.")
+    if riprova is not None:
+        print(f"     V.O.I.D. riprova da solo {CV.quando_detto(riprova)}.")
+    print("     Non insistere adesso: ogni tentativo respinto può allungare il blocco.")
+    print("     Non ho cambiato niente.\n")
+
+
 def main() -> int:
     print("=" * 64)
     print("  COLLEGAMENTO DI CLASSEVIVA A V.O.I.D.")
     print("=" * 64)
 
     if CV.is_linked():
+        respinte = CV.in_pausa(CV.utente(), CV.password())
+        if respinte is not None:
+            alle = CV._istante(respinte.get("respinto_alle"))
+            print(f"\n  ⏳ Il registro ha respinto le credenziali salvate"
+                  f"{' ' + CV.quando_detto(alle) if alle else ''}: di solito è un rifiuto")
+            print("     temporaneo, e rimetterle adesso verrebbe respinto allo stesso modo.")
         print(f"\n  Il registro è già collegato ({CV.utente()}).")
         risposta = input("  Vuoi rimettere le credenziali? [s/N] ").strip().lower()
         if risposta not in ("s", "si", "sì", "y"):
@@ -163,6 +195,13 @@ def main() -> int:
         if tolti:
             print(f"  (Tolti {tolti} caratteri invisibili arrivati con l'incolla.)")
 
+        giuste, perche = _sono_giuste(utente, password)
+        respinte = CV.in_pausa(utente, password)
+        if giuste and respinte is not None:
+            # Respinte da poco: un tentativo in piu' non le fa passare.
+            _spiega_blocco(perche, respinte)
+            return 1
+
         print("  Provo ad entrare...")
         try:
             dati = _prova(utente, password, None)
@@ -172,7 +211,11 @@ def main() -> int:
             print("     spesso in manutenzione. Non ho salvato niente.\n")
             return 1
 
-        if dati["_status"] == 422 or "WrongCredentials" in dati["_testo"]:
+        if dati["_status"] in (422, 429) or "WrongCredentials" in dati["_testo"]:
+            respinte = CV.segna_rifiuto(utente, password, dati["_status"], dati["_testo"])
+            if giuste:
+                _spiega_blocco(perche, respinte)
+                return 1
             _spiega_rifiuto(utente, tentativo)
             continue
         break
@@ -213,6 +256,8 @@ def main() -> int:
     if ident:
         nuove["classeviva_ident"] = ident
     _salva(nuove)
+    # Sono entrate: via la pausa di un rifiuto di prima, e V.O.I.D. sa che vanno.
+    CV.segna_accesso_riuscito(utente, password)
     print("\n  ✅ Accesso riuscito. Utente salvato in config/api_keys.json,")
     print("     password in .env (esclusi da git: restano solo su questo computer).")
     return _verifica()

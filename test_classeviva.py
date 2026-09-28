@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,13 @@ import httpx
 
 import actions.classeviva_control as CV
 from core.console import assicura_utf8
+
+# Prima di qualunque chiamata: gli accessi finti non finiscono nello stato
+# vero degli accessi, ne' nel registro dei rifiuti (vedi CLAUDE.md, "un test
+# non scrive mai...").
+_PROVE = Path(tempfile.mkdtemp(prefix="void-classeviva-"))
+CV.ACCESSI = _PROVE / "classeviva_accesso.json"
+CV.REGISTRO_RIFIUTI = _PROVE / "classeviva.log"
 
 # Prima di qualunque print: i messaggi hanno emoji.
 assicura_utf8()
@@ -147,6 +155,10 @@ class Registro:
         self.choices = False
         self.compiti_rotti = False
         self.agenda_vuota = False
+        # Il registro vero, a volte: la password giusta respinta per qualche
+        # minuto con la stessa risposta di una sbagliata.
+        self.respingi = False
+        self.troppe = False
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         self.richieste.append(req)
@@ -159,7 +171,9 @@ class Registro:
         percorso = req.url.path
         if percorso.endswith("/auth/login"):
             corpo = json.loads(req.content)
-            if corpo["pass"] != PASSWORD:
+            if self.troppe:
+                return httpx.Response(429, json={"statusCode": 429, "error": "Too Many Requests"})
+            if corpo["pass"] != PASSWORD or self.respingi:
                 return httpx.Response(422, json={"statusCode": 422,
                                                  "error": "251:CvvRestApi/authentication failed",
                                                  "info": "WrongCredentials:r"})
@@ -510,6 +524,114 @@ check("stato: entra e conta, anche i compiti della sezione Compiti",
 
 
 # ══════════════════════════════════════════════════════════════════════
+titolo("8b. Credenziali giuste respinte per qualche minuto")
+# Il guasto vero, del 2026-09-19 e del 2026-09-28: al primo accesso del
+# giorno il registro respinge con 422 la password con cui V.O.I.D. era
+# entrato la sera prima, e cinque minuti dopo la riaccetta. V.O.I.D. diceva
+# "le credenziali non vanno, rimettile", il setup le respingeva allo stesso
+# modo, e intanto si riprovava due o tre volte per domanda.
+
+
+def accessi(r: Registro) -> int:
+    return sum(1 for q in r.richieste if q.url.path.endswith("/auth/login"))
+
+
+def scadi_pausa(**altro: Any) -> None:
+    d = CV._leggi_accessi()
+    d["riprova_dopo"] = (datetime.now() - timedelta(seconds=1)).isoformat(timespec="seconds")
+    d.update(altro)
+    CV._scrivi_accessi(d)
+
+
+def pausa_minuti(d: dict[str, Any]) -> float:
+    a, b = CV._istante(d.get("respinto_alle")), CV._istante(d.get("riprova_dopo"))
+    return (b - a).total_seconds() / 60 if a and b else -1
+
+
+reg = nuovo_registro()
+detto(action="voti")
+check("un accesso riuscito si ricorda, senza la password",
+      CV.ultimo_accesso_con("S1234567X", PASSWORD) is not None
+      and PASSWORD not in CV.ACCESSI.read_text(encoding="utf-8"))
+
+reg = nuovo_registro()
+reg.respingi = True
+out = detto(action="compiti")
+check("respinte le stesse credenziali: dice che non è la password",
+      out.startswith("NON È LA PASSWORD") and "sono entrato oggi alle" in out, f"({out[:90]})")
+check("e di non farla reinserire, non di rilanciare il setup",
+      "Non chiedere all'utente di reinserire" in out and "setup_classeviva" not in out)
+check("un tentativo solo per tutta la domanda (compiti e agenda ne facevano due)",
+      accessi(reg) == 1, f"({accessi(reg)})")
+out = detto(action="voti")
+check("nella pausa non si riprova: niente rete", accessi(reg) == 1 and out.startswith("NON È LA PASSWORD"))
+check("e dice quando riprova", "riprovo alle" in out, f"({out[:160]})")
+CV._dimentica_sessione()
+check("la pausa vale anche dopo un riavvio",
+      tool(action="medie").startswith("NON È LA PASSWORD") and accessi(reg) == 1)
+try:
+    CV._tutti_i_voti()
+    aspetta_anche_i_voti = False
+except CV.ClasseVivaError:
+    aspetta_anche_i_voti = True
+check("anche il controllo dei voti nuovi aspetta", aspetta_anche_i_voti and accessi(reg) == 1)
+primo = CV._leggi_accessi()
+scadi_pausa()
+detto(action="voti")
+secondo = CV._leggi_accessi()
+check("finita la pausa si riprova, una volta", accessi(reg) == 2, f"({accessi(reg)})")
+check("respinte di nuovo: la pausa si allunga, da 2 a 5 minuti",
+      pausa_minuti(primo) == 2 and pausa_minuti(secondo) == 5 and secondo.get("rifiuti") == 2,
+      f"({pausa_minuti(primo)}, {pausa_minuti(secondo)}, {secondo.get('rifiuti')})")
+annotato = CV.REGISTRO_RIFIUTI.read_text(encoding="utf-8")
+check("nel registro dei rifiuti c'è la risposta vera del server",
+      "251:CvvRestApi/authentication failed" in annotato and "stato 422" in annotato
+      and "erano entrate" in annotato)
+check("e non c'è la password", PASSWORD not in annotato)
+check("un gettone nella risposta non finisce nel registro",
+      "segreto" not in CV._senza_token('{"token": "segreto", "tokenAP": "segreto2"}'))
+
+cfg["classeviva_password"] = "cambiata-sul-sito"
+out = detto(action="voti")
+check("credenziali diverse non aspettano la pausa delle vecchie", accessi(reg) == 3, f"({accessi(reg)})")
+check("e mai viste entrare: non si dice che non è la password",
+      "NON È LA PASSWORD" not in out and "rifiutato nome utente o password" in out)
+cfg["classeviva_password"] = PASSWORD
+
+scadi_pausa(impronta_respinta=CV._impronta("S1234567X", PASSWORD), rifiuti=4,
+            respinto_dal=(datetime.now() - timedelta(hours=13)).isoformat(timespec="seconds"))
+out = detto(action="voti")
+check("respinte da più di 12 ore: forse la password è cambiata davvero",
+      "le respinge da" in out and "cambiata o è scaduta" in out, f"({out[-160:]})")
+check("con la pausa più lunga", pausa_minuti(CV._leggi_accessi()) == 30)
+
+reg.respingi = False
+scadi_pausa()
+out = detto(action="voti")
+check("il registro torna: si entra, e il rifiuto si dimentica",
+      "Matematica" in out and "respinto_alle" not in CV._leggi_accessi() and CV.in_pausa("S1234567X", PASSWORD) is None)
+
+reg = nuovo_registro()
+reg.troppe = True
+out = detto(action="voti")
+check("troppe richieste (429): detto così, e la password non c'entra",
+      "troppe richieste" in out and "la password non c'entra" in out and CV.in_pausa("S1234567X", PASSWORD) is not None)
+reg.troppe = False
+scadi_pausa()
+
+CV._scrivi_accessi({})
+reg = nuovo_registro()
+reg.respingi = True
+out = detto(action="voti")
+check("senza ricordo di accessi: le due strade, non «password sbagliata» e basta",
+      "o la password è cambiata sul registro" in out and "rifiuto temporaneo" in out, f"({out[:120]})")
+reg.respingi = False
+scadi_pausa()
+check("e rientrando si ricomincia a ricordare", "Matematica" in tool(action="voti")
+      and CV.ultimo_accesso_con("S1234567X", PASSWORD) is not None)
+
+
+# ══════════════════════════════════════════════════════════════════════
 titolo("9. Collegato a V.O.I.D.")
 radice = Path(__file__).parent
 sorgente = (radice / "main.py").read_text(encoding="utf-8")
@@ -547,19 +669,22 @@ cfg.update({"classeviva_user": "S1234567X", "classeviva_password": PASSWORD})
 import setup_classeviva as SETUP  # noqa: E402
 
 prove: list[tuple[str, str]] = []
+# Il registro finto del setup respinge anche la password giusta.
+respinge = [False]
 
 
 def finto_prova(u: str, p: str, ident: str | None) -> dict[str, Any]:
     prove.append((u, p))
-    if p == PASSWORD and u == "S1234567X":
+    if p == PASSWORD and u == "S1234567X" and not respinge[0]:
         return {"_status": 200, "_testo": "", "token": "t", "ident": "S1234567X"}
     return {"_status": 422, "_testo": "WrongCredentials", "statusCode": 422}
 
 
 salvato: dict[str, str] = {}
+stampato = [""]
 
 
-def gira(tastiera: list[str], password_nascoste: list[str]) -> int:
+def gira(tastiera: list[str], password_nascoste: list[str], collegato: bool = False) -> int:
     righe = iter(tastiera)
     nascoste = iter(password_nascoste)
     prove.clear()
@@ -572,13 +697,15 @@ def gira(tastiera: list[str], password_nascoste: list[str]) -> int:
     SETUP._prova = finto_prova
     SETUP._salva = salvato.update
     SETUP._verifica = lambda: 0
-    SETUP.CV.is_linked = lambda: False
+    SETUP.CV.is_linked = lambda: collegato
     import contextlib
     import io
+    uscita = io.StringIO()
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(uscita):
             return SETUP.main()
     finally:
+        stampato[0] = uscita.getvalue()
         builtins.input = originale_input
         SETUP.getpass.getpass, SETUP._prova, SETUP._salva, SETUP._verifica, CV.is_linked = vecchi
 
@@ -596,6 +723,37 @@ check("setup: al secondo giro la password si può scrivere in chiaro",
       esito == 0 and prove[-1] == ("S1234567X", PASSWORD), f"({len(prove)} prove)")
 esito = gira(["S1234567X", "", "n", "", "n"], ["x", "y", "z"])
 check("setup: tre rifiuti, esce senza salvare niente", esito == 1 and not salvato and len(prove) == 3)
+
+# La password giusta, gia' entrata, respinta dal registro per qualche
+# minuto: prima il setup diceva "rifiutato codice utente o password" e ne
+# chiedeva altre due, e ognuna era un tentativo respinto in piu'.
+respinge[0] = True
+esito = gira(["S1234567X"], [PASSWORD])
+check("setup: password già entrata e respinta: dice che non è sbagliata, e si ferma",
+      esito == 1 and len(prove) == 1 and not salvato and "la password non è sbagliata" in stampato[0]
+      and "V.O.I.D. è entrato con queste stesse credenziali" in stampato[0], f"({len(prove)} prove)")
+check("setup: e dice quando riprova V.O.I.D.", "V.O.I.D. riprova da solo" in stampato[0])
+esito = gira(["S1234567X"], [PASSWORD])
+check("setup: nella pausa la stessa password non si manda nemmeno",
+      esito == 1 and not prove and "Non insistere" in stampato[0], f"({len(prove)} prove)")
+esito = gira(["n"], [], collegato=True)
+check("setup: già collegato, con le credenziali respinte da poco, lo dice subito",
+      "Il registro ha respinto le credenziali salvate" in stampato[0])
+esito = gira(["S1234567X", "", "n", "", "n"], ["altra-1", "altra-2", "altra-3"])
+check("setup: una password diversa si prova anche durante la pausa (può essere quella nuova)",
+      len(prove) == 3 and "rifiutato codice utente o password" in stampato[0])
+respinge[0] = False
+scadi_pausa()
+esito = gira(["S1234567X"], [PASSWORD])
+check("setup: finita la pausa entra, e il rifiuto si dimentica",
+      esito == 0 and CV.in_pausa("S1234567X", PASSWORD) is None and "respinto_alle" not in CV._leggi_accessi())
+CV._scrivi_accessi({})
+respinge[0] = True
+esito = gira(["s", "S1234567X"], [PASSWORD], collegato=True)
+check("setup: senza ricordo, la password già salvata respinta vale come giusta",
+      esito == 1 and len(prove) == 1 and "già salvate" in stampato[0], f"({len(prove)} prove)")
+respinge[0] = False
+scadi_pausa()
 
 CV._trasporto = None
 CV._dimentica_sessione()
