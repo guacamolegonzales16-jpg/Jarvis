@@ -128,6 +128,16 @@ def chiudi_menu() -> None:
     aspetta(lambda: menu.isHidden())
 
 
+def chat_ferma() -> bool:
+    return win._scorri_chat.state() != U.QVariantAnimation.State.Running
+
+
+def coperto() -> bool:
+    """Al centro dell'ingranaggio c'e' la chat di lato, non lui."""
+    sotto = cw.childAt(tasto.geometry().center())
+    return sotto is not None and (sotto is win._pannello_chat or win._pannello_chat.isAncestorOf(sotto))
+
+
 def interruttore(chiave: str, sulla_scritta: bool = False) -> None:
     """Clic sull'interruttore di una parte (o sul suo nome), dalla pagina INTERFACCIA."""
     apri_menu()
@@ -151,6 +161,13 @@ check("nell'angolo in alto a destra, coi margini degli altri tasti",
 check("sulla colonna del tasto della chat", g.left() == t.left() and g.bottom() < t.top())
 check("il menu e' chiuso", menu.isHidden() and not menu.aperto and not tasto.isChecked())
 check("all'inizio tutte le parti ci sono", all(not w.isHidden() for w in PARTI.values()))
+# Prima che il volto (sezione 6) rimetta in ordine i widget: l'ordine giusto
+# deve esserci gia' da come nasce l'HUD.
+win.apri_chat(True)
+aspetta(chat_ferma)
+check("appena nato l'HUD, la chat aperta copre l'ingranaggio", coperto())
+win.apri_chat(False)
+aspetta(lambda: win._prompt.parent() is cw)
 
 # ══════════════════════════════════════════════════════════════════════
 print("--- 2. un clic apre gli indici ---")
@@ -296,16 +313,41 @@ check("e scollega come prima", scollegati == [1] and remoto.text() == win.TASTO_
 aspetta(fermo_remoto)
 
 # ══════════════════════════════════════════════════════════════════════
-print("--- 8. la chat aperta, e il suo tasto tolto ---")
+print("--- 8. la chat aperta copre l'ingranaggio ---")
+# Chiesto dall'utente il 2026-09-28: aperta, la chat di lato arriva fino
+# all'angolo in alto a destra e copre l'ingranaggio, invece di averlo sopra.
+
+
+chiudi_menu()
 win.apri_chat(True)
-aspetta(lambda: win._scorri_chat.state() != U.QVariantAnimation.State.Running)
-check("con la chat aperta l'ingranaggio si clicca ancora", cw.childAt(tasto.geometry().center()) is tasto)
+aspetta(chat_ferma)
+check("con la chat aperta l'ingranaggio è coperto dal pannello", coperto(),
+      f"({type(cw.childAt(tasto.geometry().center())).__name__})")
+# QTest consegna il clic al widget che gli si passa anche se e' coperto; il
+# clic vero va a chi sta sopra in quel punto.
+centro = tasto.geometry().center()
+sopra = cw.childAt(centro)
+clic(sopra, sopra.mapFrom(cw, centro))
+check("e un clic dove stava non apre il menu", not menu.aperto and menu.isHidden())
+win.apri_chat(False)
+aspetta(lambda: win._prompt.parent() is cw)
+check("chiusa la chat, l'ingranaggio torna in vista", cw.childAt(tasto.geometry().center()) is tasto)
 apri_menu()
-check("e il menu sta sopra la chat", cw.childAt(menu.geometry().center()) is menu)
-interruttore("chat")
+win.apri_chat(True)
+check("aprendo la chat il menu delle impostazioni si chiude",
+      not menu.aperto and aspetta(lambda: menu.isHidden()) and not tasto.isChecked())
+aspetta(chat_ferma)
+check("e aperto e chiuso il menu, la chat copre ancora l'ingranaggio", coperto())
+win._mostra_volto(True)
+check("col volto acceso la chat copre ancora l'ingranaggio", coperto())
+win._mostra_volto(False)
+aspetta(lambda: not win._volto.isVisible(), 5.0)
+# Con la chat aperta il menu non si raggiunge: il tasto della chat si toglie
+# da li' solo per altre strade (le scelte salvate, all'avvio).
+win.mostra_parte("chat", False)
 check("tolto il tasto, la chat aperta si richiude",
       not win.chat_aperta and aspetta(lambda: win._prompt.parent() is cw) and win._tasto_chat.isHidden())
-interruttore("chat")
+win.mostra_parte("chat", True)
 check("rimesso, il tasto c'e' e la chat resta chiusa", not win._tasto_chat.isHidden() and not win.chat_aperta)
 
 # ══════════════════════════════════════════════════════════════════════

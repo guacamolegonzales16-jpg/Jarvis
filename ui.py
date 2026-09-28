@@ -1596,9 +1596,9 @@ class TastoChat(QPushButton):
     Disegnato a mano: in un quadrato di trenta pixel una parola non ci
     sta, e un "‹" in monospazio esce piccolo e fuori centro. Chiuso mostra
     un fumetto, aperto una freccia verso destra, cioe' da che parte se ne
-    andra' il pannello. Filo e alpha sono quelli del tasto del controllo
-    remoto (spento, acceso, sotto il mouse): i due tasti sono della stessa
-    famiglia.
+    andra' il pannello. Senza contorno (chiesto dall'utente il 2026-09-28):
+    c'e' solo il disegno, con gli alpha della scritta del tasto del
+    controllo remoto (spento, acceso, sotto il mouse).
     """
 
     def __init__(self, parent: QWidget | None = None):
@@ -1612,14 +1612,13 @@ class TastoChat(QPushButton):
     def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
-        testo, filo = (TASTO_REMOTO_SOPRA if self.underMouse()
-                       else TASTO_REMOTO_ALFA[self.isChecked()])
+        testo = (TASTO_REMOTO_SOPRA if self.underMouse()
+                 else TASTO_REMOTO_ALFA[self.isChecked()])[0]
         # Nero pieno sotto: col volto acceso il tasto gli sta sopra, e
         # trasparente ci si vedrebbero passare dentro i suoi punti.
         p.fillRect(r, C.VOID)
         if self.isDown():
             p.fillRect(r, QColor(255, 255, 255, 20))
-        _filo(p, r, filo / 255)
 
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         penna = QPen(_bianco(testo / 255))
@@ -1951,9 +1950,11 @@ class TastoImpostazioni(QPushButton):
     """L'ingranaggio in alto a destra: apre e chiude il menu delle impostazioni.
 
     Della famiglia del tasto della chat, che gli sta sotto sulla stessa
-    colonna: stesso quadrato, stesso filo, disegnato a mano allo stesso
-    modo. Mentre il menu scende l'ingranaggio gira di un dente (`giro`, in
-    gradi, lo tiene la finestra): con sei denti sessanta gradi lo lasciano
+    colonna: stesso quadrato, disegnato a mano allo stesso modo, e come lui
+    senza contorno (chiesto dall'utente il 2026-09-28). Sta sotto la chat
+    di lato, che aperta arriva nel suo angolo e lo copre (vedi MainWindow).
+    Mentre il menu scende l'ingranaggio gira di un dente (`giro`, in gradi,
+    lo tiene la finestra): con sei denti sessanta gradi lo lasciano
     identico a prima, e chiudendo torna indietro.
     """
 
@@ -1972,12 +1973,10 @@ class TastoImpostazioni(QPushButton):
     def paintEvent(self, a0: QPaintEvent | None) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
-        testo, filo = (TASTO_REMOTO_SOPRA if self.underMouse()
-                       else TASTO_REMOTO_ALFA[self.isChecked()])
-        p.fillRect(r, C.VOID)
+        testo = (TASTO_REMOTO_SOPRA if self.underMouse()
+                 else TASTO_REMOTO_ALFA[self.isChecked()])[0]
         if self.isDown():
             p.fillRect(r, QColor(255, 255, 255, 20))
-        _filo(p, r, filo / 255)
 
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         penna = QPen(_bianco(testo / 255))
@@ -2648,11 +2647,12 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_scalda_qr, name="scalda-qr", daemon=True).start()
 
         # --- impostazioni ---------------------------------------------
-        # L'ingranaggio in alto a destra e il menu che scende da lui.
-        # Costruiti dopo tutto il resto: il menu aperto sta sopra a tutto,
-        # e l'ingranaggio resta cliccabile anche con la chat di lato aperta,
-        # che arriva fino al suo angolo.
+        # L'ingranaggio in alto a destra e il menu che scende da lui. Il
+        # menu, costruito dopo tutto il resto, aperto sta sopra a tutto.
+        # L'ingranaggio invece sta sotto la chat di lato: aperta, arriva fino
+        # al suo angolo e lo copre (chiesto dall'utente il 2026-09-28).
         self._tasto_impostazioni = TastoImpostazioni(root)
+        self._tasto_impostazioni.stackUnder(self._pannello_chat)
         self._tasto_impostazioni.clicked.connect(self._toggle_impostazioni)
         self._menu_impostazioni = MenuImpostazioni(root)
         self._menu_impostazioni.cambiata.connect(self._su_parte_cambiata)
@@ -3108,14 +3108,15 @@ class MainWindow(QMainWindow):
             # deve poter nascondere il prompt nemmeno per un fotogramma.
             for sopra in (self._left_panel, self._prompt, self._status, self._log):
                 sopra.raise_()
-            # Per ultimi la chat di lato e il suo tasto: il volto e' largo
-            # quanto la finestra, e le scritte in basso (etichette piene
-            # quanto la finestra) non devono passare sopra il pannello.
+            # Poi l'ingranaggio, e sopra di lui la chat di lato e il suo
+            # tasto: il volto e' largo quanto la finestra, e le scritte in
+            # basso (etichette piene quanto la finestra) non devono passare
+            # sopra il pannello, che aperto copre l'ingranaggio.
+            self._tasto_impostazioni.raise_()
             self._pannello_chat.raise_()
             self._tasto_chat.raise_()
-            # E sopra tutto le impostazioni: il menu aperto scende fin
+            # Sopra tutto il menu delle impostazioni: aperto scende fin
             # dentro il riquadro del volto.
-            self._tasto_impostazioni.raise_()
             self._menu_impostazioni.raise_()
         else:
             self._volto.chiudi()
@@ -3263,8 +3264,8 @@ class MainWindow(QMainWindow):
         menu = self._menu_impostazioni
         app = QApplication.instance()
         if aperto:
+            # L'ingranaggio non si alza: resta sotto la chat di lato.
             menu.apri()
-            self._tasto_impostazioni.raise_()
             if app is not None:
                 app.installEventFilter(self)
         else:
@@ -3368,6 +3369,10 @@ class MainWindow(QMainWindow):
         quando e' uscito del tutto: una chat sola, sempre in un posto solo.
         Un clic a meta' strada inverte la tendina da dov'e'.
         """
+        if aperta and self._menu_impostazioni.aperto:
+            # Il pannello copre l'ingranaggio: il suo menu non resta
+            # appeso sopra la chat senza niente da cui richiuderlo.
+            self._apri_impostazioni(False)
         self._chat_aperta = aperta
         self._tasto_chat.setChecked(aperta)
         if aperta and not self._chat_di_lato:
