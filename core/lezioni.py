@@ -85,6 +85,8 @@ PURI = frozenset({
     "impara", "save_memory", "memory_set", "memory_get", "memory_search", "memory_delete",
     "matematica", "open_app", "regola_volume", "computer_settings", "reminder", "system_status",
     "verifica_simulata",
+    # Solo numeri e i titoli dei progetti dell'utente: nessun testo di chi compra.
+    "itch",
 })
 
 # Il testo di una lezione: niente indirizzi web o email.

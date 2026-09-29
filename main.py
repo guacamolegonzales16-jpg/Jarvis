@@ -133,6 +133,9 @@ from actions.calendar_control  import calendar_control
 from actions.classeviva_control import ClasseVivaError, classeviva_control
 from actions.classeviva_control import is_linked as registro_collegato
 from actions.voti_nuovi       import VotiNuovi
+from actions.itch_control      import ItchError, itch_control
+from actions.itch_control      import collegato as itch_collegato
+from actions.vendite_nuove     import VenditeNuove
 from actions.weather_report    import weather_action
 from actions.send_message      import send_message
 from actions.reminder          import reminder
@@ -1108,6 +1111,28 @@ TOOL_DECLARATIONS = [
                 },
             },
             "required": ["action"],
+        }
+    },
+    {
+        "name": "itch",
+        "description": (
+            "Le vendite dei progetti dell'utente su itch.io (per esempio Sfera, "
+            "l'avatar per gli streamer): copie vendute, incassi, download "
+            "(la demo gratuita compresa) e visite alla pagina. Usalo per "
+            "'quante copie di Sfera ho venduto?', 'quanto ho guadagnato su "
+            "itch?', 'quanti hanno scaricato la demo?'.\n"
+            "Legge soltanto. Non inventare mai un numero che il tool non ha "
+            "restituito, e gli incassi dilli come li dà il tool: non "
+            "calcolare il netto."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "progetto": {
+                    "type": "STRING",
+                    "description": "Il nome del progetto, se l'utente ne nomina uno ('Sfera'). Vuoto per tutti.",
+                },
+            },
         }
     },
     {
@@ -2260,6 +2285,8 @@ class VoidLive:
         # e quando ha finito di rispondere dentro uno scambio: i voti si
         # dicono dopo una risposta di questo scambio, mai prima.
         self._voti_nuovi = VotiNuovi()
+        # Le vendite nuove su itch.io: stesso giro dei voti (vedi _guarda_le_vendite).
+        self._vendite_nuove = VenditeNuove()
         self._chiamato_alle = 0.0
         self._risposto_alle = 0.0
         # La frase dell'utente nel turno in corso: serve a riconoscere un
@@ -3715,6 +3742,13 @@ class VoidLive:
                 )
                 result = r or "Fatto."
 
+            elif name == "itch":
+                # Una richiesta di rete: fuori dal ciclo degli eventi, come il registro.
+                r = await loop.run_in_executor(
+                    None, lambda: itch_control(parameters=args, player=self.ui)
+                )
+                result = r or "Fatto."
+
             elif name == "calendar":
                 # Stessa ragione di Gmail: sono chiamate di rete bloccanti,
                 # e in esecuzione diretta spezzerebbero l'audio della
@@ -3977,17 +4011,26 @@ class VoidLive:
             await asyncio.sleep(1.0)
 
     def _momento_per_i_voti(self) -> bool:
-        """E' la pausa giusta per dire i voti nuovi.
+        """E' la pausa giusta per dire i voti nuovi: quella di tutte le notizie."""
+        return self._momento_per_le_notizie()
 
-        Alla prima chiamata dopo averli trovati, ma non subito: prima
+    def _momento_per_le_notizie(self) -> bool:
+        """E' la pausa giusta per dire una notizia non chiesta (voti, vendite).
+
+        Alla prima chiamata dopo averla trovata, ma non subito: prima
         V.O.I.D. risponde a quello che l'utente ha chiesto, poi — se nessuno
-        parla da PAUSA_PRIMA_DEI_VOTI_S e non c'e' niente in corso — li
+        parla da PAUSA_PRIMA_DEI_VOTI_S e non c'e' niente in corso — la
         aggiunge. Da dormiente mai: tace finche' non e' chiamato. E la
         risposta deve essere di questo scambio: quella dello scambio prima
-        farebbe dire i voti appena si dice "ok void", sopra la domanda.
+        farebbe dire la notizia appena si dice "ok void", sopra la domanda.
+        Con due notizie pronte si dice la prima, e la seconda nella pausa
+        dopo la risposta alla prima (`_notizia_alle`): subito dopo l'invio,
+        finche' Gemini non comincia a rispondere, V.O.I.D. sembra libero, e
+        senza questa condizione la seconda partiva un secondo dopo la prima.
         """
         risposto = self._risposto_alle
         return (risposto > self._chiamato_alle
+                and risposto > self._notizia_alle
                 and risposto > self._last_user_speech
                 and time.monotonic() - risposto >= self.PAUSA_PRIMA_DEI_VOTI_S
                 and self._is_armed() and not self.ui.muted and self._libero())
@@ -4003,8 +4046,57 @@ class VoidLive:
         # dire, e si riprova alla pausa dopo.
         if not await self._manda_al_modello(f"[VOTI] {testo}", "voti nuovi", attesa_s=0.0):
             return False
+        self._notizia_alle = time.monotonic()
         self.ui.write_log("SYS: Voti nuovi dal registro.")
         await asyncio.to_thread(self._voti_nuovi.detti, ids)
+        return True
+
+    # Quando e' partita l'ultima notizia non chiesta ([VOTI], [VENDITE]): la
+    # prossima aspetta la risposta a questa (_momento_per_le_notizie).
+    _notizia_alle = 0.0
+
+    # Ogni quanto si guardano le vendite su itch.io (actions/vendite_nuove.py):
+    # una richiesta leggera, in un thread. Dieci minuti di ritardo su una
+    # vendita non contano.
+    VENDITE_OGNI_S = 10 * 60
+
+    async def _guarda_le_vendite(self) -> None:
+        """Guarda itch.io ogni VENDITE_OGNI_S e dice le vendite nuove alla prima occasione.
+
+        itch.io non collegato o che non risponde: si riprova al giro dopo, e
+        nel frattempo non cambia niente. Vive quanto il programma.
+        """
+        prossimo = 0.0
+        while True:
+            if time.monotonic() >= prossimo:
+                prossimo = time.monotonic() + self.VENDITE_OGNI_S
+                try:
+                    if await asyncio.to_thread(itch_collegato):
+                        await asyncio.to_thread(self._vendite_nuove.controlla)
+                except ItchError as e:
+                    print(f"[Vendite] itch.io non letto, riprovo fra {self.VENDITE_OGNI_S // 60} minuti: {e}")
+                except Exception as e:
+                    print(f"[Vendite] ⚠️  Controllo non riuscito: {type(e).__name__}: {e}")
+            try:
+                await self._di_le_vendite_nuove()
+            except Exception as e:
+                print(f"[Vendite] ⚠️  Vendite nuove non dette: {type(e).__name__}: {e}")
+            await asyncio.sleep(1.0)
+
+    async def _di_le_vendite_nuove(self) -> bool:
+        """Manda [VENDITE] a Gemini, se c'e' qualcosa da dire ed e' il momento."""
+        if (self.session is None or not self._vendite_nuove.da_dire()
+                or not self._momento_per_le_notizie()):
+            return False
+        testo, detti = self._vendite_nuove.messaggio()
+        if not testo:
+            return False
+        # Come i voti: con la connessione in cambio restano da dire.
+        if not await self._manda_al_modello(f"[VENDITE] {testo}", "vendite nuove", attesa_s=0.0):
+            return False
+        self._notizia_alle = time.monotonic()
+        self.ui.write_log("SYS: Vendite nuove su itch.io.")
+        await asyncio.to_thread(self._vendite_nuove.detti, detti)
         return True
 
     async def _manda_al_modello(self, testo: str, cosa: str, attesa_s: float = 20.0) -> bool:
@@ -4895,6 +4987,7 @@ class VoidLive:
         self._memoria_via.set()
         avvia_indicizzazione()
         in_sottofondo(self._guarda_i_voti(), "voti-nuovi")
+        in_sottofondo(self._guarda_le_vendite(), "vendite-nuove")
         await self._avvia_dashboard()
 
     async def _avvia_dashboard(self) -> None:

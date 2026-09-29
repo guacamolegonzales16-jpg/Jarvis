@@ -57,6 +57,7 @@ _PRODUZIONE = (
     ".cache/ripasso.json",              # fin dove V.O.I.D. ha riletto il diario
     ".cache/nomi_spotify.json",         # i nomi di Spotify per il prossimo avvio
     ".cache/voti_visti.json",           # i voti del registro gia' visti, e quelli da dire
+    ".cache/vendite_viste.json",        # le vendite su itch.io gia' viste, e quelle da dire
     ".cache/classeviva_accesso.json",   # l'ultimo accesso al registro riuscito e l'ultimo respinto
     "logs/classeviva.log",              # le risposte del registro agli accessi respinti
 )

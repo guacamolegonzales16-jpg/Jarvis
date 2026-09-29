@@ -44,6 +44,9 @@ SEGRETI = {
     # come una password (vedi setup_calendar_bridge.py).
     "calendar_bridge_url": "CALENDAR_BRIDGE_URL",
     "google_client_secret": "GOOGLE_CLIENT_SECRET",
+    # Con la chiave di itch.io si legge il profilo e si cambiano le raccolte
+    # (vedi actions/itch_control.py e setup_itch.py).
+    "itch_api_key": "ITCH_API_KEY",
 }
 
 
