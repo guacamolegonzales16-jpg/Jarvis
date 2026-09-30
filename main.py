@@ -152,7 +152,7 @@ from actions.studio_libro      import esegui as studio_esegui
 from actions.studio_libro      import prepara as studio_prepara
 from actions.verifica_simulata import verifica_simulata
 from actions.tiktok_control    import tiktok_control
-from actions.desktop           import desktop_control
+from actions.scrivania         import desktop_control
 from actions.gestione_file     import file_controller
 from actions.trova_file        import avvia_lettura_immagini, trova_file
 from actions                   import allegati
@@ -3800,8 +3800,7 @@ class VoidLive:
                 result = r or "Done."
 
             elif name == "desktop_control":
-                r = await loop.run_in_executor(None, lambda: desktop_control(parameters=args, player=self.ui))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: desktop_control(args, player=self.ui))
 
             elif name == "code_helper":
                 result = await loop.run_in_executor(None, lambda: code_helper(args, player=self.ui))

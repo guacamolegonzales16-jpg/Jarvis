@@ -39,8 +39,6 @@ import sys
 import unicodedata
 from pathlib import Path
 
-from actions.desktop import cartelle_utente
-
 APRIBILI = frozenset({
     # documenti (niente .docm/.xlsm/.pptm: le macro sono codice)
     ".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".csv",
@@ -98,10 +96,18 @@ def cartella_nota(nome: str) -> Path:
                        "musica": "Music", "video": "Videos"}[nome]
 
 
+# I nomi con cui le cartelle dell'utente stanno nella cartella di casa, in
+# inglese (come le crea Windows) e in italiano (come a volte le rinomina chi usa il PC).
+_NOMI_IN_CASA = ("Desktop", "Documents", "Documenti", "Downloads", "Download", "Pictures", "Immagini", "Music",
+                 "Musica", "Videos", "Video")
+
+
 def cartelle_consentite() -> list[Path]:
-    """Dove si puo' aprire: le cartelle dell'utente, anche quelle spostate."""
-    spostate = [cartella_nota(n) for n in ("desktop", "documenti", "download", "immagini", "musica", "video")]
-    return cartelle_utente() + [c for c in spostate if c.exists()]
+    """Dove si puo' aprire: la cartella di casa e le cartelle dell'utente, anche quelle spostate."""
+    casa = Path.home()
+    candidate = [casa, *(casa / n for n in _NOMI_IN_CASA)]
+    candidate += [cartella_nota(n) for n in ("desktop", "documenti", "download", "immagini", "musica", "video")]
+    return [c for c in candidate if c.exists()]
 
 
 def cartelle_personali() -> list[Path]:

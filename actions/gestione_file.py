@@ -135,7 +135,7 @@ def misura(byte: int) -> str:
     return f"{valore:.1f} TB".replace(".", ",")
 
 
-def _cammina(radici: list[Path]) -> Iterator[Path]:
+def file_sotto(radici: list[Path]) -> Iterator[Path]:
     """I file sotto le radici, senza cartelle nascoste, di sistema o di V.O.I.D., al massimo VISTI_MAX."""
     visti = 0
     pila = list(reversed(radici))
@@ -268,7 +268,7 @@ def cerca(nome: str, estensione: str, p: Path, quanti: int) -> str:
     if not parola and not coda:
         raise FileError("dimmi il nome o l'estensione da cercare")
     trovati = []
-    for f in _cammina(radici_di(p)):
+    for f in file_sotto(radici_di(p)):
         if (not parola or parola in f.name.lower()) and (not coda or f.suffix.lower() == coda):
             trovati.append(f"📄 {f.name} ({misura(f.stat().st_size)}) — {f.parent}")
             if len(trovati) >= quanti:
@@ -279,7 +279,7 @@ def cerca(nome: str, estensione: str, p: Path, quanti: int) -> str:
 
 
 def piu_grandi(p: Path, quanti: int) -> str:
-    file = sorted(((f.stat().st_size, f) for f in _cammina(radici_di(p))), key=lambda c: c[0], reverse=True)
+    file = sorted(((f.stat().st_size, f) for f in file_sotto(radici_di(p))), key=lambda c: c[0], reverse=True)
     if not file:
         return "Lì non ci sono file."
     righe = [f"I {min(quanti, len(file))} file più grandi:"]
@@ -305,9 +305,9 @@ def _quando(istante: float) -> str:
     return datetime.fromtimestamp(istante).strftime("%d/%m/%Y %H:%M")
 
 
-def ordina_desktop(per: str = "tipo") -> str:
+def ordina_desktop(per: str = "tipo", desktop: Path | None = None) -> str:
     """I file del Desktop in cartelle per tipo, o per mese ("2026-09"). Cartelle e collegamenti restano."""
-    desktop = cartella_nota("desktop")
+    desktop = desktop or cartella_nota("desktop")
     spostati, saltati = [], []
     for voce in sorted(desktop.iterdir(), key=lambda v: v.name.lower()):
         if not voce.is_file() or voce.name.startswith(".") or voce.suffix.lower() in COLLEGAMENTI \
