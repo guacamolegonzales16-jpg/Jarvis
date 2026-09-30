@@ -257,6 +257,17 @@ def _esegui_codice(azione: str, a: dict) -> Azione | None:
                   cosa.lower())
 
 
+def _progetto(_azione: str, a: dict) -> Azione | None:
+    """dev_agent: scrive un progetto, installa pacchetti e lo esegue."""
+    cosa = _s(a, "description")
+    if not cosa:
+        return None          # senza descrizione dev_agent non fa niente
+    lingua = _s(a, "language") or "python"
+    return Azione("dev_agent:build", f"progetto {lingua}: {cosa[:80]}",
+                  f"Vuoi che scriva un progetto {lingua} che «{cosa[:160]}», installi i pacchetti che servono e "
+                  "lo esegua per provarlo? Sì o no?", f"{lingua}|{cosa.lower()}")
+
+
 def _risolvi_code_helper(args: dict) -> dict:
     """`auto` diventa l'azione vera, o un "run" chiesto a parole non si riconoscerebbe."""
     from actions.codice import azione_da
@@ -285,6 +296,7 @@ AZIONI: tuple[Voce, ...] = (
     Voce("digita_testo", None, _digita_in_chat),
     Voce("verifica_simulata", frozenset({"cancella_scheda"}), _scheda_studente),
     Voce("code_helper", frozenset({"run", "build"}), _esegui_codice, prepara=_risolvi_code_helper),
+    Voce("dev_agent", None, _progetto),
 )
 
 # Per la strada veloce: un tool che non e' qui non paga niente.

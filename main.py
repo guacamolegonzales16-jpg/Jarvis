@@ -157,7 +157,7 @@ from actions.gestione_file     import file_controller
 from actions.trova_file        import avvia_lettura_immagini, trova_file
 from actions                   import allegati
 from actions.codice            import code_helper
-from actions.dev_agent         import dev_agent
+from actions.progetti          import dev_agent
 from actions.web_search        import (
     _strip_sources,
     deep_investigation,
@@ -1978,14 +1978,16 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "dev_agent",
-        "description": "Builds complete multi-file projects from scratch: plans, writes files, installs deps, opens VSCode, runs and fixes errors.",
+        "description": ("Costruisce un progetto intero da una frase: il piano dei file, il codice, i pacchetti "
+                        "(in un ambiente suo), VS Code aperto, e lo prova e lo corregge finché parte. Chiede un sì "
+                        "a voce prima di cominciare: la domanda la fa lo strumento, tu chiamalo e basta."),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "description":  {"type": "STRING", "description": "What the project should do"},
-                "language":     {"type": "STRING", "description": "Programming language (default: python)"},
-                "project_name": {"type": "STRING", "description": "Optional project folder name"},
-                "timeout":      {"type": "INTEGER", "description": "Run timeout in seconds (default: 30)"},
+                "description":  {"type": "STRING", "description": "Cosa deve fare il progetto."},
+                "language":     {"type": "STRING", "description": "Il linguaggio: python (predefinito) o javascript."},
+                "project_name": {"type": "STRING", "description": "Il nome della cartella, se l'utente lo dice."},
+                "timeout":      {"type": "INTEGER", "description": "Quanti secondi può girare ogni prova (predefinito 30)."},
             },
             "required": ["description"]
         }
@@ -3834,8 +3836,7 @@ class VoidLive:
                 in_sottofondo(_fire_timer(), f"timer:{label}")
                 result = f"Timer impostato: {label}, {when_desc}."
             elif name == "dev_agent":
-                r = await loop.run_in_executor(None, lambda: dev_agent(parameters=args, player=self.ui, speak=self.speak))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: dev_agent(args, player=self.ui))
 
             elif name == "spotify":
                 r = await loop.run_in_executor(
