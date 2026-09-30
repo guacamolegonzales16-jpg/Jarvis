@@ -239,6 +239,31 @@ def _scheda_studente(_azione: str, a: dict) -> Azione | None:
                   "recuperare. Sì o no?", chi.lower())
 
 
+def _esegui_codice(azione: str, a: dict) -> Azione | None:
+    """Eseguire un programma: puo' fare qualunque cosa, e il nome del file lo sceglie il modello."""
+    from pathlib import Path
+
+    if azione == "run":
+        file = _s(a, "file_path")
+        if not file:
+            return None      # senza file code_helper non esegue niente
+        return Azione("code_helper:run", f"eseguire {file}",
+                      f"Vuoi che esegua il programma {Path(file).name}? Sì o no?", file.lower())
+    cosa = _s(a, "description")
+    if not cosa:
+        return None
+    return Azione("code_helper:build", f"scrivere ed eseguire un programma: {cosa[:80]}",
+                  f"Vuoi che scriva un programma che «{cosa[:160]}» e lo esegua per provarlo? Sì o no?",
+                  cosa.lower())
+
+
+def _risolvi_code_helper(args: dict) -> dict:
+    """`auto` diventa l'azione vera, o un "run" chiesto a parole non si riconoscerebbe."""
+    from actions.codice import azione_da
+
+    return {**args, "action": azione_da(args)}
+
+
 def _risolvi_computer_settings(args: dict) -> dict:
     from actions.computer_settings import risolvi_azione
 
@@ -259,6 +284,7 @@ AZIONI: tuple[Voce, ...] = (
     Voce("computer_control", frozenset({"hotkey"}), _tasti_che_chiudono),
     Voce("digita_testo", None, _digita_in_chat),
     Voce("verifica_simulata", frozenset({"cancella_scheda"}), _scheda_studente),
+    Voce("code_helper", frozenset({"run", "build"}), _esegui_codice, prepara=_risolvi_code_helper),
 )
 
 # Per la strada veloce: un tool che non e' qui non paga niente.
@@ -271,8 +297,12 @@ def _nome_azione(args: dict) -> str:
 
 
 def da_preparare(tool: str, args: dict) -> Callable[[dict], dict] | None:
-    """La preparazione da fare prima di `trova`, se questo tool ne ha una e serve."""
-    if tool not in TOOL or _nome_azione(args):
+    """La preparazione da fare prima di `trova`, se questo tool ne ha una e serve.
+
+    Serve quando l'azione non e' detta, o e' `auto` (code_helper): allora la
+    decide il tool dalle parole, e il controllo deve vedere la stessa.
+    """
+    if tool not in TOOL or _nome_azione(args) not in ("", "auto"):
         return None
     return next((v.prepara for v in AZIONI if v.tool == tool and v.prepara), None)
 

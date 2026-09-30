@@ -156,7 +156,7 @@ from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
 from actions.trova_file        import avvia_lettura_immagini, trova_file
 from actions                   import allegati
-from actions.code_helper       import code_helper
+from actions.codice            import code_helper
 from actions.dev_agent         import dev_agent
 from actions.web_search        import (
     _strip_sources,
@@ -1945,18 +1945,24 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "code_helper",
-        "description": "Writes, edits, explains, runs, or builds code files.",
+        "description": ("Scrive, modifica, spiega, migliora ed esegue codice nei file dell'utente, e guarda "
+                        "sullo schermo un errore di programmazione. Eseguire (run, build) chiede un sì a "
+                        "voce: la domanda la fa lo strumento, tu chiamalo e basta."),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "write | edit | explain | run | build | auto (default: auto)"},
-                "description": {"type": "STRING", "description": "What the code should do or what change to make"},
-                "language":    {"type": "STRING", "description": "Programming language (default: python)"},
-                "output_path": {"type": "STRING", "description": "Where to save the file"},
-                "file_path":   {"type": "STRING", "description": "Path to existing file for edit/explain/run/build"},
-                "code":        {"type": "STRING", "description": "Raw code string for explain"},
-                "args":        {"type": "STRING", "description": "CLI arguments for run/build"},
-                "timeout":     {"type": "INTEGER", "description": "Execution timeout in seconds (default: 30)"},
+                "action":      {"type": "STRING",
+                                "enum": ["auto", "write", "edit", "explain", "optimize", "run", "build", "screen_debug"],
+                                "description": ("write: scrive un programma | edit: cambia un file | explain | "
+                                                "optimize | run: esegue un file | build: scrive, esegue e corregge "
+                                                "finché funziona | screen_debug: l'errore sullo schermo | auto")},
+                "description": {"type": "STRING", "description": "Cosa deve fare il codice, o che modifica fare, o la domanda sull'errore."},
+                "language":    {"type": "STRING", "description": "Il linguaggio (predefinito python)."},
+                "output_path": {"type": "STRING", "description": "Dove salvare il file nuovo; vuoto = sul Desktop."},
+                "file_path":   {"type": "STRING", "description": "Il file su cui lavorare (edit, explain, optimize, run, screen_debug)."},
+                "code":        {"type": "STRING", "description": "Il codice, se l'utente lo detta invece di indicare un file."},
+                "args":        {"type": "STRING", "description": "Gli argomenti da passare al programma (run, build)."},
+                "timeout":     {"type": "INTEGER", "description": "Quanti secondi può durare il programma (predefinito 30)."},
             },
             "required": ["action"]
         }
@@ -3773,8 +3779,7 @@ class VoidLive:
                 result = r or "Done."
 
             elif name == "code_helper":
-                r = await loop.run_in_executor(None, lambda: code_helper(parameters=args, player=self.ui, speak=self.speak))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: code_helper(args, player=self.ui))
 
             elif name == "set_timer":
                 from datetime import datetime, timedelta
