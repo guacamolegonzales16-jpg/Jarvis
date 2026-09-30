@@ -35,7 +35,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import actions.computer_control as C
+import actions.comandi_pc as C
 import actions.input_sicuro as S
 import actions.pc_control as P
 from core import conferma
@@ -116,8 +116,6 @@ P.pyperclip = appunti             # type: ignore[assignment]
 P.time = type("T", (), {"sleep": staticmethod(lambda s: None)})()  # type: ignore[assignment]
 C.pyautogui = tastiera            # type: ignore[assignment]
 C.pyperclip = appunti             # type: ignore[assignment]
-C._PYAUTOGUI = True               # type: ignore[assignment]
-C._PYPERCLIP = True               # type: ignore[assignment]
 # Il testo si scrive con core/tastiera.scrivi (SendInput), non piu' con
 # pyautogui.write: senza questa riga le prove premerebbero tasti VERI nella
 # finestra in primo piano.
