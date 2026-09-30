@@ -202,7 +202,7 @@ try:
     principale = Path("main.py").read_text(encoding="utf-8")
     prompt = Path("core/prompt.txt").read_text(encoding="utf-8")
     check("la dichiarazione di file_controller offre 'open'", '"open | list |' in principale)
-    check("open_app rimanda i file a file_controller", "that is file_controller with action='open'" in principale)
+    check("open_app rimanda i file a file_controller", "file_controller con action='open'" in principale)
     check("file_controller in corsia 'schermo' (una finestra davanti al libro)",
           '"file_controller": "schermo"' in principale)
     check("nel prompt c'è la strada per aprire un file", "file_controller: \"apri il file dei compiti\"" in prompt)

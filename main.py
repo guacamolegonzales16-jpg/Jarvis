@@ -122,7 +122,7 @@ from memory.memory_manager import (
 
 from actions.file_processor    import file_processor
 from actions.flight_finder     import flight_finder
-from actions.open_app          import open_app
+from actions.apri_programma    import apri_programma
 from actions.app_launcher      import avvia_indicizzazione
 from actions.conversazioni     import conversazioni
 from actions.pc_tweaks         import pc_tweaks
@@ -546,17 +546,19 @@ TOOL_DECLARATIONS = [
     {
         "name": "open_app",
         "description": (
-            "Opens any application on the computer. Use whenever the user asks to "
-            "open, launch, or start any app, website, or program. Always call this "
-            "tool — never just say you opened it. Not for a file or a folder "
-            "(\"apri il PDF dei compiti\"): that is file_controller with action='open'."
+            "Apre un programma del computer per nome: 'apri Spotify', 'lancia Discord', "
+            "'apri le impostazioni', 'apri il prompt dei comandi'. Chiamalo ogni volta che "
+            "l'utente chiede di aprire, lanciare o avviare un programma, e non dire mai di "
+            "averlo aperto senza averlo chiamato: la risposta dice se è partito davvero. "
+            "Non per un file o una cartella (\"apri il PDF dei compiti\"): per quelli c'è "
+            "file_controller con action='open'."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "app_name": {
                     "type": "STRING",
-                    "description": "Exact name of the application (e.g. 'WhatsApp', 'Chrome', 'Spotify')"
+                    "description": "Il nome del programma come lo dice l'utente ('WhatsApp', 'Chrome', 'Spotify').",
                 }
             },
             "required": ["app_name"]
@@ -3360,8 +3362,7 @@ class VoidLive:
                 return types.FunctionResponse(id=fc.id, name=name, response=risposta)
 
             elif name == "open_app":
-                r = await loop.run_in_executor(None, lambda: open_app(parameters=args, response=None, player=self.ui))
-                result = r or f"Opened {args.get('app_name')}."
+                result = await loop.run_in_executor(None, lambda: apri_programma(args, player=self.ui))
 
             elif name == "digita_testo":
                 testo_da_scrivere = args.get("testo", "")
