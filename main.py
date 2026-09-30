@@ -1789,28 +1789,38 @@ TOOL_DECLARATIONS = [
     {
         "name": "browser_control",
         "description": (
-            "Controls any web browser: opening sites, searching, clicking, filling "
-            "forms, scrolling, screenshots, navigating — any web-based task. Always "
-            "pass 'browser' when the user names one ('open in Edge', 'use Firefox'). "
-            "Multiple browsers can run at once."
+            "Pilota un browser vero e visibile: aprire un sito, cercare, cliccare, scrivere nei "
+            "campi, compilare un modulo, scorrere, leggere il testo della pagina, fotografarla, "
+            "schede, avanti e indietro. Se l'utente nomina un browser ('aprilo in Edge', 'usa "
+            "Firefox') passalo in 'browser'; se ne possono tenere aperti più d'uno."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "go_to | search | click | type | scroll | fill_form | smart_click | smart_type | get_text | get_url | press | new_tab | close_tab | screenshot | back | forward | reload | switch | list_browsers | close | close_all"},
-                "browser":     {"type": "STRING", "description": "Target browser: chrome | edge | firefox | opera | operagx | brave | vivaldi | safari. Omit to use the currently active browser."},
-                "url":         {"type": "STRING", "description": "URL for go_to / new_tab action"},
-                "query":       {"type": "STRING", "description": "Search query for search action"},
-                "engine":      {"type": "STRING", "description": "Search engine: google | bing | duckduckgo | yandex (default: google)"},
-                "selector":    {"type": "STRING", "description": "CSS selector for click/type"},
-                "text":        {"type": "STRING", "description": "Text to click or type"},
-                "description": {"type": "STRING", "description": "Element description for smart_click/smart_type"},
-                "direction":   {"type": "STRING", "description": "up | down for scroll"},
-                "amount":      {"type": "INTEGER", "description": "Scroll amount in pixels (default: 500)"},
-                "key":         {"type": "STRING", "description": "Key name for press action (e.g. Enter, Escape, F5)"},
-                "path":        {"type": "STRING", "description": "Save path for screenshot"},
-                "incognito":   {"type": "BOOLEAN", "description": "Open in private/incognito mode"},
-                "clear_first": {"type": "BOOLEAN", "description": "Clear field before typing (default: true)"},
+                "action":      {"type": "STRING",
+                                "enum": ["go_to", "search", "click", "type", "scroll", "fill_form", "smart_click",
+                                         "smart_type", "get_text", "get_url", "press", "new_tab", "close_tab",
+                                         "screenshot", "back", "forward", "reload", "switch", "list_browsers",
+                                         "close", "close_all"],
+                                "description": ("go_to: apre 'url' | search: cerca 'query' | click: 'text' o "
+                                                "'selector' | type: scrive 'text' in 'selector' | smart_click / "
+                                                "smart_type: l'elemento detto a parole in 'description' | "
+                                                "fill_form: 'fields' | get_text: il testo della pagina | "
+                                                "screenshot | new_tab / close_tab | back / forward / reload | "
+                                                "switch: cambia browser | list_browsers | close | close_all")},
+                "browser":     {"type": "STRING", "description": "chrome | edge | firefox | brave | vivaldi | opera | operagx. Vuoto = quello in uso, o il predefinito di Windows."},
+                "url":         {"type": "STRING", "description": "L'indirizzo, per go_to e new_tab ('instagram' basta)."},
+                "query":       {"type": "STRING", "description": "Cosa cercare, per search."},
+                "engine":      {"type": "STRING", "description": "google (predefinito) | bing | duckduckgo | yandex"},
+                "selector":    {"type": "STRING", "description": "Un selettore CSS, per click e type."},
+                "text":        {"type": "STRING", "description": "Il testo da cliccare (click) o da scrivere (type, smart_type)."},
+                "description": {"type": "STRING", "description": "L'elemento detto a parole, per smart_click e smart_type ('Accedi', 'cerca')."},
+                "fields":      {"type": "OBJECT", "description": "Per fill_form: selettore CSS -> valore."},
+                "direction":   {"type": "STRING", "description": "up | down, per scroll."},
+                "amount":      {"type": "INTEGER", "description": "Quanto scorrere, in pixel (predefinito 500)."},
+                "key":         {"type": "STRING", "description": "Il tasto, per press (Enter, Escape, F5…)."},
+                "path":        {"type": "STRING", "description": "Dove salvare la fotografia; vuoto = sul Desktop."},
+                "clear_first": {"type": "BOOLEAN", "description": "Per type: svuotare il campo prima (predefinito sì)."},
             },
             "required": ["action"]
         }
@@ -3434,10 +3444,9 @@ class VoidLive:
                 # del tool, non qui: un import fatto nel ciclo lo ferma
                 # tutto, voce compresa, finche' non e' finito.
                 def _browser():
-                    from actions.browser_control import browser_control
-                    return browser_control(parameters=args, player=self.ui)
-                r = await loop.run_in_executor(None, _browser)
-                result = r or "Done."
+                    from actions.browser import browser_control
+                    return browser_control(args, player=self.ui)
+                result = await loop.run_in_executor(None, _browser)
 
             elif name == "leggi_appunti":
                 result = await loop.run_in_executor(None, leggi_appunti)
