@@ -106,13 +106,13 @@ def fotografa(grezzo: str | None) -> str:
     import mss
     import mss.tools
 
-    from actions.apri_file import cartella_nota, cartelle_consentite
+    from actions.apri_file import cartella_nota, e_personale
 
     dove = cartella_nota("desktop") / "void_screenshot.png"
     if grezzo:
         chiesto = Path(str(grezzo).strip().strip('"')).expanduser()
         dove = (chiesto if chiesto.is_absolute() else cartella_nota("desktop") / chiesto).resolve().with_suffix(".png")
-        if not any(dove.is_relative_to(c) for c in cartelle_consentite()):
+        if not e_personale(dove):
             raise ComandiError("la fotografia la salvo solo nelle tue cartelle")
     dove.parent.mkdir(parents=True, exist_ok=True)
     with mss.mss() as cattura:

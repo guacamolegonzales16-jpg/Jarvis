@@ -45,7 +45,7 @@ DESKTOP, DOCUMENTI, FUORI = _casa / "Desktop", _casa / "Documenti", _casa / "fuo
 for c in (DESKTOP, DOCUMENTI, FUORI):
     c.mkdir()
 AF.cartella_nota = lambda nome: DESKTOP if nome == "desktop" else DOCUMENTI  # type: ignore[assignment]
-AF.cartelle_consentite = lambda: [DESKTOP, DOCUMENTI]  # type: ignore[assignment]
+AF.cartelle_personali = lambda: [DESKTOP, DOCUMENTI]  # type: ignore[assignment]
 
 ok = fail = 0
 
@@ -188,6 +188,18 @@ check("neanche con ..", r.startswith("Non l'ho fatto"), r)
 r = fai(action="write", description="x", output_path=str(FUORI / "nuovo.py"))
 check("write fuori: no", r.startswith("Non l'ho fatto") and not (FUORI / "nuovo.py").exists(), r)
 check("fuori resta com'era", fuori.read_text(encoding="utf-8") == "print('segreto')\n")
+# e_personale vero, con Download fra le cartelle personali: la cartella di
+# V.O.I.D. ci sta dentro, ma resta fuori (li' ci sono .env e il codice che
+# parte al prossimo avvio), e AppData non e' mai personale.
+_vere = AF.cartelle_personali
+AF.cartelle_personali = lambda: [AF.CARTELLA_VOID.parent, DESKTOP]  # type: ignore[assignment]
+check("la cartella di V.O.I.D. non e' personale, anche se sta in Download",
+      not AF.e_personale(AF.CARTELLA_VOID / ".env") and not AF.e_personale(AF.CARTELLA_VOID / "main.py"))
+check("  ma il resto di Download si'", AF.e_personale(AF.CARTELLA_VOID.parent / "compiti.pdf"))
+check("AppData no", not AF.e_personale(Path.home() / "AppData" / "Roaming" / "x.py"))
+r = fai(action="explain", file_path=str(AF.CARTELLA_VOID / "main.py"))
+check("  e code_helper non legge main.py di V.O.I.D.", r.startswith("Non l'ho fatto"), r)
+AF.cartelle_personali = _vere  # type: ignore[assignment]
 check("un file che non c'e'", "non trovo il file" in fai(action="run", file_path=str(DOCUMENTI / "manca.py")))
 
 print("--- 6. auto, e la conferma ---")

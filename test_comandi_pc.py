@@ -47,7 +47,7 @@ DESKTOP, FUORI = _casa / "Desktop", _casa / "fuori"
 for c in (DESKTOP, FUORI):
     c.mkdir()
 AF.cartella_nota = lambda nome: DESKTOP  # type: ignore[assignment]
-AF.cartelle_consentite = lambda: [DESKTOP]  # type: ignore[assignment]
+AF.cartelle_personali = lambda: [DESKTOP]  # type: ignore[assignment]
 
 ok = fail = 0
 

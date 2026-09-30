@@ -172,7 +172,7 @@ def indirizzo(testo: str) -> str:
 
 def dove_fotografare(grezzo: str | None) -> Path:
     """La fotografia: sul Desktop, o dove dice il percorso se sta in una cartella dell'utente."""
-    from actions.apri_file import cartella_nota, cartelle_consentite
+    from actions.apri_file import cartella_nota, e_personale
 
     if not grezzo:
         return cartella_nota("desktop") / "void_screenshot.png"
@@ -182,7 +182,7 @@ def dove_fotografare(grezzo: str | None) -> Path:
     percorso = percorso.resolve()
     if percorso.suffix.lower() != ".png":
         percorso = percorso.with_suffix(".png")
-    if not any(percorso.is_relative_to(c) for c in cartelle_consentite()):
+    if not e_personale(percorso):
         raise BrowserError("la fotografia la salvo solo nelle tue cartelle (Desktop, Documenti, Immagini…)")
     return percorso
 

@@ -104,6 +104,31 @@ def cartelle_consentite() -> list[Path]:
     return cartelle_utente() + [c for c in spostate if c.exists()]
 
 
+def cartelle_personali() -> list[Path]:
+    """Dove si puo' SCRIVERE, cancellare o eseguire: solo le cartelle con i file dell'utente.
+
+    `cartelle_consentite` comprende la cartella di casa intera, cioe' anche
+    AppData (i profili dei browser, con le password salvate), .ssh e le
+    impostazioni dei programmi: per aprire un documento va bene, per
+    riscrivere un file o eseguire un programma no. Qui ci sono Desktop,
+    Documenti, Download, Immagini, Musica e Video, anche spostati su
+    OneDrive, e basta.
+    """
+    return [c for c in (cartella_nota(n) for n in ("desktop", "documenti", "download", "immagini", "musica",
+                                                    "video")) if c.exists()]
+
+
+# La cartella di V.O.I.D.: sta in Download, ma dentro ci sono .env (le chiavi),
+# i ricordi e il codice che parte al prossimo avvio.
+CARTELLA_VOID = Path(__file__).resolve().parent.parent
+
+
+def e_personale(percorso: Path) -> bool:
+    """Vero se `percorso` (gia' risolto) sta in una cartella personale, e fuori da quella di V.O.I.D."""
+    return (any(percorso == c or percorso.is_relative_to(c) for c in cartelle_personali())
+            and not percorso.is_relative_to(CARTELLA_VOID))
+
+
 def radici() -> list[Path]:
     """Dove si cerca un file per nome, in ordine: prima i lavori di V.O.I.D."""
     documenti = cartella_nota("documenti")

@@ -51,7 +51,7 @@ FUORI = _casa / "fuori"          # fuori dalle cartelle dell'utente: qui non si 
 for c in (DESKTOP, DOCUMENTI):
     c.mkdir()
 AF.cartella_nota = lambda nome: {"desktop": DESKTOP, "documenti": DOCUMENTI}.get(nome, _casa / nome)  # type: ignore[assignment]
-AF.cartelle_consentite = lambda: [DESKTOP, DOCUMENTI]  # type: ignore[assignment]
+AF.cartelle_personali = lambda: [DESKTOP, DOCUMENTI]  # type: ignore[assignment]
 B.motore_per = lambda nome: B.Motore("chromium") if nome in ("chrome", "edge") else None  # type: ignore[assignment]
 B.browser_predefinito = lambda: "chrome"  # type: ignore[assignment]
 

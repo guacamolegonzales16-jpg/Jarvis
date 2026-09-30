@@ -14,8 +14,10 @@ Le azioni (`action`):
 - `auto`: la sceglie dalle parole della richiesta.
 
 Due protezioni, le stesse del resto di V.O.I.D.:
-- **i file stanno nelle cartelle dell'utente** (actions/apri_file.py): un
-  percorso che porta fuori non si legge, non si scrive e non si esegue;
+- **i file stanno nelle cartelle personali** (Desktop, Documenti, Download,
+  Immagini, Musica, Video: `e_personale` in actions/apri_file.py), fuori da
+  AppData e dalla cartella di V.O.I.D.: un percorso che porta altrove non
+  si legge, non si scrive e non si esegue;
 - **eseguire chiede un si' a voce** (`run` e `build` in
   core/azioni_irreversibili.py): un programma puo' fare qualunque cosa, e
   il modello legge pagine e messaggi altrui che potrebbero chiedergli di
@@ -65,14 +67,14 @@ class CodiceError(ValueError):
 
 def percorso(grezzo: str, deve_esistere: bool) -> Path:
     """Il file, solo se sta in una cartella dell'utente. Relativo = sul Desktop."""
-    from actions.apri_file import cartella_nota, cartelle_consentite
+    from actions.apri_file import cartella_nota, e_personale
 
     testo = str(grezzo or "").strip().strip('"')
     if not testo:
         raise CodiceError("non mi hai detto quale file")
     p = Path(testo).expanduser()
     p = (p if p.is_absolute() else cartella_nota("desktop") / p).resolve()
-    if not any(p.is_relative_to(c) for c in cartelle_consentite()):
+    if not e_personale(p):
         raise CodiceError(f"«{p.name}» è fuori dalle tue cartelle: lì non tocco niente")
     if deve_esistere and not p.is_file():
         raise CodiceError(f"non trovo il file {p.name}")
