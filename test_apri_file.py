@@ -167,7 +167,7 @@ try:
         print("  --   collegamento simbolico non creabile qui (serve la modalità sviluppatore): saltato")
 
     print("--- 5. chi passa da qui ---")
-    import actions.file_controller as F
+    import actions.gestione_file as F
 
     aperti.clear()
     frase = F.file_controller({"action": "open", "path": "2026-09-28 Latino.pdf"})

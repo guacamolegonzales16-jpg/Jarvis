@@ -153,7 +153,7 @@ from actions.studio_libro      import prepara as studio_prepara
 from actions.verifica_simulata import verifica_simulata
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
-from actions.file_controller   import file_controller
+from actions.gestione_file     import file_controller
 from actions.trova_file        import avvia_lettura_immagini, trova_file
 from actions                   import allegati
 from actions.codice            import code_helper
@@ -1829,8 +1829,11 @@ TOOL_DECLARATIONS = [
     {
         "name": "file_controller",
         "description": (
-            "Manages files and folders: open, list, create, delete, move, copy, rename, read, write, find, "
-            "disk usage. 'open' shows a file or a folder to the user with its program (PDF, Word, images, "
+            "I file e le cartelle dell'utente: aprire, elencare, creare, cancellare (nel Cestino), "
+            "spostare, copiare, rinominare, leggere, scrivere, cercare per nome, i più grandi, lo spazio "
+            "sul disco, ordinare il Desktop. Lavora solo nelle sue cartelle (Desktop, Documenti, Download, "
+            "Immagini, Musica, Video). "
+            "'open' shows a file or a folder to the user with its program (PDF, Word, images, "
             "videos, folders): \"apri il file dei compiti\", \"aprimi il PDF\", \"apri la cartella dei "
             "compiti\". The files you made yourself (homework, study notes, simulated tests) are found by "
             "their name alone, e.g. path='2026-09-28 Latino.pdf'. Never say you cannot open a file without "
@@ -1840,14 +1843,20 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "open | list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
-                "path":        {"type": "STRING", "description": "File/folder path or shortcut: desktop, downloads, documents, home. For 'open': the full path, or just the file name"},
-                "destination": {"type": "STRING", "description": "Destination path for move/copy"},
-                "new_name":    {"type": "STRING", "description": "New name for rename"},
-                "content":     {"type": "STRING", "description": "Content for create_file/write"},
-                "name":        {"type": "STRING", "description": "File name to search for"},
-                "extension":   {"type": "STRING", "description": "File extension to search (e.g. .pdf)"},
-                "count":       {"type": "INTEGER", "description": "Number of results for largest"},
+                "action":      {"type": "STRING",
+                                "enum": ["open", "list", "create_file", "create_folder", "delete", "move", "copy",
+                                         "rename", "read", "write", "find", "largest", "disk_usage",
+                                         "organize_desktop", "info"],
+                                "description": "open | list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"},
+                "path":        {"type": "STRING", "description": "Il file o la cartella: un percorso, o desktop, downloads, documents, pictures, music, videos, home (anche 'documents/Scuola'). Per 'open': il percorso intero, o solo il nome del file."},
+                "name":        {"type": "STRING", "description": "Un nome da aggiungere a path ('verifica.pdf'); per find, il nome da cercare."},
+                "destination": {"type": "STRING", "description": "Dove, per move e copy."},
+                "new_name":    {"type": "STRING", "description": "Il nome nuovo, per rename."},
+                "content":     {"type": "STRING", "description": "Il testo, per create_file e write."},
+                "append":      {"type": "BOOLEAN", "description": "write: aggiungere in fondo invece di riscrivere."},
+                "extension":   {"type": "STRING", "description": "find: l'estensione (.pdf)."},
+                "count":       {"type": "INTEGER", "description": "largest: quanti (predefinito 10)."},
+                "mode":        {"type": "STRING", "description": "organize_desktop: by_type (predefinito) o by_date."},
             },
             "required": ["action"]
         }
@@ -3481,8 +3490,7 @@ class VoidLive:
                 testo = args.get("testo", "")
                 result = await loop.run_in_executor(None, lambda: scrivi_appunti(testo)) 
             elif name == "file_controller":
-                r = await loop.run_in_executor(None, lambda: file_controller(parameters=args, player=self.ui))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: file_controller(args, player=self.ui))
 
             elif name == "trova_file":
                 # L'indice di Windows e' COM e sincrono: fuori dal ciclo degli
