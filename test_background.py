@@ -113,7 +113,7 @@ check("annullare non stampa errori", asyncio.run(prova_annullata()).strip() == "
 
 print("--- 4. nel codice non restano attività orfane ---")
 
-SORGENTI = ("main.py", "dashboard/server.py", "actions/screen_processor.py",
+SORGENTI = ("main.py", "dashboard/server.py",
             "ui.py")
 
 

@@ -140,7 +140,8 @@ from actions.meteo             import meteo
 from actions.send_message      import send_message
 from actions.promemoria        import promemoria
 from actions.computer_settings import computer_settings
-from actions.screen_processor  import _capture_camera, _capture_screen
+from actions.cattura           import schermo as foto_schermo
+from actions.cattura           import webcam as foto_webcam
 from actions.youtube           import youtube
 from actions.riassunto         import esegui as riassunto_esegui
 from actions.riassunto         import prepara as riassunto_prepara
@@ -196,8 +197,8 @@ PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
 NOMI_SPOTIFY_PATH = BASE_DIR / ".cache" / "nomi_spotify.json"
 # Dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il turno
 # subito dopo una tool_call e risponde in un turno nuovo: vedi
-# _turno_fermo_sul_tool in _receive_audio. La sessione della vista
-# (actions/screen_processor.py) usa lo stesso modello, per la stessa voce.
+# _turno_fermo_sul_tool in _receive_audio. Anche le immagini dello schermo
+# e della webcam le guarda questa sessione (actions/cattura.py scatta e basta).
 LIVE_MODEL = "gemini-3.8-live"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000
@@ -3666,13 +3667,13 @@ class VoidLive:
                     angle = str(args.get("angle", "screen")).lower()
                     user_text = str(args.get("text", "What do you see?"))
                     if angle == "camera":
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
+                        img_b, mime_t = await loop.run_in_executor(None, foto_webcam)
                         self.ui.start_camera_stream()
                         self._vision_cam_active = True
                         print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
                         _stall = "camera"
                     else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                        img_b, mime_t = await loop.run_in_executor(None, foto_schermo)
                         print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
                         _stall = "screen"
                     self._pending_vision = (img_b, mime_t, user_text, angle)
@@ -3697,7 +3698,7 @@ class VoidLive:
                     self.ui.set_state("SCANNING")
                     self._scanning_active = True
                     subject = args.get("subject", "")
-                    img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
+                    img_b, mime_t = await loop.run_in_executor(None, foto_webcam)
                     self.ui.start_camera_stream()
                     self._vision_cam_active = True
 

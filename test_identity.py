@@ -33,16 +33,19 @@ VOCI_VALIDE = {
 
 print("--- 1. la voce e' valida e condivisa ---")
 from config import ASSISTANT_NAME, VOICE_NAME  # noqa: E402
+from pathlib import Path as _P  # noqa: E402
 
 check("VOICE_NAME e' una voce che l'API accetta", VOICE_NAME in VOCI_VALIDE,
       f"({VOICE_NAME})")
 check("non e' piu' la voce di prima", VOICE_NAME != "Charon")
 check("ASSISTANT_NAME impostato", ASSISTANT_NAME == "V.O.I.D.", f"({ASSISTANT_NAME})")
 
-import actions.screen_processor as SP  # noqa: E402
-
-check("la sessione vision usa la stessa voce", SP.VOICE_NAME == VOICE_NAME,
-      f"(vision {SP.VOICE_NAME} = principale {VOICE_NAME})")
+# La seconda sessione Live per le immagini (con la sua voce, da tenere
+# uguale a questa) non c'e' piu': dal 2026-09-30 schermo e webcam li guarda
+# la sessione principale, e actions/cattura.py scatta e basta.
+check("nessuna seconda sessione Live per la vista",
+      "live.connect" not in _P("actions/cattura.py").read_text(encoding="utf-8")
+      and not _P("actions/screen_processor.py").exists())
 
 print("--- 2. il config reale della sessione Live ---")
 live: Any = M.VoidLive.__new__(M.VoidLive)
@@ -96,9 +99,6 @@ _main_src = open("main.py", encoding="utf-8").read()
 check("il saluto non pesca piu' nomi dalla memoria",
       'Address the user as' not in _main_src)
 
-import actions.screen_processor as _SP  # noqa: E402
-check("anche la sessione vision saluta uguale",
-      "signore" in _SP._SYSTEM_PROMPT and "every reply" in _SP._SYSTEM_PROMPT.lower())
 
 _main = open("main.py", encoding="utf-8").read()
 # Qui si controllava anche che in main.py ci fosse "Signore,": l'unica frase
@@ -156,7 +156,6 @@ check("main.py invia quel valore", '"speaker": "void"' in src)
 print("--- il saluto d'avvio ---")
 # Due modi in cui "veniva male": letto ad alta voce come istruzione, e
 # detto in inglese quando la lingua non era in memoria.
-from pathlib import Path as _P  # noqa: E402
 
 _main = _P("main.py").read_text(encoding="utf-8")
 _saluto = _main.split("_send_startup_greeting", 1)[1][:2200]
@@ -262,8 +261,8 @@ check("ma prompt.txt dice ancora che V.O.I.D. non lo e'",
 # lo direbbero davvero.
 _sir = []
 for _f in _sorgenti:
-    if ".bak" in _f.name or _f.name == "screen_processor.py":
-        continue                      # li' "sir" e' spiegato al modello, non detto
+    if ".bak" in _f.name:
+        continue
     for _n, _riga in enumerate(_f.read_text(encoding="utf-8").splitlines(), 1):
         if _re.search(r"\bsirs?\b", _riga, _re.IGNORECASE):
             _sir.append(f"{_f}:{_n}")

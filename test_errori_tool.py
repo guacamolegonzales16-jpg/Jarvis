@@ -345,7 +345,7 @@ check("il limite di tempo di V.O.I.D.: errore 'timeout', da non richiamare",
       r.get("type") == E.TIMEOUT and r.get("retryable") is False
       and "potrebbe essere ancora in corso" in str(r.get("message")), str(r)[:100])
 
-M._capture_screen = _Guasto(OSError(SEGRETO))
+M.foto_schermo = _Guasto(OSError(SEGRETO))
 v.ui = _UI()
 r, _ = prova(v, "screen_process", {"angle": "screen"})
 check("una cattura dello schermo fallita libera la vista",
