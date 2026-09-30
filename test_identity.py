@@ -107,7 +107,7 @@ _main = open("main.py", encoding="utf-8").read()
 # testo dell'eccezione. Gli errori dei tool adesso li dice Gemini, dalla
 # risposta strutturata (vedi test_errori_tool.py).
 check("nessun 'Sir,' rimasto in main.py", "Sir," not in _main)
-_meteo = open("actions/weather_report.py", encoding="utf-8").read()
+_meteo = open("actions/meteo.py", encoding="utf-8").read()
 check("nemmeno nel meteo", "Sir," not in _meteo)
 
 print("--- 3. il tool di spegnimento e' allineato ---")

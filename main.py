@@ -136,7 +136,7 @@ from actions.voti_nuovi       import VotiNuovi
 from actions.itch_control      import ItchError, itch_control
 from actions.itch_control      import collegato as itch_collegato
 from actions.vendite_nuove     import VenditeNuove
-from actions.weather_report    import weather_action
+from actions.meteo             import meteo
 from actions.send_message      import send_message
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
@@ -1208,11 +1208,13 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "weather_report",
-        "description": "Gives the weather report to user",
+        "description": ("Il meteo di una città: apre nel browser la pagina delle previsioni "
+                        "e l'utente le vede sullo schermo. 'Che tempo fa a Roma?', 'piove domani?'"),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "city": {"type": "STRING", "description": "City name"}
+                "city": {"type": "STRING", "description": "La città ('Roma', 'San Donà di Piave')."},
+                "time": {"type": "STRING", "description": "Quando, se l'utente lo dice: 'domani', 'sabato'."},
             },
             "required": ["city"]
         }
@@ -3400,8 +3402,7 @@ class VoidLive:
                 quantita = args.get("quantita", 100)
                 result = await loop.run_in_executor(None, lambda: scorri_pagina(direzione, quantita))
             elif name == "weather_report":
-                r = await loop.run_in_executor(None, lambda: weather_action(parameters=args, player=self.ui))
-                result = r or "Weather delivered."
+                result = await loop.run_in_executor(None, lambda: meteo(args, player=self.ui))
 
             elif name == "regola_volume":
                 azione = args.get("azione", "su")
