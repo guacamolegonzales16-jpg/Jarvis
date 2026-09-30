@@ -57,7 +57,7 @@ import memory_db as _memory_db  # noqa: E402
 
 _memory_db._shared_db = _memory_db.MemoryDB(_CONFIG_DI_PROVA.parent / "memoria_prova.db")
 
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
 

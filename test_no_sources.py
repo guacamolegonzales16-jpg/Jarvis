@@ -167,7 +167,7 @@ sconosciuti = sorted(usati - ESISTENTI)
 check("tutti i modelli citati esistono", not sconosciuti, str(sconosciuti))
 
 print("--- 10. il riquadro sta in basso a destra ---")
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import ui as U  # noqa: E402
 

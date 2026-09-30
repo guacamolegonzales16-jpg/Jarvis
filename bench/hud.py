@@ -49,8 +49,8 @@ def main() -> int:
         secondi = float(sys.argv[sys.argv.index("--secondi") + 1])
     os.chdir(RADICE)
 
-    from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtCore import QObject, QTimer, Signal
+    from PySide6.QtWidgets import QApplication
 
     import ui as U
 
@@ -99,7 +99,7 @@ def main() -> int:
     risultati: dict[str, Any] = {}
 
     class Ponte(QObject):
-        fine = pyqtSignal()
+        fine = Signal()
 
     ponte = Ponte()
     ponte.fine.connect(app.quit)

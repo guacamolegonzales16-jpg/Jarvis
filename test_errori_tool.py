@@ -10,7 +10,7 @@ Un tool che si rompe non si porta dietro la sessione, l'HUD o gli altri tool.
   3. le azioni pericolose: mai ripetute, e i controlli di conferma restano;
   4. la sessione Live resta viva: il ciclo di ricezione continua a leggere,
      gli altri tool del turno rispondono, send_tool_response parte;
-  5. l'HUD vero (PyQt6, fuori schermo) non cade e torna a riposo.
+  5. l'HUD vero (PySide6, fuori schermo) non cade e torna a riposo.
 
 Che Gemini, ricevuto l'errore, risponda in modo sensato si vede solo col
 modello vero: tests/verifica_live_errori_tool.py, da lanciare a mano.
@@ -581,7 +581,7 @@ check("dopo un ricollegamento l'errore arriva come errore",
 # ══════════════════════════════════════════════════════════════════════
 print("\n5. L'HUD vero non cade")
 # ══════════════════════════════════════════════════════════════════════
-from PyQt6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QTimer  # noqa: E402
 
 import ui as U  # noqa: E402
 

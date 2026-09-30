@@ -66,7 +66,7 @@ def figlio(con_rete: bool) -> None:
         t = fase("finestra", t)
 
         # Il primo fotogramma della sfera: e' quando l'utente vede qualcosa.
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
         mesh = ui._win._mesh
         dipinto = {"si": False}
         originale = mesh.paintEvent

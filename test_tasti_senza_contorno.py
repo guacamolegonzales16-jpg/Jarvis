@@ -5,7 +5,7 @@ I tasti dell'HUD senza contorno: di ognuno si vede solo la scritta (o il
 disegno, per l'ingranaggio e il fumetto della chat). Chiesto dall'utente il
 2026-09-28, prima per l'ingranaggio e la chat, poi per tutti.
 
-L'HUD vero (PyQt6, fuori schermo). Ogni tasto si fotografa con grab() in
+L'HUD vero (PySide6, fuori schermo). Ogni tasto si fotografa con grab() in
 tutti i suoi stati — a riposo e sotto il mouse, spento e acceso, il
 riquadro degli allegati vuoto e con un file — e si guarda l'anello di
 pixel sul bordo: dev'essere tutto spento, mentre dentro la scritta c'e'.
@@ -39,10 +39,10 @@ _PROVE = Path(tempfile.mkdtemp(prefix="void-tasti-"))
 CFG._CONFIG_PATH = _PROVE / "config" / "api_keys.json"
 CFG._dimentica_cache()
 
-from PyQt6.QtCore import QPoint  # noqa: E402
-from PyQt6.QtGui import QColor, QImage  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
 
@@ -97,9 +97,9 @@ def sotto_il_mouse(wdg: QWidget, si: bool) -> None:
     # Per uscire lo si porta in alto al centro, sotto l'orologio: lontano
     # dai tasti e sopra la configurazione iniziale, dove sta AVVIA.
     if si:
-        QTest.mouseMove(wdg, wdg.rect().center())  # pyright: ignore[reportCallIssue, reportArgumentType]
+        QTest.mouseMove(wdg, wdg.rect().center())
     else:
-        QTest.mouseMove(cw, QPoint(cw.width() // 2, cw.height() // 8))  # pyright: ignore[reportCallIssue, reportArgumentType]
+        QTest.mouseMove(cw, QPoint(cw.width() // 2, cw.height() // 8))
     QApplication.processEvents()
 
 

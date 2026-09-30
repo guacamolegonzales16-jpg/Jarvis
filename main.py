@@ -2537,8 +2537,8 @@ class VoidLive:
         quit() va chiamato dal thread della UI: invokeMethod lo mette in
         coda a quel thread, che e' il modo di Qt per farlo da fuori.
         """
-        from PyQt6.QtCore import QMetaObject, Qt
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtCore import QMetaObject, Qt
+        from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance()
         if app is not None:

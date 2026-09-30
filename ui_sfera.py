@@ -44,9 +44,9 @@ import ctypes
 import sys
 from typing import Any
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPaintEvent, QScreen
-from PyQt6.QtWidgets import QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPaintEvent, QScreen
+from PySide6.QtWidgets import QWidget
 
 # Il lato della finestra e la distanza dall'angolo, in pixel logici. Il
 # raggio a riposo e' il 27% del lato, come nell'HUD: con il respiro e
@@ -180,7 +180,7 @@ class SferaAngolo(QWidget):
             return
         self.update()
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         w, h = self.width(), self.height()
         dpr = self.devicePixelRatioF()
         buf = self._buffer

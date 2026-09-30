@@ -78,7 +78,7 @@ def _raggio_disegnato(m: Any) -> float:
     si disegna una volta e si misura il punto acceso piu' lontano.
     """
     import numpy as np
-    from PyQt6.QtGui import QColor, QImage, QPainter
+    from PySide6.QtGui import QColor, QImage, QPainter
 
     n = 1000
     img = QImage(n, n, QImage.Format.Format_RGB32)
@@ -87,7 +87,7 @@ def _raggio_disegnato(m: Any) -> float:
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     m.disegna_sfera(p, n / 2, n / 2, RAGGIO_UI)
     p.end()
-    pixel = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), dtype=np.uint8).reshape(n, n, 4)
+    pixel = np.frombuffer(bytes(img.constBits()), dtype=np.uint8, count=img.sizeInBytes()).reshape(n, n, 4)
     ys, xs = np.nonzero(pixel[:, :, :3].max(axis=2) > 8)
     return float(np.hypot(xs - n / 2, ys - n / 2).max())
 
@@ -97,8 +97,8 @@ def disegna(lato: int, angoli: float = 0.0) -> Any:
 
     Serve una QApplication gia' creata: FlowMesh e' un QWidget.
     """
-    from PyQt6.QtCore import QRectF, Qt
-    from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
 
     m = _sfera()
     grande = lato * SOVRA
@@ -126,14 +126,14 @@ def disegna(lato: int, angoli: float = 0.0) -> Any:
 def scrivi_ico(destinazione: Path = ICO) -> Path:
     """L'ICO: una piastrella disegnata apposta per ogni misura."""
     from PIL import Image
-    from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 
     immagini = []
     for misura in sorted(MISURE_ICO):
         dati = QByteArray()
         buffer = QBuffer(dati)
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        disegna(misura, ANGOLI_ICO).save(buffer, "PNG")
+        disegna(misura, ANGOLI_ICO).save(buffer, b"PNG")
         buffer.close()
         immagini.append(Image.open(io.BytesIO(bytes(dati.data()))).convert("RGBA"))
     # Pillow usa l'immagine data per ogni misura che trova in append_images
@@ -173,7 +173,7 @@ def applica(app: Any) -> None:
         except Exception as e:
             print(f"[VOID] ⚠️  ID applicazione non impostato ({type(e).__name__}): nella barra resta l'icona di Python")
     if ICO.exists():
-        from PyQt6.QtGui import QIcon
+        from PySide6.QtGui import QIcon
 
         app.setWindowIcon(QIcon(str(ICO)))
 
@@ -183,7 +183,7 @@ if __name__ == "__main__":
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     sys.path.insert(0, str(RADICE))
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication(sys.argv)
     print(f"{scrivi_ico().name}: {', '.join(map(str, MISURE_ICO))}")

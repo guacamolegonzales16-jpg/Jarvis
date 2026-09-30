@@ -314,8 +314,8 @@ check("e nessun tono ha il blu sopra il rosso",
 check("l'alone e' bianco neutro, non azzurro",
       ui_volto.BAGLIORE == (255, 255, 255), f"({ui_volto.BAGLIORE})")
 
-from PyQt6.QtGui import QColor, QImage, QPainter  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 v = ui_volto.VoltoUmano()

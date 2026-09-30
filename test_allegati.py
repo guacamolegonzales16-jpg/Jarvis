@@ -243,9 +243,9 @@ try:
     risposta["testo"] = "È una verifica di latino su due pagine."
 
     print("--- 5. l'HUD ---")
-    from PyQt6.QtCore import QMimeData, QPointF, Qt, QUrl
-    from PyQt6.QtGui import QDropEvent, QMouseEvent
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent, QMouseEvent
+    from PySide6.QtWidgets import QApplication
 
     import ui as U
 

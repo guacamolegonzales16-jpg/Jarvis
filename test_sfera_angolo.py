@@ -34,10 +34,10 @@ from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QEvent, Qt  # noqa: E402
-from PyQt6.QtGui import QGuiApplication  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
 
@@ -45,6 +45,12 @@ assicura_utf8()
 
 import ui as U  # noqa: E402
 import ui_sfera as SF  # noqa: E402
+
+# Lo stato vero di Windows dipende da cosa c'e' sullo schermo mentre gira la
+# prova: con un gioco a schermo intero aperto la sfera non compare mai, e
+# meta' della suite falliva. Qui e' sempre "niente gioco"; il caso del
+# gioco si prova piu' sotto, forzandolo.
+SF.schermo_intero_esclusivo = lambda: False  # type: ignore[assignment]
 
 ok = fail = 0
 
@@ -62,7 +68,7 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 def aspetta(condizione: Any, entro: float = 2.0) -> bool:
     limite = time.monotonic() + entro
     while not condizione() and time.monotonic() < limite:
-        QTest.qWait(10)  # pyright: ignore[reportCallIssue]
+        QTest.qWait(10)
     return bool(condizione())
 
 
@@ -141,13 +147,12 @@ richiamo()
 check("e da muto il richiamo non la accende", spenta())
 win._toggle_mute()
 
-vero_esclusivo = SF.schermo_intero_esclusivo
 SF.schermo_intero_esclusivo = lambda: True  # type: ignore[assignment]
 try:
     richiamo()
     check("un gioco a schermo intero esclusivo: non compare", spenta())
 finally:
-    SF.schermo_intero_esclusivo = vero_esclusivo  # type: ignore[assignment]
+    SF.schermo_intero_esclusivo = lambda: False  # type: ignore[assignment]
 
 print("\n── Il disegno ──")
 massa = win._mesh

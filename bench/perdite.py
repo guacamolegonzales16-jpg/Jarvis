@@ -171,8 +171,8 @@ def main() -> int:
         M.sd.RawOutputStream = UscitaVeloce()  # type: ignore[assignment]
         M.genai.Client = ClientFinto  # type: ignore[assignment,misc]
 
-        from PyQt6.QtCore import QObject, pyqtSignal
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtCore import QObject, Signal
+        from PySide6.QtWidgets import QApplication
 
         ui = M.VoidUI("face.png")
         app = QApplication.instance()
@@ -207,7 +207,7 @@ def main() -> int:
         camp = CampionatoreRisorse(ogni_s=2.0).avvia()
 
         class Ponte(QObject):
-            fine = pyqtSignal()
+            fine = Signal()
 
         ponte = Ponte()
         ponte.fine.connect(app.quit)

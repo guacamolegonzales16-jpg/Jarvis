@@ -19,14 +19,14 @@ from __future__ import annotations
 import os
 import sys
 import time
-from typing import Any, cast
+from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-from PyQt6.QtCore import QPointF, QRectF, Qt  # noqa: E402
-from PyQt6.QtGui import QImage, QPainter, QPen, QPolygonF  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF, Qt  # noqa: E402
+from PySide6.QtGui import QImage, QPainter, QPen, QPolygonF  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
 
@@ -51,10 +51,7 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 
 
 def byte(img: QImage) -> np.ndarray:
-    ptr = img.constBits()
-    assert ptr is not None
-    ptr.setsize(img.sizeInBytes())
-    return np.frombuffer(cast(Any, ptr), np.uint8).copy()
+    return np.frombuffer(img.constBits(), np.uint8, count=img.sizeInBytes()).copy()
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -191,7 +188,9 @@ def particelle_di_prima(volto: Any, p: QPainter, px: np.ndarray, py: np.ndarray,
     p.save()
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
     p.setOpacity(vivo)
-    p.drawPixmapFragments(vecchi, volto._atlanti[livello])  # type: ignore[arg-type]
+    # Uno per volta, come oggetti separati: e' il modo di prima.
+    for f in vecchi:
+        p.drawPixmapFragments(f, 1, volto._atlanti[livello])
     p.restore()
 
 

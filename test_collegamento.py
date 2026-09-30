@@ -125,9 +125,9 @@ lnk.unlink()
 
 # ══════════════════════════════════════════════════════════════════════
 print("--- 2. il tasto in basso a destra ---")
-from PyQt6.QtCore import Qt  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 import ui as U  # noqa: E402
 
@@ -141,7 +141,7 @@ app.processEvents()
 def aspetta(condizione, entro: float = 10.0) -> bool:
     limite = time.monotonic() + entro
     while not condizione() and time.monotonic() < limite:
-        QTest.qWait(20)  # pyright: ignore[reportCallIssue]
+        QTest.qWait(20)
     return bool(condizione())
 
 
@@ -158,7 +158,7 @@ for nome, w in (("le righe della chat", win._log), ("la riga di stato", win._sta
                 ("il tasto della chat", win._tasto_chat)):
     check(f"non tocca {nome}", not t.intersects(w.geometry()))
 
-QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)
 check("il clic lo crea, in un thread, e il tasto lo dice",
       aspetta(lambda: not win._collegamento_in_corso) and tasto.text() == "SUL DESKTOP"
       and (FINTO / "V.O.I.D..lnk").exists(), tasto.text())
@@ -166,7 +166,7 @@ check("e nella chat c'è la riga", "creato sul desktop" in win._log._voci[-1][0]
 check("la scritta nuova ci sta", W - tasto.geometry().right() < 40
       and tasto.width() > U.QFontMetrics(tasto.font()).horizontalAdvance("SUL DESKTOP"))
 check("il fuoco resta al prompt", win.focusWidget() is win._prompt)
-QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(tasto, Qt.MouseButton.LeftButton)
 check("un secondo clic dice che c'è già", aspetta(lambda: not win._collegamento_in_corso)
       and "c'è già" in win._log._voci[-1][0], win._log._voci[-1][0])
 

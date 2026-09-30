@@ -281,7 +281,7 @@ titolo("Interfaccia")
 try:
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
 
     import ui as U
     app = QApplication.instance() or QApplication([])

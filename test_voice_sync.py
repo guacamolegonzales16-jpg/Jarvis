@@ -12,7 +12,7 @@ assicura_utf8()
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-from PyQt6.QtGui import QImage, QPainter  # noqa: E402
+from PySide6.QtGui import QImage, QPainter  # noqa: E402
 
 import main as M  # noqa: E402
 import ui as U  # noqa: E402

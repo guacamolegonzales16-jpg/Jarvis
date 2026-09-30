@@ -31,6 +31,7 @@ Comandi:      /remote  /mute  /clear  /umano
 
 from __future__ import annotations
 
+import ctypes
 import math
 import platform
 import sys
@@ -38,12 +39,13 @@ import textwrap
 import threading
 import time
 from collections import deque
-from typing import Any, cast
+from typing import Any
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import (
+import shiboken6
+from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QObject,
@@ -53,9 +55,9 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QCursor,
     QDragEnterEvent,
@@ -77,7 +79,7 @@ from PyQt6.QtGui import (
     QShortcut,
     QWheelEvent,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFileDialog,
@@ -202,15 +204,23 @@ def _poligono(n: int) -> tuple[QPolygonF, np.ndarray]:
     vista cambia il poligono, senza copie e senza passare da Python punto
     per punto. Il poligono deve restare vivo quanto la vista, per questo
     si tengono sempre insieme.
+
+    PySide6 non da' la memoria come oggetto: data() restituisce il primo
+    punto, e shiboken6 ne dice l'indirizzo, da cui ctypes fa il buffer.
+    Alla nascita si controlla che vista e poligono vedano la stessa
+    memoria: se un Qt futuro la tenesse in un altro modo, meglio un errore
+    subito che una sfera disegnata con punti a caso.
     """
+    m = max(1, n)
     poly = QPolygonF()
-    poly.resize(max(1, n))
-    memoria = poly.data()
-    assert memoria is not None
-    memoria.setsize(max(1, n) * 16)
-    # cast: a runtime sip.voidptr espone il buffer, ma gli stub di PyQt
-    # non lo dichiarano.
-    return poly, np.frombuffer(cast(Any, memoria), dtype=np.float64).reshape(max(1, n), 2)
+    poly.resize(m)
+    indirizzo = shiboken6.getCppPointer(poly.data())[0]
+    vista = np.ctypeslib.as_array((ctypes.c_double * (2 * m)).from_address(indirizzo)).reshape(m, 2)
+    vista[m - 1] = (1.5, -2.5)
+    ultimo = poly.at(m - 1)
+    if (ultimo.x(), ultimo.y()) != (1.5, -2.5):
+        raise RuntimeError("QPolygonF non tiene i punti in memoria contigua")
+    return poly, vista
 
 
 # Il contorno scuro della sfera senza sfondo (ui_sfera.py): quanto e' opaco
@@ -370,13 +380,13 @@ class FlowMesh(QWidget):
         if self._timer.interval() != voluta:
             self._timer.setInterval(voluta)
 
-    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+    def resizeEvent(self, a0: QResizeEvent) -> None:
         self._buffer = None      # il buffer si ricrea alla misura giusta
         super().resizeEvent(a0)
 
     # ----------------------------------------------------------- disegno
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         w, h = self.width(), self.height()
         if w <= 2 or h <= 2:
             return
@@ -620,7 +630,7 @@ class MetricBar(QWidget):
 
     # ------------------------------------------------------------------
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
@@ -664,8 +674,8 @@ class MetricBar(QWidget):
 #  o outline al focus da combattere via stylesheet.
 # ══════════════════════════════════════════════════════════════════════
 class VoidPrompt(QWidget):
-    submitted = pyqtSignal(str)
-    typed = pyqtSignal()
+    submitted = Signal(str)
+    typed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -713,7 +723,7 @@ class VoidPrompt(QWidget):
         self._caret_on = not self._caret_on
         self.update()
 
-    def keyPressEvent(self, a0: QKeyEvent | None) -> None:
+    def keyPressEvent(self, a0: QKeyEvent) -> None:
         if a0 is None:
             return
         key = a0.key()
@@ -753,7 +763,7 @@ class VoidPrompt(QWidget):
 
     # ---------------------------------------------------------- disegno
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         p.setFont(self._font)
@@ -987,13 +997,13 @@ class Registro(QWidget):
                                maxlen=REGISTRO_MASSIMO)
         self.update()
 
-    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+    def resizeEvent(self, a0: QResizeEvent) -> None:
         super().resizeEvent(a0)
         self._rispezza()
 
     # ─────────────────────────────────────────────────────────── eventi
 
-    def wheelEvent(self, a0: QWheelEvent | None) -> None:
+    def wheelEvent(self, a0: QWheelEvent) -> None:
         if a0 is None:
             return
         self._resto_rotella += a0.angleDelta().y()
@@ -1005,7 +1015,7 @@ class Registro(QWidget):
 
     # ─────────────────────────────────────────────────────────── disegno
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         if not self._voci:
             return
         righe = [r for _, pezzi in self._voci for r in pezzi]
@@ -1509,7 +1519,7 @@ class EspansioneRemota(QWidget):
         self.update(zona.united(self._zona).translated(-self.pos()))
         self._zona = zona
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
@@ -1611,7 +1621,7 @@ class TastoChat(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
         testo = TASTO_REMOTO_SOPRA if self.underMouse() else TASTO_REMOTO_ALFA[self.isChecked()]
@@ -1655,9 +1665,9 @@ class RiquadroAllegati(QWidget):
     (actions/allegati.py): qui si mostra soltanto.
     """
 
-    scegli = pyqtSignal()
-    lasciati = pyqtSignal(list)      # i percorsi trascinati sopra
-    tolti = pyqtSignal()
+    scegli = Signal()
+    lasciati = Signal(list)      # i percorsi trascinati sopra
+    tolti = Signal()
 
     # Cosa dice la seconda riga, e quanto e' chiara (alpha).
     STATI = {"vuoto": ("TRASCINA QUI O CLICCA", 41), "analisi": ("ANALIZZO…", 150),
@@ -1694,7 +1704,7 @@ class RiquadroAllegati(QWidget):
         s = 16 * self._k
         return QRectF(self.width() - s - 2, 2, s, s)
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
         p.fillRect(r, C.VOID)
@@ -1740,7 +1750,7 @@ class RiquadroAllegati(QWidget):
             p.drawLine(QPointF(z.right() - m, z.top() + m), QPointF(z.left() + m, z.bottom() - m))
         p.end()
 
-    def event(self, a0: QEvent | None) -> bool:
+    def event(self, a0: QEvent) -> bool:
         # Entrando e uscendo col mouse cambia la scritta; muovendosi, la ×.
         if a0 is not None and a0.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverLeave,
                                              QEvent.Type.HoverMove):
@@ -1755,7 +1765,7 @@ class RiquadroAllegati(QWidget):
             return
         self.scegli.emit()
 
-    def dragEnterEvent(self, a0: QDragEnterEvent | None) -> None:
+    def dragEnterEvent(self, a0: QDragEnterEvent) -> None:
         mime = a0.mimeData() if a0 is not None else None
         if a0 is not None and mime is not None and mime.hasUrls():
             a0.acceptProposedAction()
@@ -1766,7 +1776,7 @@ class RiquadroAllegati(QWidget):
         self._sopra = False
         self.update()
 
-    def dropEvent(self, a0: QDropEvent | None) -> None:
+    def dropEvent(self, a0: QDropEvent) -> None:
         self._sopra = False
         self.update()
         mime = a0.mimeData() if a0 is not None else None
@@ -1832,7 +1842,7 @@ class PannelloChat(Veil):
             wdg.show()
         return coppia
 
-    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+    def resizeEvent(self, a0: QResizeEvent) -> None:
         super().resizeEvent(a0)
         self._disponi()
 
@@ -1855,7 +1865,7 @@ class PannelloChat(Veil):
         self._righe = (sopra, sotto)
         self.update()
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         # Nero e filo li disegna il foglio di stile, prima di arrivare qui.
         p = QPainter(self)
         margine = int(20 * self._k)
@@ -1961,7 +1971,7 @@ class TastoImpostazioni(QPushButton):
         self.setToolTip("Impostazioni")
         self.giro = 0.0
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
         testo = TASTO_REMOTO_SOPRA if self.underMouse() else TASTO_REMOTO_ALFA[self.isChecked()]
@@ -2006,8 +2016,8 @@ class MenuImpostazioni(QWidget):
     stato cliccato.
     """
 
-    cambiata = pyqtSignal(str, bool)     # una parte dell'interfaccia, accesa o spenta
-    scorre = pyqtSignal(float)           # quanto e' aperto, da 0 a 1: l'ingranaggio gira con lui
+    cambiata = Signal(str, bool)     # una parte dell'interfaccia, accesa o spenta
+    scorre = Signal(float)           # quanto e' aperto, da 0 a 1: l'ingranaggio gira con lui
 
     APRI_MS = 240
     CHIUDI_MS = 180
@@ -2223,7 +2233,7 @@ class MenuImpostazioni(QWidget):
 
     # ------------------------------------------------------------- disegno
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         p = QPainter(self)
         r = QRectF(self.rect())
         k = self._k
@@ -2318,19 +2328,19 @@ class MenuImpostazioni(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor if cliccabile else Qt.CursorShape.ArrowCursor)
         self.update()
 
-    def mouseMoveEvent(self, a0: QMouseEvent | None) -> None:
+    def mouseMoveEvent(self, a0: QMouseEvent) -> None:
         if a0 is not None:
             self._segna_sopra(self._riga_a(a0.position().y()))
 
-    def leaveEvent(self, a0: QEvent | None) -> None:
+    def leaveEvent(self, a0: QEvent) -> None:
         self._segna_sopra(-1)
         super().leaveEvent(a0)
 
-    def mousePressEvent(self, a0: QMouseEvent | None) -> None:
+    def mousePressEvent(self, a0: QMouseEvent) -> None:
         if a0 is not None:
             a0.accept()               # il clic e' del menu, non di chi gli sta sotto
 
-    def mouseReleaseEvent(self, a0: QMouseEvent | None) -> None:
+    def mouseReleaseEvent(self, a0: QMouseEvent) -> None:
         if a0 is None or a0.button() != Qt.MouseButton.LeftButton:
             return
         i = self._riga_a(a0.position().y())
@@ -2349,7 +2359,7 @@ class MenuImpostazioni(QWidget):
 class SetupVeil(Veil):
     """Primo avvio: chiave API e sistema operativo."""
 
-    done = pyqtSignal(str, str)
+    done = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2422,18 +2432,18 @@ class SetupVeil(Veil):
 # ══════════════════════════════════════════════════════════════════════
 class MainWindow(QMainWindow):
     # Tutti i segnali servono a passare dal thread di VoidLive a quello Qt.
-    _state_sig      = pyqtSignal(str)
-    _log_sig        = pyqtSignal(str)
-    _content_sig    = pyqtSignal(str, str)
-    _reconfig_sig   = pyqtSignal()
-    _camera_sig     = pyqtSignal(bytes)
-    _cam_stream_sig = pyqtSignal(bool)
-    _phone_sig      = pyqtSignal()
-    _metrics_sig    = pyqtSignal(dict)
-    _wake_sig       = pyqtSignal()
-    _volto_sig      = pyqtSignal(bool)
-    _desktop_sig    = pyqtSignal(bool, str)
-    _allegati_sig   = pyqtSignal(str, list, str)
+    _state_sig      = Signal(str)
+    _log_sig        = Signal(str)
+    _content_sig    = Signal(str, str)
+    _reconfig_sig   = Signal()
+    _camera_sig     = Signal(bytes)
+    _cam_stream_sig = Signal(bool)
+    _phone_sig      = Signal()
+    _metrics_sig    = Signal(dict)
+    _wake_sig       = Signal()
+    _volto_sig      = Signal(bool)
+    _desktop_sig    = Signal(bool, str)
+    _allegati_sig   = Signal(str, list, str)
 
     # Etichette di stato: come V.O.I.D. si presenta all'utente.
     # In RISPOSTA l'energia di fondo resta bassa di proposito: il movimento
@@ -2730,7 +2740,7 @@ class MainWindow(QMainWindow):
         self._menu_impostazioni.riscala(k)
         return k
 
-    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+    def resizeEvent(self, a0: QResizeEvent) -> None:
         super().resizeEvent(a0)
         cw = self.centralWidget()
         if cw is None:
@@ -3261,7 +3271,7 @@ class MainWindow(QMainWindow):
                 app.removeEventFilter(self)
         self._tasto_impostazioni.setChecked(aperto)
 
-    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:
+    def eventFilter(self, a0: QObject, a1: QEvent) -> bool:
         if (a1 is not None and a1.type() == QEvent.Type.MouseButtonPress
                 and self._menu_impostazioni.aperto and isinstance(a1, QMouseEvent)):
             punto = a1.globalPosition().toPoint()
@@ -3474,7 +3484,7 @@ class MainWindow(QMainWindow):
         if not self._muted and not self.in_primo_piano():
             self._sfera_angolo.appari()
 
-    def changeEvent(self, a0: QEvent | None) -> None:
+    def changeEvent(self, a0: QEvent) -> None:
         super().changeEvent(a0)
         if (a0 is not None and a0.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange)
                 and self.in_primo_piano()):
@@ -3538,12 +3548,12 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------- file drop
 
-    def dragEnterEvent(self, a0: QDragEnterEvent | None) -> None:
+    def dragEnterEvent(self, a0: QDragEnterEvent) -> None:
         mime = a0.mimeData() if a0 is not None else None
         if a0 is not None and mime is not None and mime.hasUrls():
             a0.acceptProposedAction()
 
-    def dropEvent(self, a0: QDropEvent | None) -> None:
+    def dropEvent(self, a0: QDropEvent) -> None:
         # Trascinati in un punto qualunque della finestra: come nel riquadro.
         mime = a0.mimeData() if a0 is not None else None
         percorsi = [u.toLocalFile() for u in (mime.urls() if mime is not None else []) if u.isLocalFile()]

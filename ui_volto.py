@@ -96,9 +96,9 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 import numpy as np
-from PyQt6 import sip
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import (
+import shiboken6
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import (
     QColor,
     QFont,
     QImage,
@@ -108,7 +108,7 @@ from PyQt6.QtGui import (
     QRadialGradient,
     QResizeEvent,
 )
-from PyQt6.QtWidgets import QWidget
+from PySide6.QtWidgets import QWidget
 
 # ── il colore dell'etichetta di stato ─────────────────────────────────
 # La figura e' bianca. L'ambra resta nella scritta di lato, che non
@@ -746,20 +746,42 @@ _CAMPI_FRAMMENTO = ("x", "y", "sourceLeft", "sourceTop", "width", "height",
 _FRAMMENTO_X, _FRAMMENTO_Y = 0, 1
 
 
-def _frammenti() -> tuple[sip.array, np.ndarray]:
+class Frammenti:
+    """Frammenti in memoria contigua, dentro un array numpy, visti da Qt.
+
+    Qt vuole un puntatore al primo frammento e quanti sono: `primo` e'
+    quel frammento, costruito da shiboken6 sull'indirizzo dell'array (non
+    una copia), e `len()` il numero. L'array deve vivere quanto i
+    frammenti: e' un campo di questo oggetto, che li tiene insieme.
+    """
+
+    def __init__(self, vista: np.ndarray) -> None:
+        self.vista = vista
+        self._base = int(vista.ctypes.data)
+        self._passo = int(vista.strides[0])
+        self.primo = self[0]
+
+    def __len__(self) -> int:
+        return int(self.vista.shape[0])
+
+    def __getitem__(self, i: int) -> QPainter.PixmapFragment:
+        if not 0 <= i < len(self):
+            raise IndexError(i)
+        return cast(QPainter.PixmapFragment,
+                    shiboken6.wrapInstance(self._base + i * self._passo, QPainter.PixmapFragment))
+
+
+def _frammenti() -> tuple[Frammenti, np.ndarray]:
     """I frammenti delle particelle, e una vista numpy (n, 10) su di loro.
 
     Prima erano 5.200 oggetti Python, e a ogni fotogramma se ne cambiavano
-    x e y uno per uno: 10.400 assegnazioni, sessanta volte al secondo. Un
-    sip.array li tiene invece in memoria contigua, come li vuole Qt, e
-    numpy li riscrive con due assegnazioni. Il contenuto e' identico: lo
-    verifica test_prestazioni.py, campo per campo e pixel per pixel.
+    x e y uno per uno: 10.400 assegnazioni, sessanta volte al secondo.
+    Tenuti in un array numpy, come li vuole Qt, si riscrivono con due
+    assegnazioni. Il contenuto e' identico: lo verifica test_prestazioni.py,
+    campo per campo e pixel per pixel.
     """
     n = _N_PUNTI
-    # cast: gli stub di sip non conoscono il costruttore di array ne' il
-    # suo buffer, che a runtime ci sono entrambi.
-    arr = cast(Any, sip.array)(QPainter.PixmapFragment, n)
-    vista = np.frombuffer(memoryview(cast(Any, arr)), dtype=np.float64).reshape(n, len(_CAMPI_FRAMMENTO))
+    vista = np.zeros((n, len(_CAMPI_FRAMMENTO)), dtype=np.float64)
     classe = _CLASSE
     vista[:, 0] = 0.0
     vista[:, 1] = 0.0
@@ -771,7 +793,7 @@ def _frammenti() -> tuple[sip.array, np.ndarray]:
     vista[:, 7] = 1.0
     vista[:, 8] = 0.0
     vista[:, 9] = _F["alpha"]
-    return arr, vista
+    return Frammenti(vista), vista
 
 
 class Massa(Protocol):
@@ -1058,7 +1080,7 @@ class VoltoUmano(QWidget):
     def formata(self) -> float:
         return formata(self._p)
 
-    def resizeEvent(self, a0: QResizeEvent | None) -> None:
+    def resizeEvent(self, a0: QResizeEvent) -> None:
         # Solo la conversione in pixel: le particelle restano quelle.
         self._buffer = None
         self._misura = None
@@ -1066,7 +1088,7 @@ class VoltoUmano(QWidget):
 
     # ────────────────────────────────────────────────────────── disegno
 
-    def paintEvent(self, a0: QPaintEvent | None) -> None:
+    def paintEvent(self, a0: QPaintEvent) -> None:
         w, h = self.width(), self.height()
         if w <= 2 or h <= 2:
             return
@@ -1164,7 +1186,7 @@ class VoltoUmano(QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         p.setOpacity(vivo)
-        p.drawPixmapFragments(self._frammenti, self._atlanti[livello])
+        p.drawPixmapFragments(self._frammenti.primo, len(self._frammenti), self._atlanti[livello])
         p.restore()
 
     def _trasformazione(self, p: QPainter, w: int, h: int,
@@ -1286,7 +1308,7 @@ class VoltoUmano(QWidget):
 if __name__ == "__main__":
     import sys
 
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication
 
     # La massa vera, importata qui e non in cima: ui.py importa questo
     # modulo, e qui dentro ci si arriva solo lanciando il file da solo.

@@ -136,8 +136,8 @@ def main() -> int:
 
         # ── sfera ─────────────────────────────────────────────────────
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PyQt6.QtGui import QImage, QPainter
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
 
         import ui as U
         _app = QApplication.instance() or QApplication(sys.argv)

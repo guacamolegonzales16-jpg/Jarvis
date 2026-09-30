@@ -1,7 +1,7 @@
 """
 test_chat_laterale.py
 ----------------------
-L'HUD vero (PyQt6, fuori schermo): il tasto del controllo remoto in basso
+L'HUD vero (PySide6, fuori schermo): il tasto del controllo remoto in basso
 a sinistra, e la chat di lato che scende a tendina dal tasto quadrato a
 meta' altezza sul lato destro.
 
@@ -28,9 +28,9 @@ from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
 
@@ -54,12 +54,10 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 def aspetta(condizione, entro: float = 3.0) -> bool:
     limite = time.monotonic() + entro
     while not condizione() and time.monotonic() < limite:
-        QTest.qWait(10)  # pyright: ignore[reportCallIssue]
+        QTest.qWait(10)
     return bool(condizione())
 
 
-# QTest.mouseClick e keyClick sono statici, ma i file di tipi di PyQt6 li
-# dichiarano con self: di qui i pyright: ignore sulle chiamate.
 app = QApplication.instance() or QApplication(sys.argv)
 win: Any = U.MainWindow("")
 comandi: list[str] = []
@@ -112,16 +110,15 @@ print("--- 3. si apre a tendina, e la chat si sposta dentro ---")
 win._append_log("SYS: Pronto.")
 win._append_log("V.O.I.D.: Una risposta lunga abbastanza da andare a capo anche nel pannello, "
                 "che e' molto piu' stretto della colonna in basso.")
-for c in "a meta":
-    QTest.keyClick(win._prompt, c)  # pyright: ignore[reportCallIssue]
+QTest.keyClicks(win._prompt, "a meta")
 voci_prima = len(win._log._voci)
 fuori = W - 1
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
 app.processEvents()
 check("subito: registro e prompt sono nel pannello",
       win._prompt.parent() is pannello and win._log.parent() is pannello and win.chat_aperta)
 check("e il pannello parte da fuori dal bordo destro", pannello.x() >= W - 40, f"(x={pannello.x()})")
-QTest.qWait(90)  # pyright: ignore[reportCallIssue]
+QTest.qWait(90)
 x_meta = pannello.x()
 aperto_x = W - int(22 * win._k) - pannello.width()
 check("a meta' strada e' davvero a meta' strada", aperto_x < x_meta < fuori, f"(x={x_meta})")
@@ -146,12 +143,11 @@ check("il fuoco e' nel prompt del pannello", win.focusWidget() is win._prompt)
 
 # ══════════════════════════════════════════════════════════════════════
 print("--- 4. si scrive nel pannello come in basso ---")
-for c in " scritto":
-    QTest.keyClick(win._prompt, c)  # pyright: ignore[reportCallIssue]
-QTest.keyClick(win._prompt, Qt.Key.Key_Return)  # pyright: ignore[reportCallIssue]
+QTest.keyClicks(win._prompt, " scritto")
+QTest.keyClick(win._prompt, Qt.Key.Key_Return)
 check("Invio manda il comando a V.O.I.D.", comandi == ["a meta scritto"], str(comandi))
 check("e la riga compare nella chat del pannello", win._log._voci[-1][0] == "› a meta scritto")
-QTest.mouseClick(win._remote_btn, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(win._remote_btn, Qt.MouseButton.LeftButton)
 check("cliccare un tasto non toglie il fuoco al prompt", win.focusWidget() is win._prompt)
 
 # ══════════════════════════════════════════════════════════════════════
@@ -190,9 +186,8 @@ aspetta(lambda: not win._volto.isVisible())
 
 # ══════════════════════════════════════════════════════════════════════
 print("--- 6. si richiude, e la chat torna in basso al centro ---")
-for c in "ancora":
-    QTest.keyClick(win._prompt, c)  # pyright: ignore[reportCallIssue]
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.keyClicks(win._prompt, "ancora")
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
 app.processEvents()
 check("mentre esce la chat e' ancora nel pannello", win._prompt.parent() is pannello and not win.chat_aperta)
 check("la tendina finisce da sola", aspetta(fermo))
@@ -211,21 +206,21 @@ check("tornati sotto i riquadri, non sopra",
 
 # ══════════════════════════════════════════════════════════════════════
 print("--- 7. un clic a meta' strada la fa tornare indietro ---")
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
-QTest.qWait(40)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
+QTest.qWait(40)
 x_meta, m_meta = pannello.x(), win._chat_m
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
-QTest.qWait(30)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
+QTest.qWait(30)
 check("riparte da dov'era, verso fuori", 0.0 < m_meta < 1.0 and win._chat_m <= m_meta + 0.02
       and pannello.x() >= x_meta, f"(m {m_meta:.2f} -> {win._chat_m:.2f})")
 check("e finisce chiusa, con la chat in basso",
       aspetta(fermo) and not pannello.isVisible() and win._prompt.parent() is cw)
 
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
-QTest.qWait(60)  # pyright: ignore[reportCallIssue]
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
-QTest.qWait(40)  # pyright: ignore[reportCallIssue]
-QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
+QTest.qWait(60)
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
+QTest.qWait(40)
+QTest.mouseClick(tasto_chat, Qt.MouseButton.LeftButton)
 check("tre clic di fila: finisce aperta, com'e' giusto",
       aspetta(fermo) and pannello.isVisible() and win._chat_m == 1.0 and win._prompt.parent() is pannello)
 

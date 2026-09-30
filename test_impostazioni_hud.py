@@ -6,7 +6,7 @@ INTERFACCIA) e i sei interruttori ovali che tolgono e rimettono le parti
 dell'HUD — sfera, statistiche, riquadro degli allegati, tasto del
 controllo remoto, tasto del collegamento sul desktop, tasto della chat.
 
-L'HUD vero (PyQt6, fuori schermo), con clic veri. Si prova:
+L'HUD vero (PySide6, fuori schermo), con clic veri. Si prova:
 - dove stanno ingranaggio e menu, e che il menu stia sopra a tutto;
 - che ogni interruttore tolga e rimetta proprio la sua parte;
 - che chi resta si rimetta al posto giusto (allegati nell'angolo senza il
@@ -43,9 +43,9 @@ _PROVE = Path(tempfile.mkdtemp(prefix="void-impostazioni-"))
 CFG._CONFIG_PATH = _PROVE / "config" / "api_keys.json"
 CFG._dimentica_cache()
 
-from PyQt6.QtCore import QPoint, Qt  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.console import assicura_utf8  # noqa: E402
 
@@ -69,18 +69,16 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 def aspetta(condizione, entro: float = 3.0) -> bool:
     limite = time.monotonic() + entro
     while not condizione() and time.monotonic() < limite:
-        QTest.qWait(10)  # pyright: ignore[reportCallIssue]
+        QTest.qWait(10)
     return bool(condizione())
 
 
 def clic(wdg: Any, punto: QPoint | None = None) -> None:
-    # QTest.mouseClick e' statico, ma i file di tipi di PyQt6 lo dichiarano
-    # con self: gli argomenti scivolano di un posto, di qui gli ignore.
     if punto is None:
-        QTest.mouseClick(wdg, Qt.MouseButton.LeftButton)  # pyright: ignore[reportCallIssue]
+        QTest.mouseClick(wdg, Qt.MouseButton.LeftButton)
     else:
         modo = Qt.KeyboardModifier.NoModifier
-        QTest.mouseClick(wdg, Qt.MouseButton.LeftButton, modo, punto)  # pyright: ignore[reportCallIssue, reportArgumentType]
+        QTest.mouseClick(wdg, Qt.MouseButton.LeftButton, modo, punto)
     QApplication.processEvents()
 
 

@@ -1022,17 +1022,17 @@ def main() -> int:
         else:
             M.sd.RawOutputStream = UscitaFinta()  # type: ignore[assignment]
 
-        from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtCore import QObject, QTimer, Signal
+        from PySide6.QtWidgets import QApplication
 
         ui = M.VoidUI("face.png")
         app = QApplication.instance()
         assert app is not None
 
         class Ponte(QObject):
-            esc = pyqtSignal()
-            nascondi = pyqtSignal()
-            chiudi = pyqtSignal()
+            esc = Signal()
+            nascondi = Signal()
+            chiudi = Signal()
 
         ponte = Ponte()
         ponte.esc.connect(ui._win._on_escape)
