@@ -164,7 +164,7 @@ from actions.web_search        import (
 )
 from actions.computer_control  import computer_control
 from actions.game_updater      import game_updater
-from actions.proactive import ProactiveEngine
+from actions.iniziativa        import Iniziativa
 from actions.system_monitor import (
     SystemMonitor,
     get_detailed_diagnostics,
@@ -2345,7 +2345,7 @@ class VoidLive:
             _salva_nomi_spotify(nomi)
 
         threading.Thread(target=_chiedi_nomi, daemon=True, name="nomi-spotify").start()
-        self._proactive        = ProactiveEngine()
+        self._iniziativa       = Iniziativa()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         # I voti nuovi del registro, da dire alla prima chiamata (vedi
         # _guarda_i_voti). Quando V.O.I.D. e' stato chiamato l'ultima volta
@@ -4960,7 +4960,7 @@ class VoidLive:
         # recita il proprio compito invece di salutare.
         #
         # Per questo si usa la stessa forma degli altri messaggi di
-        # servizio — [SYSTEM_ALERT], [PROACTIVE_CHECK] — che il prompt
+        # servizio — [SYSTEM_ALERT], [INIZIATIVA] — che il prompt
         # dichiara di non leggere mai. L'etichetta e' il segnale che
         # quella riga non e' una frase dell'utente.
         greeting = (
@@ -5005,43 +5005,33 @@ class VoidLive:
                 except Exception as e:
                     print(f"[Monitor] ⚠ Could not send alert: {e}")
 
-    # ── Proactive mode ──────────────────────────────────────────────────────────
+    # ── L'iniziativa: parlare dopo un lungo silenzio ────────────────────────────
 
-    async def _run_proactive_mode(self) -> None:
-        """
-        Background task: periodically checks if the user has been silent long enough,
-        then hands time + memory context to Gemini so it can decide what (if anything)
-        to say proactively. No hardcoded rules — Gemini makes the call.
+    async def _prendi_iniziativa(self) -> None:
+        """Una volta al minuto guarda se e' il momento di parlare per primo.
+
+        Cosa dire lo sceglie Gemini (actions/iniziativa.py); qui si guarda
+        solo che V.O.I.D. sia sveglio (da dormiente parlare da se'
+        smentirebbe il richiamo), collegato, zitto, e che l'utente taccia
+        da abbastanza.
         """
         while True:
-            await asyncio.sleep(60)   # evaluate once per minute
-
-            # Da dormiente V.O.I.D. tace: parlare di sua iniziativa
-            # contraddirebbe il richiamo vocale.
-            if not self._is_armed():
-                continue
-
-            if not self.session:
-                continue
-
+            await asyncio.sleep(60)
             with self._speaking_lock:
-                speaking = self._is_speaking
-            if speaking:
+                parla = self._is_speaking
+            if parla or not self.session or not self._is_armed():
                 continue
-
-            if not self._proactive.should_trigger(self._last_user_speech):
+            if not self._iniziativa.pronta(self._last_user_speech):
                 continue
-
-            self._proactive.mark_triggered()
-
+            self._iniziativa.segna()
             try:
-                memory = await asyncio.to_thread(load_memory)
-                prompt = self._proactive.build_prompt(memory)
+                memoria = await asyncio.to_thread(lambda: format_memory_for_prompt(load_memory()))
+                testo = self._iniziativa.messaggio(memoria, self._last_user_speech)
                 self._autonomous_context = True
-                await self.session.send_realtime_input(text=prompt)
-                self.ui.write_log("SYS: Proactive check-in.")
+                if await self._manda_al_modello(testo, "[INIZIATIVA]", attesa_s=5.0):
+                    self.ui.write_log("SYS: V.O.I.D. parla per primo, dopo un lungo silenzio.")
             except Exception as e:
-                print(f"[Proactive] ⚠️ {e}")
+                print(f"[Iniziativa] ⚠️ {e}")
 
     # ── Dashboard ───────────────────────────────────────────────────────────────
 
@@ -5388,7 +5378,7 @@ class VoidLive:
                     tg.create_task(self._rinnova_a_riposo(session))
                     tg.create_task(self._run_system_monitor())
                     tg.create_task(self._run_metrics_panel())
-                    tg.create_task(self._run_proactive_mode())
+                    tg.create_task(self._prendi_iniziativa())
                     tg.create_task(self._relay_phone_audio())
                     # Solo se VOID_DEBUG_DROP_SECONDS e' impostata: senza,
                     # questo task ritorna subito e non cambia niente.
