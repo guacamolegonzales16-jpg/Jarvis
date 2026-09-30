@@ -120,7 +120,7 @@ from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
 )
 
-from actions.file_processor    import file_processor
+from actions.elabora_file      import file_processor
 from actions.voli              import cerca_voli
 from actions.apri_programma    import apri_programma
 from actions.app_launcher      import avvia_indicizzazione
@@ -2138,12 +2138,10 @@ TOOL_DECLARATIONS = [
     {
     "name": "file_processor",
     "description": (
-        "Converts or edits a file the user has uploaded or dropped onto the interface "
-        "(resize, compress, convert, trim, extract audio...). For QUESTIONS about an "
-        "attached file (what it says, summarize it, explain it) use `allegati`, not this. "
-        "If the command is ambiguous, pick the most logical action "
-        "for that file type. The actions available for each type are listed in "
-        "'action'."
+        "Trasforma un file allegato o delle cartelle dell'utente: ridimensionare, comprimere, "
+        "convertire, tirare fuori il testo, farne un Word, filtrare o ordinare un CSV, trascrivere, "
+        "tagliare, estrarre un archivio. For QUESTIONS about an attached file (what it says, "
+        "summarize it, explain it) use `allegati`, not this. Le azioni per tipo sono in 'action'."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -2170,7 +2168,7 @@ TOOL_DECLARATIONS = [
             },
             "instruction": {
                 "type": "STRING",
-                "description": "Free-form instruction if action doesn't cover it. E.g. 'translate this to Turkish', 'find all email addresses'"
+                "description": "Un'istruzione libera se nessuna azione basta ('trova tutti gli indirizzi email')."
             },
             "format": {
                 "type": "STRING",
@@ -3900,11 +3898,7 @@ class VoidLive:
             elif name == "file_processor":
                 if not args.get("file_path") and self.ui.current_file:
                     args["file_path"] = self.ui.current_file
-                r = await loop.run_in_executor(
-                    None,
-                    lambda: file_processor(parameters=args, player=self.ui, speak=self.speak)
-                )
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: file_processor(args, player=self.ui))
 
             elif name == "computer_control":
                 result = await loop.run_in_executor(None, lambda: computer_control(args, player=self.ui))
