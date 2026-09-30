@@ -141,7 +141,7 @@ from actions.send_message      import send_message
 from actions.reminder          import reminder
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
-from actions.youtube_video     import youtube_video
+from actions.youtube           import youtube
 from actions.riassunto         import esegui as riassunto_esegui
 from actions.riassunto         import prepara as riassunto_prepara
 from actions.compiti_libro     import esegui as compiti_esegui
@@ -1505,16 +1505,19 @@ TOOL_DECLARATIONS = [
     {
         "name": "youtube_video",
         "description": (
-            "Controls YouTube. Use for: playing videos, getting video info, or "
-            "showing trending videos. To summarize a video use `riassumi`."
+            "YouTube nel browser: 'metti un video di lofi', 'che video è questo?', 'cosa va di "
+            "moda su YouTube?'. Per riassumere un video c'è `riassumi`."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action": {"type": "STRING", "description": "play | get_info | trending (default: play)"},
-                "query":  {"type": "STRING", "description": "Search query for play action"},
-                "region": {"type": "STRING", "description": "Country code for trending e.g. TR, US"},
-                "url":    {"type": "STRING", "description": "Video URL for get_info action"},
+                "action": {"type": "STRING", "enum": ["play", "get_info", "trending"],
+                           "description": ("play: cerca e apre il primo video (predefinita) | get_info: "
+                                           "titolo, canale, visualizzazioni, durata del video | trending: "
+                                           "i video di tendenza")},
+                "query":  {"type": "STRING", "description": "Cosa cercare, per play."},
+                "region": {"type": "STRING", "description": "Il paese per trending, in due lettere (IT, US). Predefinito IT."},
+                "url":    {"type": "STRING", "description": "L'indirizzo del video per get_info; vuoto = quello aperto nel browser."},
             },
             "required": []
         }
@@ -3614,8 +3617,7 @@ class VoidLive:
                     basta_annunciarlo = True
 
             elif name == "youtube_video":
-                r = await loop.run_in_executor(None, lambda: youtube_video(parameters=args, response=None, player=self.ui))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: youtube(args, player=self.ui))
 
             elif name == "deep_investigation":
                 r = await loop.run_in_executor(None, lambda: deep_investigation(parameters=args, player=self.ui))
