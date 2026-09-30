@@ -686,8 +686,13 @@ print("\nAvvio: quello che non serve per parlare aspetta la prima connessione")
 # il tempo: il tempo sta nel banco.
 partiti: list[str] = []
 _indicizza_vera = M.avvia_indicizzazione
+_immagini_vere = M.avvia_lettura_immagini
 _rinvio_vero = M.VoidLive.RINVIO_MASSIMO_S
 M.avvia_indicizzazione = lambda: partiti.append("indice")  # type: ignore[assignment]
+# Il lettore del testo delle immagini (trova_file) leggerebbe le immagini vere
+# nel .cache/testo_immagini.db vero: il 2026-09-30, prima di questa riga, per
+# i 24 s della suite. run_tests.py l'ha segnata SPORCA.
+M.avvia_lettura_immagini = lambda: partiti.append("immagini")  # type: ignore[assignment]
 
 
 async def _rinvio(connessa: bool) -> tuple[list[str], bool, list[str], bool]:
@@ -712,14 +717,16 @@ async def _rinvio(connessa: bool) -> tuple[list[str], bool, list[str], bool]:
 try:
     prima, memoria_prima, dopo, memoria_dopo = asyncio.run(_rinvio(connessa=True))
     check("prima della connessione non parte niente", prima == [] and not memoria_prima, str(prima))
-    check("connessa, partono indice e dashboard", dopo == ["indice", "dashboard"], str(dopo))
+    check("connessa, partono indice, lettore delle immagini e dashboard",
+          dopo == ["indice", "immagini", "dashboard"], str(dopo))
     check("e il client della memoria", memoria_dopo)
     M.VoidLive.RINVIO_MASSIMO_S = 0.5
     _, _, dopo, memoria_dopo = asyncio.run(_rinvio(connessa=False))
     check("senza connessione partono lo stesso, dopo il tetto",
-          dopo == ["indice", "dashboard"] and memoria_dopo, str(dopo))
+          dopo == ["indice", "immagini", "dashboard"] and memoria_dopo, str(dopo))
 finally:
     M.avvia_indicizzazione = _indicizza_vera  # type: ignore[assignment]
+    M.avvia_lettura_immagini = _immagini_vere  # type: ignore[assignment]
     M.VoidLive.RINVIO_MASSIMO_S = _rinvio_vero
 
 

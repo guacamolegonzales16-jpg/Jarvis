@@ -59,6 +59,7 @@ _PRODUZIONE = (
     ".cache/voti_visti.json",           # i voti del registro gia' visti, e quelli da dire
     ".cache/vendite_viste.json",        # le vendite su itch.io gia' viste, e quelle da dire
     ".cache/classeviva_accesso.json",   # l'ultimo accesso al registro riuscito e l'ultimo respinto
+    ".cache/testo_immagini.db",         # il testo letto dall'OCR nelle immagini dell'utente
     "logs/classeviva.log",              # le risposte del registro agli accessi respinti
 )
 

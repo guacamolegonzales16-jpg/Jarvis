@@ -153,6 +153,7 @@ from actions.verifica_simulata import verifica_simulata
 from actions.tiktok_control    import tiktok_control
 from actions.desktop           import desktop_control
 from actions.file_controller   import file_controller
+from actions.trova_file        import avvia_lettura_immagini, trova_file
 from actions                   import allegati
 from actions.code_helper       import code_helper
 from actions.dev_agent         import dev_agent
@@ -1813,7 +1814,8 @@ TOOL_DECLARATIONS = [
             "videos, folders): \"apri il file dei compiti\", \"aprimi il PDF\", \"apri la cartella dei "
             "compiti\". The files you made yourself (homework, study notes, simulated tests) are found by "
             "their name alone, e.g. path='2026-09-28 Latino.pdf'. Never say you cannot open a file without "
-            "calling this first; if the answer starts with NON L'HO APERTO, it is not open."
+            "calling this first; if the answer starts with NON L'HO APERTO, it is not open. "
+            "If the user knows what the file is about but not its name, call trova_file first."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -1828,6 +1830,65 @@ TOOL_DECLARATIONS = [
                 "count":       {"type": "INTEGER", "description": "Number of results for largest"},
             },
             "required": ["action"]
+        }
+    },
+    {
+        "name": "trova_file",
+        "description": (
+            "Trova i file dell'utente da quello che c'è DENTRO (il testo di PDF, Word, Excel, "
+            "PowerPoint, file di testo, e il testo scritto nelle immagini: screenshot, foto di una "
+            "lavagna), dal nome, dal tipo, da quando li ha modificati e dal sito da cui li ha "
+            "scaricati, in tutte le sue cartelle. Usalo per 'trova il documento dove c'era il "
+            "preventivo della bici', 'lo screenshot dove c'era il codice di Steam', 'il file che ho "
+            "scaricato ieri da Discord', 'le foto di questa settimana', 'dov'è la cartella di Sfera?'. "
+            "Con azione='pesanti': 'quali file mi occupano più spazio?'. Con azione='doppioni': 'ho "
+            "dei file doppi?'.\n"
+            "Legge soltanto: non cancella niente. Per aprire quello che trova: file_controller "
+            "action='open' con il percorso che ti dà. Non dire mai che un file non c'è senza averlo "
+            "chiamato."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "azione": {
+                    "type": "STRING",
+                    "enum": ["cerca", "pesanti", "doppioni"],
+                    "description": ("cerca (predefinita) | pesanti (i file che occupano più spazio) | "
+                                    "doppioni (file uguali in più copie). Gli altri campi restringono "
+                                    "anche pesanti e doppioni ('i video più pesanti in Download')."),
+                },
+                "testo": {
+                    "type": "STRING",
+                    "description": ("Solo le parole che stanno nel file o nel suo nome ('preventivo bici'). "
+                                    "Niente date, tipi, siti o cartelle qui: hanno i loro campi."),
+                },
+                "tipo": {
+                    "type": "STRING",
+                    "enum": ["pdf", "word", "excel", "powerpoint", "testo", "immagine", "video",
+                             "audio", "archivio", "cartella"],
+                    "description": "Il tipo, se l'utente lo dice ('il PDF', 'le foto', 'la cartella'). Vuoto = qualunque.",
+                },
+                "giorni": {
+                    "type": "INTEGER",
+                    "description": "Modificati negli ultimi N giorni: 'oggi' 1, 'ieri' 2, 'la settimana scorsa' 14, 'questo mese' 31.",
+                },
+                "dal": {"type": "STRING", "description": "Modificati da questa data, AAAA-MM-GG."},
+                "al": {"type": "STRING", "description": "Modificati fino a questa data compresa, AAAA-MM-GG."},
+                "scaricato": {
+                    "type": "BOOLEAN",
+                    "description": "true se l'utente dice che il file l'ha scaricato ('il file che ho scaricato ieri').",
+                },
+                "scaricato_da": {
+                    "type": "STRING",
+                    "description": "Il sito da cui l'ha scaricato, se lo dice: 'discord', 'itch', 'github'.",
+                },
+                "dove": {
+                    "type": "STRING",
+                    "description": ("Una cartella, se l'utente la dice: desktop, documenti, download, immagini, "
+                                    "musica, video, o il nome di una cartella ('Sfera'). Vuoto = dappertutto."),
+                },
+                "quanti": {"type": "INTEGER", "description": "Quanti risultati al massimo (predefinito 8, massimo 20)."},
+            },
         }
     },
     {
@@ -1848,7 +1909,8 @@ TOOL_DECLARATIONS = [
                         "sfondo (cambia lo sfondo con un'immagine tua) | sfondo_url (da un indirizzo "
                         "web) | sfondo_attuale (qual è) | organizza (i file del desktop in cartelle per "
                         "tipo o per data) | pulisci (archivia i file del desktop) | elenca (cosa c'è sul "
-                        "desktop) | statistiche (quanti file e quanto pesano) | cerca (un file per nome) "
+                        "desktop) | statistiche (quanti file e quanto pesano) | cerca (un file per nome, "
+                        "sul desktop o in una cartella; per cercare dappertutto o dentro i file: trova_file) "
                         "| copia (un file o una cartella) | crea_cartella | spazio (quanto ne resta sul "
                         "disco)"),
                 },
@@ -3379,6 +3441,13 @@ class VoidLive:
             elif name == "file_controller":
                 r = await loop.run_in_executor(None, lambda: file_controller(parameters=args, player=self.ui))
                 result = r or "Done."
+
+            elif name == "trova_file":
+                # L'indice di Windows e' COM e sincrono: fuori dal ciclo degli
+                # eventi. Non guida lo schermo, quindi niente corsia: una
+                # ricerca non aspetta i compiti che sfogliano il libro.
+                r = await loop.run_in_executor(None, lambda: trova_file(parameters=args, player=self.ui))
+                result = r or "Fatto."
 
             elif name == "send_message":
                 r = await loop.run_in_executor(None, lambda: send_message(parameters=args, response=None, player=self.ui, session_memory=None))
@@ -4991,6 +5060,10 @@ class VoidLive:
         avvia_indicizzazione()
         in_sottofondo(self._guarda_i_voti(), "voti-nuovi")
         in_sottofondo(self._guarda_le_vendite(), "vendite-nuove")
+        # Il testo delle immagini per trova_file (actions/testo_immagini.py):
+        # un thread suo, che legge con calma. Si avvia in un thread perche'
+        # guardare se c'e' l'OCR importa pywinrt.
+        await asyncio.to_thread(avvia_lettura_immagini)
         await self._avvia_dashboard()
 
     async def _avvia_dashboard(self) -> None:
