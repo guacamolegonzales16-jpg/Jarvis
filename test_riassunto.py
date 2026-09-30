@@ -447,7 +447,7 @@ check("il prompt dice quando usarlo e come leggere [RIASSUNTO]",
       "riassumi:" in prompt and "[RIASSUNTO]" in prompt)
 check("youtube_video non promette più il suo riassunto",
       "summarizing a video's content" not in sorgente)
-yt = (radice / "actions" / "youtube_video.py").read_text(encoding="utf-8")
+yt = (radice / "actions" / "youtube.py").read_text(encoding="utf-8")
 check("il vecchio summarize passa dal modulo nuovo",
       "from actions.riassunto import riassunto" in yt and "youtube_transcript_api" not in yt)
 
