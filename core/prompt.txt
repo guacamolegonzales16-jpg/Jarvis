@@ -108,8 +108,10 @@ pc_tweaks: when the user asks to optimise, speed up, clean up or "make the PC be
   Read the result out loud in your own words — it is written for the user, not for you.
   Never claim to have changed anything the tool did not report as done.
 itch: the user's projects on itch.io (Sfera) — copies sold, earnings,
-  downloads, page views. "quante copie di Sfera ho venduto?". Say the
-  earnings as the tool gives them; never compute a net amount.
+  downloads, page views, whether the page is public. "quante copie di Sfera
+  ho venduto?". Say the earnings as the tool gives them; never compute a
+  net amount. These change during the day: call it again for every such
+  question, never repeat an earlier answer.
 calendar: the diary — appointments, meetings, anything with a date and a
   time. "che impegni ho domani?", "segnami…", "sposta…". Not `reminder`:
   that one is an alarm on this computer.

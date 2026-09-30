@@ -32,6 +32,7 @@ import json
 import tempfile
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -187,12 +188,27 @@ check("lo strumento: copie, incassi a voce, download con la demo, visite",
       risposta.splitlines()[0])
 check("e l'avvertenza sul netto", "non è detto che siano già al netto" in risposta and "senza calcolare il netto" in risposta)
 itch.giochi = [gioco(1, "Sfera", acquisti=1, dollari=499), gioco(2, "Bozza", pubblicato=False)]
-check("un progetto per nome, senza maiuscole", IT.itch_control({"progetto": "sfera"}).startswith("Sfera: 1 copia venduta")
+check("un progetto per nome, senza maiuscole", "\nSfera: 1 copia venduta" in IT.itch_control({"progetto": "sfera"})
       and "Bozza" not in IT.itch_control({"progetto": "sfera"}))
 check("un nome che non c'e': lo dice, con i progetti che ci sono",
       "non c'è un progetto che si chiama «pippo»" in IT.itch_control({"progetto": "Pippo"})
       and "Sfera, Bozza" in IT.itch_control({"progetto": "Pippo"}))
-check("la bozza si dice non ancora pubblica", "La pagina non è ancora pubblica." in IT.itch_control({"progetto": "bozza"}))
+check("la bozza si dice non ancora pubblica", "La pagina NON è ancora pubblica" in IT.itch_control({"progetto": "bozza"}))
+# Il guasto del 2026-09-30: pubblicata alle 12:59, alle 15:09 V.O.I.D. ripeteva «non è pubblica» delle
+# 12:57, perche' il risultato nuovo sulla pubblicazione taceva. Adesso lo dice sempre, e dice che e' fresco.
+check("anche una pagina pubblica si dice pubblica, sempre",
+      "La pagina è pubblica." in IT.itch_control({"progetto": "sfera"}))
+pubblicata = gioco(1, "Sfera", acquisti=1, dollari=499)
+pubblicata["published_at"] = "2026-09-30T10:59:17Z"
+itch.giochi = [pubblicata]
+ora_locale = datetime.fromisoformat("2026-09-30T10:59:17+00:00").astimezone()
+atteso = f"La pagina è pubblica dal {ora_locale.day} settembre alle {ora_locale:%H:%M}."
+check("con la data e l'ora di pubblicazione, nell'ora di questo computer", atteso in IT.itch_control({}),
+      IT.itch_control({}).splitlines()[1])
+check("e la risposta dice che e' letta adesso, e che vale piu' di quelle di prima",
+      IT.itch_control({}).startswith("Letto adesso da itch.io: se prima avevi detto qualcosa di diverso, vale questo."))
+pubblicata["published_at"] = "ieri"
+check("una data che non si legge non rompe niente", "La pagina è pubblica." in IT.itch_control({}))
 itch.giochi = []
 check("nessun progetto: lo dice", "nessun progetto" in IT.itch_control({}))
 
@@ -500,6 +516,8 @@ asyncio.run(prove_main())
 check("parte a V.O.I.D. collegato, con il resto dell'avvio differito",
       "_guarda_le_vendite()" in inspect.getsource(M.VoidLive._dopo_la_prima_connessione))
 dichiarazione = next(d for d in M.TOOL_DECLARATIONS if d["name"] == "itch")
+check("la descrizione chiede di richiamarlo a ogni domanda", "a OGNI" in dichiarazione["description"]
+      and "non ripetere" in dichiarazione["description"])
 check("lo strumento `itch` e' dichiarato, col progetto facoltativo",
       dichiarazione["parameters"]["properties"]["progetto"]["type"] == "STRING"
       and "required" not in dichiarazione["parameters"])

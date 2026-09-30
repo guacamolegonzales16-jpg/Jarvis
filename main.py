@@ -1123,7 +1123,10 @@ TOOL_DECLARATIONS = [
             "itch?', 'quanti hanno scaricato la demo?'.\n"
             "Legge soltanto. Non inventare mai un numero che il tool non ha "
             "restituito, e gli incassi dilli come li dà il tool: non "
-            "calcolare il netto."
+            "calcolare il netto.\n"
+            "Vendite, visite e pubblicazione della pagina cambiano: a OGNI "
+            "domanda su di loro richiama il tool, e non ripetere quello che "
+            "avevi detto prima."
         ),
         "parameters": {
             "type": "OBJECT",

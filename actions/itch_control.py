@@ -24,12 +24,21 @@ setup_itch.py, chiedendola al buio; non si scrive mai in un messaggio.
 
 I guadagni sono quelli che dice itch.io, per valuta: non e' detto che siano
 gia' al netto della sua quota, e V.O.I.D. non deve dirlo come se lo fossero.
+
+LO STATO DELLA PAGINA SI DICE SEMPRE, pubblica o no, e la risposta dice che
+e' stata letta adesso. Il 2026-09-30 alle 12:57 V.O.I.D. ha detto «la pagina
+non e' ancora pubblica» (vero: e' stata pubblicata alle 12:59); alle 15:09,
+con la pagina pubblica da due ore, l'ha ripetuto. Il risultato di allora
+parlava della pubblicazione solo quando la pagina non lo era, e taceva
+quando lo era: con la sessione ripresa, che ricorda tutta la giornata, il
+modello si e' tenuto la frase vecchia.
 I voti nuovi hanno un gemello qui: actions/vendite_nuove.py.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -64,6 +73,7 @@ class Progetto:
     titolo: str
     url: str = ""
     pubblicato: bool = True
+    pubblicato_il: str = ""        # published_at, in UTC ("2026-09-30T10:59:17Z")
     visite: int = 0
     download: int = 0
     acquisti: int = 0
@@ -103,6 +113,7 @@ def _progetto(g: dict[str, Any]) -> Progetto | None:
         titolo=str(g.get("title") or "senza titolo"),
         url=str(g.get("url") or ""),
         pubblicato=bool(g.get("published", True)),
+        pubblicato_il=str(g.get("published_at") or ""),
         visite=_numero(g.get("views_count")),
         download=_numero(g.get("downloads_count")),
         acquisti=_numero(g.get("purchases_count")),
@@ -158,16 +169,35 @@ def copie(n: int) -> str:
     return "1 copia" if n == 1 else f"{n} copie"
 
 
+MESI = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre",
+        "ottobre", "novembre", "dicembre")
+
+
+def quando_pubblicata(utc: str) -> str:
+    """"dal 30 settembre alle 12:59", nell'ora di questo computer; "" se la data non si legge."""
+    try:
+        d = datetime.fromisoformat(utc.replace("Z", "+00:00")).astimezone()
+    except ValueError:
+        return ""
+    return f" dal {d.day} {MESI[d.month - 1]} alle {d:%H:%M}"
+
+
+def stato_pagina(p: Progetto) -> str:
+    if p.pubblicato:
+        return f"La pagina è pubblica{quando_pubblicata(p.pubblicato_il)}."
+    return "La pagina NON è ancora pubblica (è in bozza, o visibile solo con il link)."
+
+
 def riepilogo(elenco: list[Progetto]) -> str:
     """Il risultato dello strumento: un progetto per riga, poi le avvertenze."""
     if not elenco:
         return "Su itch.io non c'è ancora nessun progetto in questo account."
-    righe = []
+    righe = ["Letto adesso da itch.io: se prima avevi detto qualcosa di diverso, vale questo."]
     for p in elenco:
         vendute = "venduta" if p.acquisti == 1 else "vendute"
-        riga = (f"{p.titolo}: {copie(p.acquisti)} {vendute}, incassati {guadagni_detti(p.guadagni)}; "
-                f"{p.download} download (demo gratuita compresa) e {p.visite} visite alla pagina")
-        righe.append(riga + ("." if p.pubblicato else ". La pagina non è ancora pubblica."))
+        righe.append(f"{p.titolo}: {copie(p.acquisti)} {vendute}, incassati {guadagni_detti(p.guadagni)}; "
+                     f"{p.download} download (demo gratuita compresa) e {p.visite} visite alla pagina. "
+                     + stato_pagina(p))
     righe.append("Gli incassi sono quelli che dà itch.io: non è detto che siano già al netto della sua "
                  "quota. Dillo così, senza calcolare il netto.")
     return "\n".join(righe)
