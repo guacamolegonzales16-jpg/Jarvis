@@ -139,7 +139,7 @@ from actions.vendite_nuove     import VenditeNuove
 from actions.meteo             import meteo
 from actions.send_message      import send_message
 from actions.promemoria        import promemoria
-from actions.computer_settings import computer_settings
+from actions.impostazioni_pc   import computer_settings
 from actions.cattura           import schermo as foto_schermo
 from actions.cattura           import webcam as foto_webcam
 from actions.youtube           import youtube
@@ -1767,10 +1767,10 @@ TOOL_DECLARATIONS = [
     {
         "name": "computer_settings",
         "description": (
-            "Controls the computer: volume, brightness, window management, keyboard "
-            "shortcuts, typing text on screen, closing apps, fullscreen, dark mode, "
-            "WiFi, restart, shutdown, scrolling, tabs, zoom, screenshots, lock screen, "
-            "reload. Use for ANY single computer control command.\n"
+            "Un comando al computer: volume, luminosità, finestre, schede, zoom, appunti, "
+            "tasti, scrivere sullo schermo, tema scuro, Wi-Fi, bloccare, riavviare, spegnere, "
+            "chiudere un'app. Usalo per QUALUNQUE comando singolo al computer; se non sai "
+            "l'azione esatta, metti la frase dell'utente in 'description'.\n"
             "To close an app use action='close_app' with value = the app name (e.g. "
             "'Discord'); with no value it closes the window in the foreground. Report "
             "exactly what the tool answers: it can say the app is still open or still "
@@ -1779,9 +1779,16 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":      {"type": "STRING", "description": "The action to perform"},
-                "description": {"type": "STRING", "description": "Natural language description of what to do"},
-                "value":       {"type": "STRING", "description": "Optional value: volume level, text to type, the name of the app to close for close_app, etc."},
+                "action":      {"type": "STRING", "description": ("L'azione: volume_up, volume_down, mute, volume_set, "
+                                                                   "brightness_up/down, full_screen, minimize, maximize, "
+                                                                   "snap_left/right, switch_window, show_desktop, close_app, "
+                                                                   "close_window, new_tab, close_tab, next_tab, prev_tab, "
+                                                                   "refresh_page, reload_n, go_back, go_forward, zoom_in/out/reset, "
+                                                                   "copy, paste, cut, undo, redo, select_all, save, type_text, "
+                                                                   "press_key, screenshot, lock_screen, sleep_display, dark_mode, "
+                                                                   "toggle_wifi, task_manager, open_settings, restart, shutdown…")},
+                "description": {"type": "STRING", "description": "La richiesta a parole, se l'azione non è chiara ('chiudi Discord')."},
+                "value":       {"type": "STRING", "description": "Il valore: il volume (0-100), il testo da scrivere, il tasto, quante volte ricaricare, il nome dell'app da chiudere."},
                 "force":       {"type": "BOOLEAN", "description": "Only for close_app: true only if the user explicitly asks to force-quit or kill the app. Never set it on your own."}
             },
             "required": []
@@ -3798,8 +3805,7 @@ class VoidLive:
                 result = r or "Done."
 
             elif name == "computer_settings":
-                r = await loop.run_in_executor(None, lambda: computer_settings(parameters=args, response=None, player=self.ui))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: computer_settings(args, player=self.ui))
 
             elif name == "desktop_control":
                 result = await loop.run_in_executor(None, lambda: desktop_control(args, player=self.ui))

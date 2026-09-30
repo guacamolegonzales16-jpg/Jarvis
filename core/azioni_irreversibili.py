@@ -34,7 +34,7 @@ test_conferma_azioni.py.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 
@@ -230,6 +230,14 @@ def _digita_in_chat(_azione: str, a: dict) -> Azione | None:
                   f"{testo}|{h}|{processo}")
 
 
+def _scrivi_e_invia(_azione: str, a: dict) -> Azione | None:
+    """computer_settings type_text con Invio: in un'app di messaggi e' mandare un messaggio, come digita_testo."""
+    if str(a.get("press_enter", "")).strip().lower() not in ("true", "1", "yes"):
+        return None
+    come_digita = _digita_in_chat(_azione, {"testo": _s(a, "value", "text")})
+    return None if come_digita is None else replace(come_digita, chiave="computer_settings:type_text")
+
+
 def _scheda_studente(_azione: str, a: dict) -> Azione | None:
     chi = _s(a, "studente")
     if not chi:
@@ -276,7 +284,7 @@ def _risolvi_code_helper(args: dict) -> dict:
 
 
 def _risolvi_computer_settings(args: dict) -> dict:
-    from actions.computer_settings import risolvi_azione
+    from actions.impostazioni_pc import risolvi_azione
 
     return risolvi_azione(args)
 
@@ -290,6 +298,8 @@ AZIONI: tuple[Voce, ...] = (
     Voce("computer_settings", frozenset({"close_window", "close_tab"}), _chiudi_finestra,
          prepara=_risolvi_computer_settings),
     Voce("computer_settings", frozenset({"restart", "shutdown"}), _spegni_pc,
+         prepara=_risolvi_computer_settings),
+    Voce("computer_settings", frozenset({"type_text", "type", "write", "write_on_screen"}), _scrivi_e_invia,
          prepara=_risolvi_computer_settings),
     Voce("browser_control", frozenset({"close_tab", "close", "close_all"}), _chiudi_browser),
     Voce("computer_control", frozenset({"hotkey"}), _tasti_che_chiudono),

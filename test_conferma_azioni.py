@@ -61,7 +61,7 @@ _RT._registro = _RT.RegistroTool(_PROVE / "registro_prova.db")
 
 from google.genai import types as T  # noqa: E402
 
-import actions.computer_settings as CS  # noqa: E402
+import actions.impostazioni_pc as CS  # noqa: E402
 import core.console as C  # noqa: E402
 import main as M  # noqa: E402
 from core import azioni_irreversibili as AI  # noqa: E402
@@ -405,14 +405,14 @@ for autonoma in (True, False):
 v._autonomous_context = False
 
 M.computer_settings = impostazioni = _Strumento("Ho chiuso Discord.")
-vero_detect = CS._detect_action
-CS._detect_action = lambda descrizione: {"action": "close_app", "value": "Discord"}  # type: ignore[assignment]
+vero_detect = CS.dal_modello
+CS.dal_modello = lambda descrizione: {"action": "close_app", "value": "Discord"}  # type: ignore[assignment]
 try:
     r = prova("computer_settings", {"description": "chiudi discord"})
     check("anche detta a parole («chiudi discord»), la chiusura chiede conferma",
-          impostazioni.chiamate == [] and "chiuda Discord" in r, r[:80])
+          impostazioni.chiamate == [] and "chiuda discord" in r.lower(), r[:80])
 finally:
-    CS._detect_action = vero_detect
+    CS.dal_modello = vero_detect
 pulisci()
 
 
