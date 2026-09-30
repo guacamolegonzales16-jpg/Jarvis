@@ -138,7 +138,7 @@ from actions.itch_control      import collegato as itch_collegato
 from actions.vendite_nuove     import VenditeNuove
 from actions.meteo             import meteo
 from actions.send_message      import send_message
-from actions.reminder          import reminder
+from actions.promemoria        import promemoria
 from actions.computer_settings import computer_settings
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.youtube           import youtube
@@ -1241,13 +1241,15 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "reminder",
-        "description": "Sets a timed reminder using Task Scheduler.",
+        "description": ("Un promemoria a una data e un'ora: 'ricordami domani alle 9 di chiamare il "
+                        "dentista'. All'ora giusta compare una finestra con il messaggio, anche con "
+                        "V.O.I.D. spento."),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "date":    {"type": "STRING", "description": "Date in YYYY-MM-DD format"},
-                "time":    {"type": "STRING", "description": "Time in HH:MM format (24h)"},
-                "message": {"type": "STRING", "description": "Reminder message text"}
+                "date":    {"type": "STRING", "description": "Il giorno, AAAA-MM-GG."},
+                "time":    {"type": "STRING", "description": "L'ora, HH:MM sulle 24 ore."},
+                "message": {"type": "STRING", "description": "Cosa ricordare, in poche parole."}
             },
             "required": ["date", "time", "message"]
         }
@@ -3459,8 +3461,7 @@ class VoidLive:
                 result = r or f"Message sent to {args.get('receiver')}."
 
             elif name == "reminder":
-                r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
-                result = r or "Reminder set."
+                result = await loop.run_in_executor(None, lambda: promemoria(args, player=self.ui))
 
             elif (name == "tiktok_control"
                   and str(args.get("action", "")).lower() == "analytics"):
