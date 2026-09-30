@@ -121,7 +121,7 @@ from memory.memory_manager import (
 )
 
 from actions.file_processor    import file_processor
-from actions.flight_finder     import flight_finder
+from actions.voli              import cerca_voli
 from actions.apri_programma    import apri_programma
 from actions.app_launcher      import avvia_indicizzazione
 from actions.conversazioni     import conversazioni
@@ -2030,17 +2030,19 @@ TOOL_DECLARATIONS = [
     },
     {
         "name": "flight_finder",
-        "description": "Searches Google Flights and speaks the best options.",
+        "description": ("Cerca voli su Google Voli e dice i migliori (compagnia, orari, scali, durata, "
+                        "prezzo) e il più economico; la pagina resta aperta nel browser. 'Trovami un "
+                        "volo da Roma a Londra per il 20 ottobre'."),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "origin":      {"type": "STRING",  "description": "Departure city or airport code"},
-                "destination": {"type": "STRING",  "description": "Arrival city or airport code"},
-                "date":        {"type": "STRING",  "description": "Departure date (any format)"},
-                "return_date": {"type": "STRING",  "description": "Return date for round trips"},
-                "passengers":  {"type": "INTEGER", "description": "Number of passengers (default: 1)"},
+                "origin":      {"type": "STRING",  "description": "La città o l'aeroporto di partenza."},
+                "destination": {"type": "STRING",  "description": "La città o l'aeroporto di arrivo."},
+                "date":        {"type": "STRING",  "description": "Il giorno di partenza, meglio AAAA-MM-GG ('domani' e '20 ottobre' vanno anche)."},
+                "return_date": {"type": "STRING",  "description": "Il giorno del ritorno, solo per andata e ritorno."},
+                "passengers":  {"type": "INTEGER", "description": "Quanti adulti (predefinito 1)."},
                 "cabin":       {"type": "STRING",  "description": "economy | premium | business | first"},
-                "save":        {"type": "BOOLEAN", "description": "Save results to Notepad"},
+                "save":        {"type": "BOOLEAN", "description": "Salvare l'elenco in un file di testo sul Desktop."},
             },
             "required": ["origin", "destination", "date"]
         }
@@ -3876,8 +3878,7 @@ class VoidLive:
                 result = r or "Done."
 
             elif name == "flight_finder":
-                r = await loop.run_in_executor(None, lambda: flight_finder(parameters=args, player=self.ui))
-                result = r or "Done."
+                result = await loop.run_in_executor(None, lambda: cerca_voli(args, player=self.ui))
 
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
