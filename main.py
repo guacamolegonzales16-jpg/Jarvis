@@ -164,7 +164,7 @@ from actions.web_search        import (
     web_search as web_search_action,
 )
 from actions.comandi_pc        import computer_control
-from actions.game_updater      import game_updater
+from actions.giochi           import game_updater
 from actions.iniziativa        import Iniziativa
 from actions.system_monitor import (
     SystemMonitor,
@@ -2051,21 +2051,21 @@ TOOL_DECLARATIONS = [
     {
         "name": "game_updater",
         "description": (
-            "THE ONLY tool for ANY Steam or Epic Games request: installing, "
-            "downloading, updating, listing installed games, checking download "
-            "status, scheduling updates. NEVER use browser_control or web_search "
-            "for Steam/Epic."
+            "L'UNICO strumento per Steam ed Epic Games: aggiornare i giochi, installarne uno, "
+            "dire quali ci sono, se stanno scaricando, aggiornarli ogni notte, spegnere il PC "
+            "a download finito. Mai browser_control o web_search per Steam o Epic. "
+            "Lo spegnimento chiede un sì a voce: non chiederlo tu prima."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action":    {"type": "STRING",  "description": "update | install | list | download_status | schedule | cancel_schedule | schedule_status (default: update)"},
-                "platform":  {"type": "STRING",  "description": "steam | epic | both (default: both)"},
-                "game_name": {"type": "STRING",  "description": "Game name (partial match supported)"},
-                "app_id":    {"type": "STRING",  "description": "Steam AppID for install (optional)"},
-                "hour":      {"type": "INTEGER", "description": "Hour for scheduled update 0-23 (default: 3)"},
-                "minute":    {"type": "INTEGER", "description": "Minute for scheduled update 0-59 (default: 0)"},
-                "shutdown_when_done": {"type": "BOOLEAN", "description": "Shut down PC when download finishes"},
+                "action":    {"type": "STRING",  "description": "update | install | list | download_status | schedule | cancel_schedule | schedule_status (se manca: update)"},
+                "platform":  {"type": "STRING",  "description": "steam | epic | both (se manca: both)"},
+                "game_name": {"type": "STRING",  "description": "Il nome del gioco, anche solo una parte ('rocket', 'gta 5')."},
+                "app_id":    {"type": "STRING",  "description": "L'AppID di Steam, se l'utente lo dice (solo cifre)."},
+                "hour":      {"type": "INTEGER", "description": "Per schedule: l'ora, 0-23 (se manca: 3)."},
+                "minute":    {"type": "INTEGER", "description": "Per schedule: i minuti, 0-59 (se manca: 0)."},
+                "shutdown_when_done": {"type": "BOOLEAN", "description": "Spegnere il PC quando Steam ha finito di scaricare."},
             },
             "required": []
         }
@@ -2855,6 +2855,12 @@ class VoidLive:
                 "data": blocco,
                 "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
             })
+
+    def _avviso_giochi(self, testo: str) -> None:
+        """Dal thread che aspetta la fine dei download: a Gemini, come [GIOCHI]."""
+        if self._loop is not None:
+            asyncio.run_coroutine_threadsafe(
+                self._manda_al_modello(f"[GIOCHI] {testo}", "download dei giochi", attesa_s=60.0), self._loop)
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -3904,8 +3910,8 @@ class VoidLive:
                 result = await loop.run_in_executor(None, lambda: computer_control(args, player=self.ui))
 
             elif name == "game_updater":
-                r = await loop.run_in_executor(None, lambda: game_updater(parameters=args, player=self.ui, speak=self.speak))
-                result = r or "Done."
+                result = await loop.run_in_executor(
+                    None, lambda: game_updater(args, player=self.ui, avvisa=self._avviso_giochi))
 
             elif name == "flight_finder":
                 result = await loop.run_in_executor(None, lambda: cerca_voli(args, player=self.ui))

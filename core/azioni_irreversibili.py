@@ -276,6 +276,19 @@ def _progetto(_azione: str, a: dict) -> Azione | None:
                   "lo esegua per provarlo? Sì o no?", f"{lingua}|{cosa.lower()}")
 
 
+def _spegni_dopo_i_download(_azione: str, a: dict) -> Azione | None:
+    """game_updater con shutdown_when_done: spegne il PC quando Steam finisce di scaricare."""
+    chiesto = a.get("shutdown_when_done")
+    if not (chiesto is True or str(chiesto).strip().lower() in ("true", "1", "yes", "si", "sì")):
+        return None
+    if _s(a, "platform").lower() == "epic":
+        return None          # si guarda solo Steam: con Epic da solo non si spegne niente
+    gioco = _s(a, "game_name")
+    dopo = f"il download di {gioco}" if gioco else "i download di Steam"
+    return Azione("game_updater:shutdown", f"spegnimento del PC dopo {dopo}",
+                  f"Vuoi che spenga il computer quando è finito {dopo}? Sì o no?", gioco.lower())
+
+
 def _risolvi_code_helper(args: dict) -> dict:
     """`auto` diventa l'azione vera, o un "run" chiesto a parole non si riconoscerebbe."""
     from actions.codice import azione_da
@@ -307,6 +320,7 @@ AZIONI: tuple[Voce, ...] = (
     Voce("verifica_simulata", frozenset({"cancella_scheda"}), _scheda_studente),
     Voce("code_helper", frozenset({"run", "build"}), _esegui_codice, prepara=_risolvi_code_helper),
     Voce("dev_agent", None, _progetto),
+    Voce("game_updater", frozenset({"", "update", "install"}), _spegni_dopo_i_download),
 )
 
 # Per la strada veloce: un tool che non e' qui non paga niente.
