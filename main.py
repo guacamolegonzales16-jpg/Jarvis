@@ -137,7 +137,7 @@ from actions.itch_control      import ItchError, itch_control
 from actions.itch_control      import collegato as itch_collegato
 from actions.vendite_nuove     import VenditeNuove
 from actions.meteo             import meteo
-from actions.send_message      import send_message
+from actions.messaggi          import send_message
 from actions.promemoria        import promemoria
 from actions.impostazioni_pc   import computer_settings
 from actions.cattura           import schermo as foto_schermo
@@ -1224,7 +1224,8 @@ TOOL_DECLARATIONS = [
     {
         "name": "send_message",
         "description": (
-            "Sends a text message via WhatsApp, Telegram, or other messaging platform. "
+            "Manda un messaggio con WhatsApp, Telegram, Signal, Discord, Instagram o Messenger "
+            "(per Instagram e Messenger serve il nome utente, quello dopo la @). "
             "LA CONFERMA LA CHIEDE IL TOOL: chiamalo appena hai destinatario, app e testo, "
             "senza chiedere prima tu \"lo mando?\" — altrimenti l'utente si sente fare la "
             "stessa domanda due volte, e il sì detto alla tua non vale."
@@ -1232,9 +1233,9 @@ TOOL_DECLARATIONS = [
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "receiver":     {"type": "STRING", "description": "Recipient contact name"},
-                "message_text": {"type": "STRING", "description": "The message to send"},
-                "platform":     {"type": "STRING", "description": "Platform: WhatsApp, Telegram, etc."}
+                "receiver":     {"type": "STRING", "description": "A chi: il nome come sta nella chat (o il nome utente)."},
+                "message_text": {"type": "STRING", "description": "Il testo da mandare, com'è."},
+                "platform":     {"type": "STRING", "description": "L'app: WhatsApp, Telegram, Signal, Discord, Instagram, Messenger."}
             },
             "required": ["receiver", "message_text", "platform"]
         }
@@ -3512,8 +3513,7 @@ class VoidLive:
                 result = r or "Fatto."
 
             elif name == "send_message":
-                r = await loop.run_in_executor(None, lambda: send_message(parameters=args, response=None, player=self.ui, session_memory=None))
-                result = r or f"Message sent to {args.get('receiver')}."
+                result = await loop.run_in_executor(None, lambda: send_message(args, player=self.ui))
 
             elif name == "reminder":
                 result = await loop.run_in_executor(None, lambda: promemoria(args, player=self.ui))

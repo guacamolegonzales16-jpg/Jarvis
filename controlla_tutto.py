@@ -264,14 +264,14 @@ except Exception as e:
 
 titolo("Messaggistica")
 try:
-    import actions.send_message as SM
-    finestre = SM._finestre()
-    riporta(BENE, "lettura delle finestre", f"{len(finestre)} aperte")
+    import actions.messaggi as SM
+    from core.finestre import visibili
+    riporta(BENE, "lettura delle finestre", f"{len(visibili())} aperte")
     for app in ("WhatsApp", "Telegram", "Discord"):
-        if SM._cerca_finestra(app) is not None:
+        if SM.finestra_di(app) is not None:
             riporta(BENE, f"{app} è aperto", "non verrà riaperto")
     riporta(BENE, "instradamento", "signal→Signal, ig→Instagram"
-            if SM._resolve_platform("signal").__name__ == "_send_signal"
+            if (SM.piattaforma("signal"), SM.piattaforma("ig")) == ("signal", "instagram")
             else "ROTTO")
 except Exception as e:
     riporta(MALE, "messaggistica", f"{type(e).__name__}: {e}")
