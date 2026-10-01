@@ -237,7 +237,7 @@ def main() -> int:
                 {"kb": round(d.size_diff / 1024, 1), "file": str(d.traceback[0].filename).replace(str(RADICE), ".")}
                 for d in per_file[:12]]
             tracemalloc.stop()
-            note["code"] = {"audio_in_queue": void.audio_in_queue.qsize(), "out_queue": void.out_queue.qsize(),
+            note["code"] = {"coda_voce": void.coda_voce.qsize(), "coda_verso_gemini": void.coda_verso_gemini.qsize(),
                             "registro_ui": len(getattr(ui._win._log, "_righe", []) or []),
                             "storia_dashboard": len(void._dashboard.storia) if void._dashboard else None}
             ponte.fine.emit()

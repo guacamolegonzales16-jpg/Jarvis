@@ -1,6 +1,6 @@
 """Le fotografie per lo strumento `screen_process`: lo schermo e la webcam.
 
-main.py le manda alla sessione Live stessa (`_pending_vision`), cosi' a
+main.py le manda alla sessione Live stessa (`_vista_in_attesa`), cosi' a
 guardarle e' il modello con cui l'utente sta parlando, con la sua voce.
 Qui si scatta e basta, e si prepara l'immagine per Gemini:
 

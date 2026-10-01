@@ -142,11 +142,11 @@ async def main() -> int:
     live._autonomous_context = False
     live._auto_step_count = 0
     live._corsie = {}
-    live._scanning_active = False
+    live._scansione_attiva = False
     live._tool_annullati = set()
     live._spegnendo = False
     live._ascoltato_ora = ""
-    config = M.VoidLive._build_config(live)
+    config = M.VoidLive._configurazione_live(live)
     config.output_audio_transcription = types.AudioTranscriptionConfig()
 
     esito = 0

@@ -12,7 +12,7 @@ per processo: in uno solo, la seconda prova troverebbe tutto gia' caricato).
                 quanto tarda il primo blocco e quanto e' lungo il buco
                 piu' lungo fra due blocchi
   segnali       quanti cambi di stato arrivano all'HUD in 4 s di voce
-  interruzione  su quale thread gira interrupt() quando lo chiama Qt
+  interruzione  su quale thread gira interrompi_voce() quando lo chiama Qt
   vosk          RAM e tempo del richiamo su 10 minuti di fruscio (al
                 massimo della velocita': ~20 s)
   vosk_richiami gli stessi 10 minuti con un "ok void" ogni 13,3 s, passato per
@@ -80,12 +80,12 @@ def prova(nome: str) -> dict[str, Any]:
     # Qt il metodo legato, e un aggancio successivo non lo vedrebbe.
     chi: list[str] = []
     if nome == "interruzione":
-        originale = M.VoidLive.interrupt
+        originale = M.VoidLive.interrompi_voce
 
-        def interrupt(self):  # type: ignore[no-untyped-def]
+        def interrompi_voce(self):  # type: ignore[no-untyped-def]
             chi.append(threading.current_thread().name)
             return originale(self)
-        M.VoidLive.interrupt = interrupt
+        M.VoidLive.interrompi_voce = interrompi_voce
     void = M.VoidLive(ui)
 
     if nome in ("diagnostica", "matematica"):
@@ -104,7 +104,7 @@ def prova(nome: str) -> dict[str, Any]:
 
         async def giro() -> dict[str, Any]:
             void._loop = asyncio.get_running_loop()
-            void._turn_done_event = asyncio.Event()
+            void._turno_finito = asyncio.Event()
             suona = asyncio.create_task(void._play_audio())
             await asyncio.sleep(0.3)
             if nome == "pool_saturo":
@@ -115,8 +115,8 @@ def prova(nome: str) -> dict[str, Any]:
             emessi.clear()
             t0 = adesso()
             for _ in range(80):                        # 4 s di voce in blocchi da 50 ms
-                void.audio_in_queue.put_nowait(b"\x00\x10" * 1200)
-            void._turn_done_event.set()
+                void.coda_voce.put_nowait(b"\x00\x10" * 1200)
+            void._turno_finito.set()
             await asyncio.sleep(8)
             suona.cancel()
             scritti = [t for t, _ in C.REG.dopo(t0, "write")]

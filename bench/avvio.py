@@ -13,7 +13,7 @@ Due misure diverse, perche' rispondono a domande diverse:
      import main  →  finestra (QApplication + MainWindow + primo
      fotogramma)  →  VoidLive(ui) (modello del richiamo)  →  dashboard
      (import + costruzione, che run() fa PRIMA di connettersi)  →  bridge
-     della memoria  →  _build_config() (memoria, Spotify, diario)  →
+     della memoria  →  _configurazione_live() (memoria, Spotify, diario)  →
      [--rete] connessione alla sessione Live.
    La somma e' il tempo fra il doppio clic e "V.O.I.D. online".
 
@@ -102,10 +102,10 @@ def figlio(con_rete: bool) -> None:
             await void._memory_bridge.start()
             t1 = fase("bridge_memoria", t1)
             # I nomi da Spotify sono rete: si misurano a parte, poi restano
-            # in cache e _build_config non li rifa'.
+            # in cache e _configurazione_live non li rifa'.
             void._vocabulary_hint()
             t1 = fase("vocabolario_spotify", t1)
-            config = void._build_config()
+            config = void._configurazione_live()
             t1 = fase("build_config", t1)
             tempi["prompt_caratteri"] = len(str(config.system_instruction or ""))
             if con_rete:

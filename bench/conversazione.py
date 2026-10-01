@@ -456,13 +456,13 @@ def aggancia(M: Any) -> None:
 
     M.VoidLive._interruzione_parlata = _interruzione_parlata
 
-    interrompi = M.VoidLive.interrupt
+    interrompi = M.VoidLive.interrompi_voce
 
-    def interrupt(self):  # type: ignore[no-untyped-def]
-        REG("interrupt", threading.current_thread().name)
+    def interrompi_voce(self):  # type: ignore[no-untyped-def]
+        REG("interrompi_voce", threading.current_thread().name)
         return interrompi(self)
 
-    M.VoidLive.interrupt = interrupt
+    M.VoidLive.interrompi_voce = interrompi_voce
 
     # Quanti segnali attraversano il confine fra i thread.
     for nome in ("set_state", "write_log", "show_content", "set_metrics"):
@@ -535,11 +535,11 @@ class Pilota:
 
     def _riproduzione_finita(self) -> bool:
         v = self.void
-        with v._speaking_lock:
-            parla = v._is_speaking
+        with v._lucchetto_parla:
+            parla = v._sta_parlando
         ultimo = REG.ultimo("write")
         fine = ultimo[1][1] if ultimo else 0.0
-        return (not parla and v.audio_in_queue.empty() and adesso() > fine + 0.15)
+        return (not parla and v.coda_voce.empty() and adesso() > fine + 0.15)
 
     @staticmethod
     def _fine_risposta(t0: float) -> float | None:
@@ -633,8 +633,8 @@ class Pilota:
         scadenza = adesso() + limite_s
         da = None
         while adesso() < scadenza:
-            with v._speaking_lock:
-                parla = v._is_speaking
+            with v._lucchetto_parla:
+                parla = v._sta_parlando
             ultimo = REG.ultimo("write")
             continuo = parla and ultimo is not None and ultimo[1][1] > adesso() - 0.05
             if continuo:
@@ -662,7 +662,7 @@ class Pilota:
         t_esc = adesso()
         self.esc.emit()                      # lo slot vero, sul thread di Qt
         time.sleep(2.5)
-        esegui = REG.primo(t_esc, "interrupt")
+        esegui = REG.primo(t_esc, "interrompi_voce")
         scritti_dopo = REG.dopo(t_esc, "write")
         fine_suono = max((f for _, (_, f) in scritti_dopo), default=None)
         # Il suono gia' nella scheda prima di Esc suona comunque fino in fondo.
@@ -675,7 +675,7 @@ class Pilota:
             "ms_slot_qt": None if esegui is None else round((esegui - t_esc) * 1000, 1),
             "blocchi_scritti_dopo_esc": len(scritti_dopo),
             "ms_fino_al_silenzio": round((silenzio - t_esc) * 1000, 1),
-            "thread_interrupt": [d for _, d in REG.dopo(t_esc, "interrupt")][:1],
+            "thread_interrupt": [d for _, d in REG.dopo(t_esc, "interrompi_voce")][:1],
         }
 
     def interrompi_a_voce(self) -> dict[str, Any]:
@@ -976,14 +976,14 @@ def main() -> int:
                 return "Ricerca web non disponibile in questo momento: rispondi con quello che sai."
             M.web_search_action = _ricerca_finta  # type: ignore[assignment]
         if args.ragionamento:
-            costruisci = M.VoidLive._build_config
+            costruisci = M.VoidLive._configurazione_live
             livello = getattr(M.types.ThinkingLevel, args.ragionamento.upper())
 
             def _con_ragionamento(self):  # type: ignore[no-untyped-def]
                 cfg = costruisci(self)
                 cfg.thinking_config = M.types.ThinkingConfig(thinking_level=livello)
                 return cfg
-            M.VoidLive._build_config = _con_ragionamento  # type: ignore[method-assign]
+            M.VoidLive._configurazione_live = _con_ragionamento  # type: ignore[method-assign]
         if args.senza_ripresa:
             args.ripresa = True
             vera_ripresa = M.types.SessionResumptionConfig

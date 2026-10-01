@@ -326,7 +326,7 @@ async def main() -> int:
                                         "handles": lambda self, n: False})()
     live._vocab_cache = ""
     live._handle_ripresa = None
-    config = M.VoidLive._build_config(live)
+    config = M.VoidLive._configurazione_live(live)
     config.output_audio_transcription = types.AudioTranscriptionConfig()
 
     esiti: list[tuple[str, int, bool, bool]] = []

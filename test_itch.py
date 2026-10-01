@@ -391,8 +391,8 @@ def nuovo_void(file: Path) -> Any:
     vo: Any = M.VoidLive.__new__(M.VoidLive)
     vo.ui = _UI()
     vo.session = None
-    vo._speaking_lock = threading.Lock()
-    vo._is_speaking = False
+    vo._lucchetto_parla = threading.Lock()
+    vo._sta_parlando = False
     vo._umano = False
     vo._richiamo_pronto = threading.Event()
     vo._richiamo_pronto.set()
@@ -404,8 +404,8 @@ def nuovo_void(file: Path) -> Any:
     vo._turno_in_corso = False
     vo._tool_in_volo = set()
     vo._attesa_fino = 0.0
-    vo.audio_in_queue = asyncio.Queue()
-    vo._last_user_speech = 0.0
+    vo.coda_voce = asyncio.Queue()
+    vo._ultima_voce_utente = 0.0
     vo._chiamato_alle = 0.0
     vo._risposto_alle = 0.0
     vo._vendite_nuove = VN.VenditeNuove(file)
@@ -417,7 +417,7 @@ def scambio(vo: Any) -> None:
     vo._on_wake()
     ora = time.monotonic()
     vo._chiamato_alle = ora - 8
-    vo._last_user_speech = ora - 6
+    vo._ultima_voce_utente = ora - 6
     vo._riapri_dopo_risposta()
     vo._risposto_alle = ora - 3
 

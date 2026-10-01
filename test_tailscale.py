@@ -136,7 +136,7 @@ def live_nuovo() -> Any:
 
 
 def chiave(live: Any) -> tuple:
-    r = M.VoidLive._make_remote_key(live)
+    r = M.VoidLive._chiave_remota(live)
     assert r is not None
     return r
 
@@ -169,9 +169,9 @@ aspetta(live)
 check("scollegare spegne Tailscale", finto.comandi[-1] == "down" and not finto.acceso)
 check("e la chat lo dice", any("scollegato (Tailscale spento)" in r for r in live.ui.log))
 
-M.VoidLive._make_remote_key(live)
+M.VoidLive._chiave_remota(live)
 M.VoidLive._scollega_remoto(live)
-M.VoidLive._make_remote_key(live)
+M.VoidLive._chiave_remota(live)
 aspetta(live)
 su_e_giu = [c for c in finto.comandi if c in ("up", "down")]
 check("tre clic di fila: i comandi nell'ordine dei clic", su_e_giu[-3:] == ["up", "down", "up"], str(su_e_giu))
@@ -191,7 +191,7 @@ aspetta(live)
 finto = TailscaleFinto(rifiuta="up")
 T._esegui = finto  # type: ignore[assignment]
 live = live_nuovo()
-M.VoidLive._make_remote_key(live)
+M.VoidLive._chiave_remota(live)
 aspetta(live)
 check("se Tailscale non si accende, la chat lo dice", any("rifiutato" in r for r in live.ui.log), str(live.ui.log))
 

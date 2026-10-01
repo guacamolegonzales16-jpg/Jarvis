@@ -52,7 +52,7 @@ live: Any = M.VoidLive.__new__(M.VoidLive)
 live._memory_bridge = M.MemoryMCPBridge()
 # Vocabolario gia' pronto: il test non deve chiamare la rete.
 live._vocab_cache = ""
-cfg = M.VoidLive._build_config(live)
+cfg = M.VoidLive._configurazione_live(live)
 
 sc: Any = cfg.speech_config
 voce = sc.voice_config.prebuilt_voice_config.voice_name

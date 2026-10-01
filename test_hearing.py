@@ -287,7 +287,7 @@ check("la seconda chiamata usa la cache",
       M.VoidLive._vocabulary_hint(live2) is live2._vocab_cache)
 
 live2._vocab_cache = None
-cfg = M.VoidLive._build_config(live2)
+cfg = M.VoidLive._configurazione_live(live2)
 check("arriva nel prompt di sistema",
       "NOMI CONOSCIUTI" in str(cfg.system_instruction))
 
@@ -384,7 +384,7 @@ live_lat: Any = M.VoidLive.__new__(M.VoidLive)
 live_lat._vocab_cache = None
 live_lat._memory_bridge = M.MemoryMCPBridge()
 live_lat._use_external_voice = False
-cfg = M.VoidLive._build_config(live_lat)
+cfg = M.VoidLive._configurazione_live(live_lat)
 # I campi della configurazione sono tutti opzionali per la libreria: qui
 # devono esserci, e se mancano il test deve fermarsi, non tirare avanti.
 rtc = cfg.realtime_input_config

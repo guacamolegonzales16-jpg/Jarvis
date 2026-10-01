@@ -182,7 +182,7 @@ blocco = L.per_il_prompt(ordine)
 check("le lezioni ci sono, con il loro id, dalla piu' recente",
       f"[{L.chiave(COMPITI)}] {COMPITI}" in blocco and blocco.index(COMPITI) < blocco.index(MUSICA))
 
-# Nella memoria condivisa di questa prova: quella che legge _build_config.
+# Nella memoria condivisa di questa prova: quella che legge _configurazione_live.
 condivisa = _memory_db._shared_db
 assert condivisa is not None
 L.salva(MUSICA, db=condivisa)
@@ -211,10 +211,10 @@ v_cfg._vocab_cache = None
 v_cfg._nomi_spotify = Future()
 v_cfg._nomi_spotify.set_result([])
 v_cfg._handle_ripresa = None
-configurazione = M.VoidLive._build_config(v_cfg)
+configurazione = M.VoidLive._configurazione_live(v_cfg)
 sistema = str(configurazione.system_instruction)
 dichiarati = [d.name for t in configurazione.tools or [] for d in getattr(t, "function_declarations", None) or []]
-check("_build_config mette il blocco nel prompt", "[LEZIONI IMPARATE]" in sistema and MUSICA in sistema)
+check("_configurazione_live mette il blocco nel prompt", "[LEZIONI IMPARATE]" in sistema and MUSICA in sistema)
 check("...e dichiara lo strumento impara", "impara" in dichiarati)
 nomi = sistema.split("[NOMI CONOSCIUTI]")[1].split("\n\n")[0] if "[NOMI CONOSCIUTI]" in sistema else ""
 check("il vocabolario dei nomi non prende le lezioni", "Spotify" in nomi and CORTA not in nomi, nomi[-80:])
@@ -329,18 +329,18 @@ def void_in_ascolto(sessione: _Sessione) -> Any:
     v._autonomous_context = False
     v._auto_step_count = 0
     v._corsie = {}
-    v._scanning_active = False
+    v._scansione_attiva = False
     v._tool_in_volo = set()
     v._tool_annullati = set()
     v._spegnendo = False
     v._ascoltato_ora = ""
-    v._pending_vision = None
-    v._vision_busy = False
-    v._vision_last_time = 0.0
-    v._vision_cam_active = False
-    v._vision_close_pending = False
-    v._speaking_lock = threading.Lock()
-    v._is_speaking = False
+    v._vista_in_attesa = None
+    v._vista_occupata = False
+    v._ultima_vista = 0.0
+    v._camera_per_la_vista = False
+    v._chiudi_camera_dopo = False
+    v._lucchetto_parla = threading.Lock()
+    v._sta_parlando = False
     v._sentinella = _Sentinella()
     v._umano = False
     v._richiamo_pronto = threading.Event()
@@ -350,20 +350,20 @@ def void_in_ascolto(sessione: _Sessione) -> Any:
     v._scambio_aperto = True
     v._recupero_fino = 0.0
     v._preroll = M.PreRoll(M.HZ_MICROFONO, block_samples=M.CHUNK_SIZE)
-    v._interrupted = False
+    v._interrotto = False
     v._turno_in_corso = False
     v._attesa_fino = 0.0
     v._domanda_da = 0.0
-    v._turn_done_event = asyncio.Event()
-    v.audio_in_queue = asyncio.Queue()
-    v.out_queue = asyncio.Queue(maxsize=200)
-    v._last_user_speech = 0.0
+    v._turno_finito = asyncio.Event()
+    v.coda_voce = asyncio.Queue()
+    v.coda_verso_gemini = asyncio.Queue(maxsize=200)
+    v._ultima_voce_utente = 0.0
     v._dashboard = None
     v._risposta_testo = None
     v._annota = lambda *_a: None
     v._handle_ripresa = None
     v._go_away = False
-    v._phone_active = False
+    v._telefono_attivo = False
     v._mic_ultimo_blocco = 0.0
     return v
 

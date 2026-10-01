@@ -148,7 +148,7 @@ import main as M  # noqa: E402
 
 void = M.VoidLive.__new__(M.VoidLive)
 eseguita_su: list[str] = []
-void.interrupt = lambda: eseguita_su.append(threading.current_thread().name)  # type: ignore[method-assign]
+void.interrompi_voce = lambda: eseguita_su.append(threading.current_thread().name)  # type: ignore[method-assign]
 
 
 async def _giro() -> None:
@@ -159,7 +159,7 @@ async def _giro() -> None:
     await asyncio.sleep(0.05)
 
 asyncio.run(_giro())
-check("interrupt() gira sul thread del ciclo, non su quello di Qt",
+check("interrompi_voce() gira sul thread del ciclo, non su quello di Qt",
       eseguita_su == ["MainThread"], str(eseguita_su))
 
 void._loop = None
@@ -319,16 +319,16 @@ def _void_in_ascolto(sessione: _SessioneFinta):  # type: ignore[no-untyped-def]
     v = M.VoidLive.__new__(M.VoidLive)
     v.ui = _UIRicezione()  # type: ignore[assignment]
     v.session = sessione
-    v._interrupted = False
-    v._turn_done_event = None
-    v.audio_in_queue = asyncio.Queue()
+    v._interrotto = False
+    v._turno_finito = None
+    v.coda_voce = asyncio.Queue()
     v._ascoltato_ora = ""
-    v._last_user_speech = 0.0
+    v._ultima_voce_utente = 0.0
     v._dashboard = None
     v._risposta_testo = None
-    v._pending_vision = None
-    v._vision_close_pending = False
-    v._vision_cam_active = False
+    v._vista_in_attesa = None
+    v._chiudi_camera_dopo = False
+    v._camera_per_la_vista = False
     v._tool_in_volo = set()
     v._tool_annullati = set()
     v._annota = lambda *_a: None  # type: ignore[method-assign]
@@ -418,7 +418,7 @@ class _PonteFinto:
     tool_names: set = set()
 
 v7._memory_bridge = _PonteFinto()  # type: ignore[assignment]
-cfg = M.VoidLive._build_config(v7)
+cfg = M.VoidLive._configurazione_live(v7)
 check("la connessione nuova porta l'handle",
       cfg.session_resumption is not None and cfg.session_resumption.handle == "abc")
 

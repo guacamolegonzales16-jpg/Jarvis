@@ -211,7 +211,7 @@ def void_per_strumenti() -> Any:
     v._autonomous_context = False
     v._auto_step_count = 0
     v._corsie = {}
-    v._scanning_active = False
+    v._scansione_attiva = False
     v._tool_in_volo = set()
     v._tool_annullati = set()
     v._spegnendo = False
@@ -485,8 +485,8 @@ class _Sentinella:
 def void_in_ascolto(sessione: Any) -> Any:
     w = void_per_strumenti()
     w.session = sessione
-    w._speaking_lock = threading.Lock()
-    w._is_speaking = False
+    w._lucchetto_parla = threading.Lock()
+    w._sta_parlando = False
     w._sentinella = _Sentinella()
     w._umano = False
     w._richiamo_pronto = threading.Event()
@@ -496,24 +496,24 @@ def void_in_ascolto(sessione: Any) -> Any:
     w._scambio_aperto = True
     w._recupero_fino = 0.0
     w._preroll = M.PreRoll(M.HZ_MICROFONO, block_samples=M.CHUNK_SIZE)
-    w._interrupted = False
+    w._interrotto = False
     w._turno_in_corso = False
     w._attesa_fino = 0.0
     w._domanda_da = 0.0
-    w._turn_done_event = asyncio.Event()
-    w.audio_in_queue = asyncio.Queue()
-    w.out_queue = asyncio.Queue(maxsize=200)
-    w._last_user_speech = 0.0
+    w._turno_finito = asyncio.Event()
+    w.coda_voce = asyncio.Queue()
+    w.coda_verso_gemini = asyncio.Queue(maxsize=200)
+    w._ultima_voce_utente = 0.0
     w._dashboard = None
     w._risposta_testo = None
     w._annota = lambda *_a: None
     w._handle_ripresa = None
     w._go_away = False
-    w._phone_active = False
+    w._telefono_attivo = False
     w._mic_ultimo_blocco = 0.0
-    w._pending_vision = None
-    w._vision_close_pending = False
-    w._vision_cam_active = False
+    w._vista_in_attesa = None
+    w._chiudi_camera_dopo = False
+    w._camera_per_la_vista = False
     return w
 
 

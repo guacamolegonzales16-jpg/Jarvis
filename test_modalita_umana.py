@@ -459,10 +459,10 @@ def finto_void() -> Any:
     live._armed_until = 0.0
     live._scambio_aperto = False
     live._preroll = M.PreRoll(16000, block_samples=512)
-    live._interrupted = False
-    live._is_speaking = True
-    live._speaking_lock = M.threading.Lock()
-    live.audio_in_queue = None
+    live._interrotto = False
+    live._sta_parlando = True
+    live._lucchetto_parla = M.threading.Lock()
+    live.coda_voce = None
     live._loop = None
     live.inviati = []
     live._enqueue_audio = live.inviati.append
@@ -491,7 +491,7 @@ check("interrompendo, il gia' detto viene consegnato",
 check("e con il formato che si aspetta la Live API",
       all(b["mime_type"].startswith("audio/pcm") for b in live.inviati))
 check("interrompere spegne lo stato 'sta parlando'",
-      live._is_speaking is False)
+      live._sta_parlando is False)
 
 spenta = M.VoidLive._modalita_umana(live, False)
 check("spegnendola il volto si chiude", live.ui.volto == [True, False])

@@ -402,7 +402,7 @@ try:
     v._autonomous_context = False
     v._auto_step_count = 0
     v._corsie = {}
-    v._scanning_active = False
+    v._scansione_attiva = False
     v._tool_in_volo = set()
     v._tool_annullati = set()
     v._spegnendo = False

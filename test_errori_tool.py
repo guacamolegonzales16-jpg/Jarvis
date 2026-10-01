@@ -256,16 +256,16 @@ def void_per_strumenti(ui: Any = None) -> Any:
     v._autonomous_context = False
     v._auto_step_count = 0
     v._corsie = {}
-    v._scanning_active = False
+    v._scansione_attiva = False
     v._tool_in_volo = set()
     v._tool_annullati = set()
     v._spegnendo = False
     v._ascoltato_ora = ""
-    v._pending_vision = None
-    v._vision_busy = False
-    v._vision_last_time = 0.0
-    v._vision_cam_active = False
-    v._vision_close_pending = False
+    v._vista_in_attesa = None
+    v._vista_occupata = False
+    v._ultima_vista = 0.0
+    v._camera_per_la_vista = False
+    v._chiudi_camera_dopo = False
     return v
 
 
@@ -349,7 +349,7 @@ M.foto_schermo = _Guasto(OSError(SEGRETO))
 v.ui = _UI()
 r, _ = prova(v, "screen_process", {"angle": "screen"})
 check("una cattura dello schermo fallita libera la vista",
-      r.get("error") is True and not v._vision_busy and not v._scanning_active and v._pending_vision is None)
+      r.get("error") is True and not v._vista_occupata and not v._scansione_attiva and v._vista_in_attesa is None)
 check("e l'HUD non resta su SCANNING", v.ui.stati[-1:] == ["LISTENING"], str(v.ui.stati[-3:]))
 
 
@@ -458,8 +458,8 @@ def void_in_ascolto(sessione: _Sessione) -> Any:
     """Come in test_conversazione_lunga.py, piu' quello che serve ai tool veri."""
     v = void_per_strumenti()
     v.session = sessione
-    v._speaking_lock = threading.Lock()
-    v._is_speaking = False
+    v._lucchetto_parla = threading.Lock()
+    v._sta_parlando = False
     v._sentinella = _Sentinella()
     v._umano = False
     v._richiamo_pronto = threading.Event()
@@ -469,20 +469,20 @@ def void_in_ascolto(sessione: _Sessione) -> Any:
     v._scambio_aperto = True
     v._recupero_fino = 0.0
     v._preroll = M.PreRoll(M.HZ_MICROFONO, block_samples=M.CHUNK_SIZE)
-    v._interrupted = False
+    v._interrotto = False
     v._turno_in_corso = False
     v._attesa_fino = 0.0
     v._domanda_da = 0.0
-    v._turn_done_event = asyncio.Event()
-    v.audio_in_queue = asyncio.Queue()
-    v.out_queue = asyncio.Queue(maxsize=200)
-    v._last_user_speech = 0.0
+    v._turno_finito = asyncio.Event()
+    v.coda_voce = asyncio.Queue()
+    v.coda_verso_gemini = asyncio.Queue(maxsize=200)
+    v._ultima_voce_utente = 0.0
     v._dashboard = None
     v._risposta_testo = None
     v._annota = lambda *_a: None
     v._handle_ripresa = None
     v._go_away = False
-    v._phone_active = False
+    v._telefono_attivo = False
     v._mic_ultimo_blocco = 0.0
     return v
 

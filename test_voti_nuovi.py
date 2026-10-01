@@ -459,8 +459,8 @@ def nuovo_void(file: Path) -> Any:
     vo: Any = M.VoidLive.__new__(M.VoidLive)
     vo.ui = _UI()
     vo.session = None
-    vo._speaking_lock = threading.Lock()
-    vo._is_speaking = False
+    vo._lucchetto_parla = threading.Lock()
+    vo._sta_parlando = False
     vo._umano = False
     vo._richiamo_pronto = threading.Event()
     vo._richiamo_pronto.set()
@@ -472,8 +472,8 @@ def nuovo_void(file: Path) -> Any:
     vo._turno_in_corso = False
     vo._tool_in_volo = set()
     vo._attesa_fino = 0.0
-    vo.audio_in_queue = asyncio.Queue()
-    vo._last_user_speech = 0.0
+    vo.coda_voce = asyncio.Queue()
+    vo._ultima_voce_utente = 0.0
     vo._chiamato_alle = 0.0
     vo._risposto_alle = 0.0
     vo._voti_nuovi = VN.VotiNuovi(file)
@@ -485,7 +485,7 @@ def scambio(vo: Any) -> None:
     vo._on_wake()
     ora = time.monotonic()
     vo._chiamato_alle = ora - 8
-    vo._last_user_speech = ora - 6
+    vo._ultima_voce_utente = ora - 6
     vo._riapri_dopo_risposta()
     vo._risposto_alle = ora - 3
 
@@ -507,23 +507,23 @@ async def prove_main() -> None:
     # fila possono coincidere. Nella realta' fra chiamata, domanda e fine
     # della risposta passano secondi.
     await asyncio.sleep(0.05)
-    vo._last_user_speech = time.monotonic()
+    vo._ultima_voce_utente = time.monotonic()
     await asyncio.sleep(0.05)
     vo._riapri_dopo_risposta()
     check("finita la risposta di questo scambio, se ne prende nota",
-          vo._risposto_alle > vo._chiamato_alle and vo._risposto_alle > vo._last_user_speech)
+          vo._risposto_alle > vo._chiamato_alle and vo._risposto_alle > vo._ultima_voce_utente)
     check("ma non subito: prima la pausa", not vo._momento_per_i_voti())
     scambio(vo)
     check("dopo la risposta e la pausa: è il momento", vo._momento_per_i_voti())
-    vo._last_user_speech = time.monotonic()
+    vo._ultima_voce_utente = time.monotonic()
     check("l'utente ha ripreso a parlare: no", not vo._momento_per_i_voti())
     scambio(vo)
     vo._attesa_fino = time.monotonic() + 30         # il rilevatore sente l'utente
     check("l'utente sta parlando: no", not vo._momento_per_i_voti())
     vo._attesa_fino = 0.0
-    vo._is_speaking = True
+    vo._sta_parlando = True
     check("V.O.I.D. sta parlando: no", not vo._momento_per_i_voti())
-    vo._is_speaking = False
+    vo._sta_parlando = False
     vo._tool_in_volo = {"x"}
     check("uno strumento lavora: no", not vo._momento_per_i_voti())
     vo._tool_in_volo = set()

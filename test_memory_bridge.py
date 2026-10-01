@@ -178,7 +178,7 @@ async def main() -> int:
         return False
 
     print("--- 1. config senza bridge ---")
-    cfg_before = M.VoidLive._build_config(live)
+    cfg_before = M.VoidLive._configurazione_live(live)
     native = _names(cfg_before)
     check("il config si costruisce anche senza bridge", len(native) > 0, f"({len(native)} tool)")
     check("nessun tool MCP presente", not (native & MCP_TOOLS))
@@ -196,7 +196,7 @@ async def main() -> int:
     client_iniziale = vita.client
 
     print("--- 3. config con bridge ---")
-    cfg = M.VoidLive._build_config(live)
+    cfg = M.VoidLive._configurazione_live(live)
     decls = _declarations(cfg)
     names = _names(cfg)
     check("i tool MCP sono nel config", names >= MCP_TOOLS)
@@ -319,7 +319,7 @@ async def main() -> int:
 
     print("--- 7. riconnessioni ---")
     for _ in range(2):
-        M.VoidLive._build_config(live)
+        M.VoidLive._configurazione_live(live)
     r = await call_tool("memory_search", {"query": "attivo"})
     check("dopo due config nuovi il client e' lo stesso di prima",
           ponte._vita is vita and vita.client is client_iniziale and "result" in _risposta(r))
@@ -336,7 +336,7 @@ async def main() -> int:
             ok = await rotto.start()
         check("senza cache: start() dice False, non solleva", ok is False)
         check("con un avviso nel log", "memoria persistente disattivata" in uscita.getvalue())
-        cfg_rotto = M.VoidLive._build_config(_nuovo_live(rotto))
+        cfg_rotto = M.VoidLive._configurazione_live(_nuovo_live(rotto))
         check("e V.O.I.D. parte con i soli tool nativi", _names(cfg_rotto) == native)
         check("senza promettere la memoria nel prompt", "[MEMORIA PERSISTENTE]" not in _prompt(cfg_rotto))
         await rotto.stop()
@@ -408,7 +408,7 @@ async def main() -> int:
     check("il thread della memoria e' finito", not vita.thread.is_alive())
     check("dopo stop() il tool non e' piu instradato", await sconosciuto("memory_set", {"key": "a", "value": "b"}))
     check("il config torna ai soli tool nativi",
-          not (_names(M.VoidLive._build_config(live)) & MCP_TOOLS))
+          not (_names(M.VoidLive._configurazione_live(live)) & MCP_TOOLS))
 
     print(f"\n{passed} superati, {failed} falliti")
     if failed:

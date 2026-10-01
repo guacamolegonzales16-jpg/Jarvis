@@ -347,7 +347,7 @@ print("--- 6c. com'e' scritto in main.py ---")
 # Le occorrenze sono due: la prima azzera il segnale quando arriva
 # nuovo audio, la seconda e' quella in fondo alla riproduzione. Serve
 # la seconda, quindi si taglia dall'ultima.
-dopo_clear = sorgente.rsplit("self._turn_done_event.clear()", 1)[1][:400]
+dopo_clear = sorgente.rsplit("self._turno_finito.clear()", 1)[1][:400]
 check("la finestra riparte a fine riproduzione, non a fine generazione",
       "self._riapri_dopo_risposta()" in dopo_clear)
 check("a fine turno non si disarma piu'",

@@ -89,12 +89,12 @@ class Finto:
     """Quel che serve a _prendi_iniziativa di VoidLive, e niente di piu'."""
 
     def __init__(self) -> None:
-        self._speaking_lock = threading.Lock()
-        self._is_speaking = False
+        self._lucchetto_parla = threading.Lock()
+        self._sta_parlando = False
         self.session: Any = object()
         self.sveglio = True
         self._iniziativa = I.Iniziativa(silenzio_s=900, pausa_s=600)
-        self._last_user_speech = 0.0
+        self._ultima_voce_utente = 0.0
         self._autonomous_context = False
         self.ui = Registro()
         self.mandati: list[tuple[str, str]] = []
@@ -138,7 +138,7 @@ f.sveglio = False
 gira(f, 3, adesso=5000.0)
 check("da dormiente non parla", f.mandati == [])
 f = Finto()
-f._is_speaking = True
+f._sta_parlando = True
 gira(f, 3, adesso=5000.0)
 check("mentre V.O.I.D. parla non parla", f.mandati == [])
 f = Finto()

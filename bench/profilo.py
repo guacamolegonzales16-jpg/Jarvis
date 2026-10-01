@@ -10,7 +10,7 @@ Il costo dei percorsi che girano di continuo, misurati uno per uno.
               perde audio. Misurata su un minuto di voce e fruscio.
   inviluppo   _send_voice_envelope: un blocco da 50 ms di risposta.
   metriche    get_metrics_snapshot, ogni 2 s in un thread.
-  config      _build_config, a ogni connessione (vocabolario gia' in cache).
+  config      _configurazione_live, a ogni connessione (vocabolario gia' in cache).
   sfera       FlowMesh.disegna_sfera su un'immagine, senza finestra.
 
 Per ognuno: tempo per chiamata (mediana, p99, massimo) e le funzioni piu'
@@ -130,9 +130,9 @@ def main() -> int:
         void2._vocab_cache = ""              # niente rete: il vocabolario e' a parte (avvio.py)
         void2._memory_bridge = MemoryMCPBridge()
         asyncio.run(void2._memory_bridge.start())
-        tempi, top = cronometra(lambda: M.VoidLive._build_config(void2), 20)
+        tempi, top = cronometra(lambda: M.VoidLive._configurazione_live(void2), 20)
         risultati["build_config_ms"] = riassunto(tempi, 1)
-        profili.append(f"== _build_config (vocabolario in cache)\n{top}")
+        profili.append(f"== _configurazione_live (vocabolario in cache)\n{top}")
 
         # ── sfera ─────────────────────────────────────────────────────
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

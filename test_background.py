@@ -149,7 +149,7 @@ print("--- 5. il consumatore dei comandi è uno solo ---")
 # Girava sia per tutta la vita del programma sia dentro ogni sessione:
 # due consumatori sulla stessa coda, e i comandi del telefono finivano
 # all'uno o all'altro a caso.
-avvii = conta_avvii("main.py", "_process_dashboard_commands")
+avvii = conta_avvii("main.py", "_comandi_dalla_dashboard")
 check("avviato una volta sola", avvii == 1, f"({avvii} avvii)")
 
 print("--- 6. nessun comando puo' restare appeso per sempre ---")
