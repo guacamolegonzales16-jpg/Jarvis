@@ -167,7 +167,7 @@ from actions.comandi_pc        import computer_control
 from actions.giochi           import game_updater
 from actions.iniziativa        import Iniziativa
 from actions.system_monitor import (
-    SystemMonitor,
+    AllarmiSistema,
     get_detailed_diagnostics,
     get_metrics_snapshot,
     get_system_status,
@@ -1164,9 +1164,9 @@ TOOL_DECLARATIONS = [
     {
         "name": "system_status",
         "description": (
-            "Returns real-time system metrics: CPU usage, RAM, GPU load, CPU temperature, "
-            "uptime, and process count. Use when the user asks about computer performance, "
-            "temperature, memory, or resource usage."
+            "Le misure del computer adesso: carico di CPU e GPU, RAM (anche in GB), temperature "
+            "di CPU e GPU, da quanto e' acceso e quanti processi. Per le domande su prestazioni, "
+            "temperature e memoria. Una misura None non e' disponibile: dillo, non stimarla."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -2341,7 +2341,7 @@ class VoidLive:
         # sara' (vedi _avvia_dashboard e _relay_phone_audio).
         self._dashboard_decisa = asyncio.Event()
         self._greeting_sent    = False          # il saluto parte una volta per avvio
-        self._sys_monitor      = SystemMonitor()  # persistent cooldown state
+        self._sys_monitor      = AllarmiSistema()   # vive quanto V.O.I.D.: le pause fra gli avvisi restano
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
         # Il thread che consegna la voce alla scheda audio: uno, tutto suo.
         # Prima usava il gruppo di thread dei tool (asyncio.to_thread), e
@@ -5043,10 +5043,10 @@ class VoidLive:
                 await asyncio.sleep(10)      # se e' rotto, non insistere
 
     async def _run_system_monitor(self) -> None:
-        """Background task: voice alerts when metrics exceed thresholds."""
+        """In sottofondo: un avviso a voce quando CPU, RAM, temperatura o GPU restano al limite."""
         while True:
             await asyncio.sleep(10)
-            alert = await asyncio.to_thread(self._sys_monitor.check)
+            alert = await asyncio.to_thread(self._sys_monitor.controlla)
             if alert and self.session:
                 try:
                     self._autonomous_context = True

@@ -76,14 +76,14 @@ check("i comandi di sistema passano da _powershell",
 check("la temperatura può essere None",
       "def _get_cpu_temp() -> float | None:" in corpo)
 check("anche quella della GPU",
-      "def _get_gpu_temp() -> float | None:" in corpo)
+      "def gradi_gpu() -> float | None:" in corpo)
 check("la GPU si legge dalla stessa handle NVML",
       "nvmlDeviceGetTemperature" in corpo
       and "nvmlDeviceGetHandleByIndex" in corpo)
 
 print("--- 2. i sensori su questo computer ---")
 temp_cpu = SM._get_cpu_temp()
-temp_gpu = SM._get_gpu_temp()
+temp_gpu = SM.gradi_gpu()
 check("la temperatura CPU è un numero o None",
       temp_cpu is None or isinstance(temp_cpu, float), repr(temp_cpu))
 check("la temperatura GPU è un numero o None",
@@ -110,23 +110,23 @@ check("quello che non si sa vale None",
           for k in ("gpu_percent", "cpu_temp_c", "gpu_temp_c")))
 
 print("--- 4. gli allarmi reggono il sensore assente ---")
-mon = SM.SystemMonitor()
+mon = SM.AllarmiSistema()
 vero = SM._get_cpu_temp
 SM._get_cpu_temp = lambda: None               # type: ignore[assignment]
 try:
-    esito = mon.check()
+    esito = mon.controlla()
     partito = True
 except Exception as e:
     esito, partito = str(e), False
 check("con la temperatura assente non esplode", partito, str(esito)[:60])
 
 SM._get_cpu_temp = lambda: 60.0               # type: ignore[assignment]
-mon2 = SM.SystemMonitor()
+mon2 = SM.AllarmiSistema()
 check("a 60 gradi non allarma nessuno",
-      (mon2.check() or "").find("temperature") < 0)
+      "gradi" not in (mon2.controlla() or ""))
 SM._get_cpu_temp = lambda: 95.0               # type: ignore[assignment]
-mon3 = SM.SystemMonitor()
-check("a 95 gradi avvisa", "temperature" in (mon3.check() or "").lower())
+mon3 = SM.AllarmiSistema()
+check("a 95 gradi avvisa", "95 gradi" in (mon3.controlla() or ""))
 SM._get_cpu_temp = vero                       # type: ignore[assignment]
 
 check("il tool riporta anche la temperatura della GPU",
@@ -251,12 +251,12 @@ check("il passaggio alla UI è thread-safe",
       "_metrics_sig" in sorgente_ui and "def set_metrics" in sorgente_ui)
 
 print("--- 11. NVIDIA e AMD, tutte e due ---")
-check("la strada NVIDIA c'è", "pynvml" in corpo and "_nvml_gpu" in corpo)
+check("la strada NVIDIA c'è", "pynvml" in corpo and "nvml.dll" in corpo)
 check("la strada AMD c'è", "atiadlxx.dll" in corpo)
 check("l'utilizzo prova NVIDIA e poi AMD",
-      "_adl_recenti()" in corpo.split("def _get_gpu_usage", 1)[1][:900])
+      "_adl_recenti()" in corpo.split("def uso_gpu", 1)[1][:900])
 check("la temperatura prova NVIDIA e poi AMD",
-      "_adl_recenti()" in corpo.split("def _get_gpu_temp", 1)[1][:900])
+      "_adl_recenti()" in corpo.split("def gradi_gpu", 1)[1][:900])
 check("legge i sensori giusti del registro AMD",
       "_ADL_TEMPERATURE_EDGE = 8" in corpo and "_ADL_ACTIVITY_GFX = 19" in corpo)
 check("apre il driver una volta sola", "_adl_ok is not None" in corpo)
@@ -427,12 +427,14 @@ print("--- 16. le letture non sprecano lavoro ---")
 # Il modulo NVIDIA veniva cercato su disco a OGNI chiamata: se non c'e',
 # ogni lettura pagava un ImportError. Due volte per scatto, cioe' piu'
 # della meta' del costo dello scatto intero.
-check("il modulo NVIDIA si cerca una volta sola",
-      "_pynvml_provato" in corpo and "def _prendi_pynvml" in corpo)
-check("e non si ritenta", "if _pynvml_provato:" in corpo)
-SM._pynvml_provato = False
-SM._prendi_pynvml()
-check("dopo il primo tentativo risulta provato", SM._pynvml_provato is True)
+_vera_nvidia, _cercate = SM._Nvidia, []
+SM._Nvidia = lambda: _cercate.append(1) or _vera_nvidia()      # type: ignore[assignment,misc]
+SM._nvidia = None
+for _ in range(3):
+    SM.uso_gpu()
+    SM.gradi_gpu()
+check("il driver NVIDIA si cerca una volta sola", len(_cercate) == 1, f"({len(_cercate)} volte)")
+SM._Nvidia = _vera_nvidia                                       # type: ignore[misc]
 
 # I sensori AMD arrivano tutti insieme: chiederli due volte nello stesso
 # scatto e' la stessa query fatta due volte.

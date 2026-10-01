@@ -1,17 +1,24 @@
 """
-System Monitor — background metric checks with voice alert support.
-Zero subprocess calls on all platforms — uses ctypes/pynvml/psutil/wmi only.
+actions/system_monitor.py
+-------------------------
+Le misure del computer: carico di CPU, RAM e GPU, temperature di CPU e
+GPU. Le leggono il pannello dell'HUD (ogni due secondi), gli strumenti
+system_status e get_detailed_diagnostics, e gli avvisi in sottofondo
+quando qualcosa resta al limite.
+
+Una regola sopra le altre: **una misura che non c'e' resta assente**
+(None), mai un numero stimato. Solo Windows, e senza comandi esterni per
+le misure del pannello: psutil, e le librerie dei driver (NVML per
+NVIDIA, ADL per AMD) chiamate con ctypes.
 """
 import ctypes
-import platform
 import subprocess
+import sys
 import threading
 import time
 
 import psutil
 from typing import Any
-
-_OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 # ── Un campione della CPU, condiviso ─────────────────────────────────────────
 # psutil.cpu_percent(interval=None) confronta con il campione precedente
@@ -66,63 +73,84 @@ def cpu_adesso() -> float:
         _ultima_cpu = _occupata(campione[1], dopo)
         return _ultima_cpu
 
-DEFAULT_THRESHOLDS = {
-    "cpu":  90.0,
-    "ram":  90.0,
-    "temp": 85.0,
-    "gpu":  95.0,
-}
-
-_COOLDOWN   = 300
-_CPU_STREAK = 3
-
-# ── NVML DLL cache (Windows: nvml.dll, Linux: libnvidia-ml.so.1) ─────────────
-_nvml_lib: Any = None
-_nvml_ok:  object = None   # None=untested  True=works  False=unavailable
+# Gli avvisi in sottofondo: le soglie, quanto tacere dopo un avviso, e
+# quante letture di fila deve restare alta la CPU (un picco di un attimo
+# non e' un problema).
+SOGLIE = {"cpu": 90.0, "ram": 90.0, "temp": 85.0, "gpu": 95.0}
+PAUSA_FRA_AVVISI_S = 300.0
+CPU_ALTA_DI_FILA = 3
 
 
-def _nvml_gpu() -> float:
-    """GPU utilisation via NVML — zero subprocess on all platforms."""
-    global _nvml_lib, _nvml_ok
-    if _nvml_ok is False:
-        return -1.0
-    try:
-        class _Util(ctypes.Structure):
-            _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+# ── NVIDIA: NVML ─────────────────────────────────────────────────────────
+# La libreria del driver NVIDIA (nvml.dll) sa dire quanto lavora la scheda
+# e quanto e' calda. Col pacchetto pynvml se c'e', altrimenti la dll
+# chiamata a mano. Si prova una volta: un driver non compare mentre
+# V.O.I.D. gira, e su una Radeon non c'e' e basta.
 
-        if _nvml_lib is None:
-            if _OS == "Windows":
-                candidates = ("nvml", r"C:\Windows\System32\nvml.dll")
-                _load = ctypes.WinDLL
-            else:
-                candidates = (
-                    "libnvidia-ml.so.1",
-                    "libnvidia-ml.so",
-                    "libnvidia-ml.dylib",
-                )
-                _load = ctypes.CDLL
-            for name in candidates:
-                try:
-                    lib = _load(name)
-                    lib.nvmlInit_v2()
-                    _nvml_lib = lib
-                    break
-                except Exception:
+class _Nvidia:
+    def __init__(self) -> None:
+        self.modulo: Any = None     # pynvml
+        self.dll: Any = None        # nvml.dll a mano
+        self.scheda: Any = None
+        try:
+            import pynvml  # type: ignore
+
+            pynvml.nvmlInit()
+            self.modulo, self.scheda = pynvml, pynvml.nvmlDeviceGetHandleByIndex(0)
+            return
+        except Exception:  # noqa: BLE001 — niente pynvml, o niente scheda NVIDIA
+            self.modulo = None
+        for nome in ("nvml", r"C:\Windows\System32\nvml.dll"):
+            try:
+                dll = ctypes.WinDLL(nome)  # type: ignore[attr-defined]
+                if dll.nvmlInit_v2() != 0:
                     continue
+                scheda = ctypes.c_void_p()
+                if dll.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(scheda)) == 0:
+                    self.dll, self.scheda = dll, scheda
+                    return
+            except (OSError, AttributeError):
+                continue
 
-        if _nvml_lib is None:
-            _nvml_ok = False
-            return -1.0
+    def uso(self) -> float | None:
+        try:
+            if self.modulo is not None:
+                return float(self.modulo.nvmlDeviceGetUtilizationRates(self.scheda).gpu)
+            if self.dll is not None:
+                class Uso(ctypes.Structure):
+                    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
 
-        dev = ctypes.c_void_p()
-        _nvml_lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev))
-        u = _Util()
-        _nvml_lib.nvmlDeviceGetUtilizationRates(dev, ctypes.byref(u))
-        _nvml_ok = True
-        return float(u.gpu)
-    except Exception:
-        _nvml_ok = False
-        return -1.0
+                u = Uso()
+                if self.dll.nvmlDeviceGetUtilizationRates(self.scheda, ctypes.byref(u)) == 0:
+                    return float(u.gpu)
+        except Exception:  # noqa: BLE001 — il driver ha smesso di rispondere: non si sa
+            pass
+        return None
+
+    def gradi(self) -> float | None:
+        SENSORE_GPU = 0     # NVML_TEMPERATURE_GPU
+        try:
+            if self.modulo is not None:
+                return float(self.modulo.nvmlDeviceGetTemperature(self.scheda, SENSORE_GPU))
+            if self.dll is not None:
+                valore = ctypes.c_uint()
+                if self.dll.nvmlDeviceGetTemperature(self.scheda, SENSORE_GPU, ctypes.byref(valore)) == 0:
+                    return float(valore.value)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+_nvidia: _Nvidia | None = None
+_nvidia_lucchetto = threading.Lock()
+
+
+def _scheda_nvidia() -> _Nvidia:
+    global _nvidia
+    with _nvidia_lucchetto:
+        if _nvidia is None:
+            _nvidia = _Nvidia()
+        return _nvidia
 
 
 # ── AMD: la stessa domanda, a un driver diverso ───────────────────────
@@ -139,27 +167,6 @@ _ADL_VENDOR_AMD = 1002
 # Indici dell'enum ADL_PMLOG_SENSORS.
 _ADL_TEMPERATURE_EDGE = 8
 _ADL_ACTIVITY_GFX = 19
-
-# None = mai provato. Dopo il primo tentativo si sa, e non si ritenta:
-# un pacchetto non si installa da solo mentre il programma gira.
-_pynvml: Any = None
-_pynvml_provato: bool = False
-
-
-def _prendi_pynvml() -> Any:
-    """Il modulo NVIDIA, se c'e'. Il tentativo si fa una volta sola."""
-    global _pynvml, _pynvml_provato
-    if _pynvml_provato:
-        return _pynvml
-    _pynvml_provato = True
-    try:
-        import pynvml  # type: ignore
-        pynvml.nvmlInit()
-        _pynvml = pynvml
-    except Exception:
-        _pynvml = None
-    return _pynvml
-
 
 _adl_lib: Any = None
 _adl_ctx: Any = None
@@ -221,7 +228,7 @@ def _adl_apri() -> bool:
     if _adl_ok is not None:
         return bool(_adl_ok)
     _adl_ok = False
-    if _OS != "Windows":
+    if sys.platform != "win32":
         return False
     try:
         lib = ctypes.CDLL("atiadlxx.dll")
@@ -274,24 +281,10 @@ def _adl_sensori() -> tuple[float | None, float | None]:
         return None, None
 
 
-def _get_gpu_usage() -> float:
-    """Utilizzo della GPU in percentuale, -1 se non si riesce a saperlo."""
-    # NVIDIA, per prima: pynvml se installato, altrimenti NVML a mano.
-    nv = _prendi_pynvml()
-    if nv is not None:
-        try:
-            h = nv.nvmlDeviceGetHandleByIndex(0)
-            return float(nv.nvmlDeviceGetUtilizationRates(h).gpu)
-        except Exception:
-            pass
-
-    da_nvml = _nvml_gpu()
-    if da_nvml >= 0:
-        return da_nvml
-
-    # AMD: stessa domanda, driver diverso.
-    uso, _ = _adl_recenti()
-    return uso if uso is not None else -1.0
+def uso_gpu() -> float | None:
+    """Quanto lavora la GPU, in percentuale: NVIDIA prima, poi AMD. None se non si sa."""
+    uso = _scheda_nvidia().uso()
+    return uso if uso is not None else _adl_recenti()[0]
 
 
 # ── Temperatura della CPU ─────────────────────────────────────────────
@@ -584,49 +577,13 @@ def sorgente_temperatura() -> str:
 
 
 # ── Temperatura della GPU ─────────────────────────────────────────────
-# Stessa scheda, stessa handle: si chiede la temperatura invece
-# dell'utilizzo. Vale per le NVIDIA, che sono quelle che espongono NVML;
-# su una scheda di un altro marchio non c'e' niente da leggere, e la
-# risposta e' None — non un numero messo li' per riempire la barra.
+# NVIDIA dalla stessa scheda di NVML, AMD dal registro dei sensori di ADL.
+# Un'altra scheda non dice niente, e la risposta e' None.
 
-_NVML_TEMPERATURE_GPU = 0          # nvmlTemperatureSensors_t
-
-
-def _nvml_gpu_temp() -> float | None:
-    """Temperatura della GPU via la libreria NVML caricata a mano."""
-    global _nvml_lib, _nvml_ok
-    if _nvml_ok is False or _nvml_lib is None:
-        return None
-    try:
-        dev = ctypes.c_void_p()
-        _nvml_lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev))
-        gradi = ctypes.c_uint()
-        esito = _nvml_lib.nvmlDeviceGetTemperature(
-            dev, _NVML_TEMPERATURE_GPU, ctypes.byref(gradi))
-        if esito != 0:
-            return None
-        return float(gradi.value)
-    except Exception:
-        return None
-
-
-def _get_gpu_temp() -> float | None:
-    """Temperatura della GPU in gradi, oppure None se non e' leggibile."""
-    nv = _prendi_pynvml()
-    if nv is not None:
-        try:
-            h = nv.nvmlDeviceGetHandleByIndex(0)
-            return float(nv.nvmlDeviceGetTemperature(
-                h, nv.NVML_TEMPERATURE_GPU))
-        except Exception:
-            pass
-
-    da_nvml = _nvml_gpu_temp()
-    if da_nvml is not None:
-        return da_nvml
-
-    _, gradi = _adl_recenti()
-    return gradi
+def gradi_gpu() -> float | None:
+    """La temperatura della GPU in gradi, o None se non si legge."""
+    gradi = _scheda_nvidia().gradi()
+    return gradi if gradi is not None else _adl_recenti()[1]
 
 
 # I sensori AMD arrivano tutti insieme da una query sola: chiederli due
@@ -646,162 +603,96 @@ def _adl_recenti() -> tuple[float | None, float | None]:
 
 
 def get_metrics_snapshot() -> dict:
-    """Le cinque misure del pannello, prese senza far aspettare nessuno.
+    """Le cinque misure del pannello, senza far aspettare nessuno.
 
-    La CPU e' riferita all'intervallo dalla lettura precedente (vedi
-    cpu_adesso): chiamata ogni due secondi, tiene fresco il campione da cui
-    anche get_system_status() legge senza fermarsi.
+    La CPU e' il carico dall'ultima lettura (cpu_adesso): chiamata ogni due
+    secondi, tiene fresco il campione che usa anche get_system_status().
     """
     try:
-        cpu = cpu_adesso()
-        ram = psutil.virtual_memory().percent
-    except Exception:
+        cpu, ram = cpu_adesso(), psutil.virtual_memory().percent
+    except Exception:  # noqa: BLE001 — psutil non risponde: il pannello resta, a zero
         cpu = ram = 0.0
-    gpu = _get_gpu_usage()
+    gpu = uso_gpu()
     return {
         "cpu_percent": round(cpu, 1),
         "ram_percent": round(ram, 1),
-        "gpu_percent": round(gpu, 1) if gpu >= 0 else None,
+        "gpu_percent": None if gpu is None else round(gpu, 1),
         "cpu_temp_c": _get_cpu_temp(),
-        "gpu_temp_c": _get_gpu_temp(),
+        "gpu_temp_c": gradi_gpu(),
     }
 
 
 def get_system_status() -> dict:
-    """Snapshot of current system metrics for the system_status tool."""
-    cpu = cpu_adesso()
+    """Lo strumento system_status: le misure del pannello, piu' RAM in GB, da quanto e' acceso e i processi.
+
+    Una misura che manca vale None: chi legge deve poter dire "non lo so".
+    """
+    misure = get_metrics_snapshot()
     ram = psutil.virtual_memory()
-    
-    # Forza la lettura della temperatura usando la nostra funzione
-    temp = _get_cpu_temp()
-    gpu = _get_gpu_usage()
-
-    boot_time = psutil.boot_time()
-    uptime_secs = time.time() - boot_time
-    uptime_h = int(uptime_secs // 3600)
-    uptime_m = int((uptime_secs % 3600) // 60)
-
-    # Inviamo il dizionario all'interfaccia grafica
+    acceso_da = int(time.time() - psutil.boot_time())
     return {
-        "cpu_percent": round(cpu, 1),
-        "ram_percent": round(ram.percent, 1),
+        **misure,
         "ram_used_gb": round(ram.used / 1024 ** 3, 1),
         "ram_total_gb": round(ram.total / 1024 ** 3, 1),
-        # None quando il sensore non c'e': chi legge deve poter dire
-        # "non lo so" invece di riferire un numero che non ha misurato.
-        "cpu_temp_c": temp,
-        "gpu_temp_c": _get_gpu_temp(),
-        "gpu_percent": round(gpu, 1) if gpu >= 0 else None,
-        "uptime": f"{uptime_h}h {uptime_m}m",
+        "uptime": f"{acceso_da // 3600}h {acceso_da % 3600 // 60}m",
         "process_count": len(psutil.pids()),
     }
 
 
-class SystemMonitor:
+class AllarmiSistema:
+    """Gli avvisi in sottofondo: main.py chiama `controlla()` ogni dieci secondi.
+
+    Restituisce il messaggio [ALLARME] da passare a Gemini, o None. Ogni
+    misura ha la sua pausa: dopo un avviso sulla RAM, per cinque minuti
+    della RAM non si parla piu', ma della temperatura si'. L'oggetto vive
+    quanto V.O.I.D., cosi' le pause valgono anche fra una connessione e
+    l'altra.
     """
-    Stateful monitor — cooldown state persists across session reconnections.
-    Call check() periodically; returns a [SYSTEM_ALERT] string or None.
-    """
 
-    def __init__(self, thresholds: dict | None = None):
-        self.thresholds   = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
-        self._last_alert: dict[str, float] = {}
-        self._cpu_streak  = 0
+    def __init__(self, soglie: dict[str, float] | None = None) -> None:
+        self.soglie = {**SOGLIE, **(soglie or {})}
+        self._ultimo_avviso: dict[str, float] = {}
+        self._cpu_alta = 0
 
-    def _can_alert(self, key: str) -> bool:
-        return (time.monotonic() - self._last_alert.get(key, 0)) > _COOLDOWN
+    def _avvisa(self, chiave: str, testo: str, avvisi: list[str]) -> None:
+        adesso = time.monotonic()
+        if adesso - self._ultimo_avviso.get(chiave, -PAUSA_FRA_AVVISI_S - 1) > PAUSA_FRA_AVVISI_S:
+            self._ultimo_avviso[chiave] = adesso
+            avvisi.append(testo)
 
-    def _record(self, key: str):
-        self._last_alert[key] = time.monotonic()
-
-    def check(self) -> str | None:
+    def controlla(self) -> str | None:
         try:
-            cpu  = cpu_adesso()
-            ram  = psutil.virtual_memory().percent
-            temp = _get_cpu_temp()
-            gpu  = _get_gpu_usage()
-        except Exception:
+            cpu, ram = cpu_adesso(), psutil.virtual_memory().percent
+        except Exception:  # noqa: BLE001
             return None
+        gradi, gpu = _get_cpu_temp(), uso_gpu()
+        avvisi: list[str] = []
+        self._cpu_alta = self._cpu_alta + 1 if cpu >= self.soglie["cpu"] else 0
+        if self._cpu_alta >= CPU_ALTA_DI_FILA:
+            self._avvisa("cpu", f"la CPU e' al {cpu:.0f}% da almeno trenta secondi: suggerisci di chiudere "
+                                "i programmi pesanti", avvisi)
+            self._cpu_alta = 0
+        if ram >= self.soglie["ram"]:
+            self._avvisa("ram", f"la RAM e' al {ram:.0f}%, quasi piena: suggerisci di liberarne un po'", avvisi)
+        # Solo una temperatura misurata: None vuol dire "non si sa", non "fresca".
+        if gradi is not None and gradi >= self.soglie["temp"]:
+            self._avvisa("temp", f"la CPU e' a {gradi:.0f} gradi, oltre il limite sicuro: suggerisci di "
+                                 "alleggerire il carico o di controllare il raffreddamento", avvisi)
+        if gpu is not None and gpu >= self.soglie["gpu"]:
+            self._avvisa("gpu", f"la GPU lavora al {gpu:.0f}%: dillo in breve", avvisi)
+        return "[ALLARME] " + "; ".join(avvisi) + "." if avvisi else None
 
-        alerts: list[str] = []
 
-        if cpu >= self.thresholds["cpu"]:
-            self._cpu_streak += 1
-            if self._cpu_streak >= _CPU_STREAK and self._can_alert("cpu"):
-                alerts.append(
-                    f"[SYSTEM_ALERT] CPU usage has been critically high ({cpu:.0f}%) "
-                    "for several seconds. Warn the user in their language and suggest "
-                    "closing heavy applications."
-                )
-                self._record("cpu")
-                self._cpu_streak = 0
-        else:
-            self._cpu_streak = 0
-
-        if ram >= self.thresholds["ram"] and self._can_alert("ram"):
-            alerts.append(
-                f"[SYSTEM_ALERT] RAM is at {ram:.0f}% — nearly exhausted. "
-                "Warn the user in their language and suggest freeing memory."
-            )
-            self._record("ram")
-
-        # Temperatura: un solo allarme, e solo se il sensore c'e' davvero.
-        # Prima ce n'erano due, e il primo scattava a 55 gradi — che per una
-        # CPU e' la temperatura di quando non sta facendo niente: avrebbe
-        # avvisato di continuo che va tutto bene. E con il sensore assente
-        # il confronto con None avrebbe fatto morire il controllo.
-        if (temp is not None and temp >= self.thresholds["temp"]
-                and self._can_alert("temp")):
-            alerts.append(
-                f"[SYSTEM_ALERT] CPU temperature is {temp:.0f}°C — above the safe limit. "
-                "Warn the user in their language and advise reducing system load "
-                "or checking cooling."
-            )
-            self._record("temp")
-
-        if gpu >= 0 and gpu >= self.thresholds["gpu"] and self._can_alert("gpu"):
-            alerts.append(
-                f"[SYSTEM_ALERT] GPU load is at {gpu:.0f}%. "
-                "Briefly inform the user in their language."
-            )
-            self._record("gpu")
-
-        return " ".join(alerts) if alerts else None
 def get_detailed_diagnostics() -> str:
-    """ Raccoglie i dati correnti del sistema e restituisce un report testuale per l'IA. """
-    # 1. Recupero dati CPU e RAM
-    cpu_usage = cpu_adesso()
-    ram_usage = psutil.virtual_memory().percent
+    """Lo strumento get_detailed_diagnostics: carico, temperatura e RAM in tre righe.
 
-    # 2. Recupero Temperatura
-    # Se il sensore non risponde, QUI NON SI INVENTA NIENTE. Prima c'era
-    # `37.0 + carico * 0.3`, e finiva sotto l'intestazione "DATI DI SISTEMA
-    # REALI": un numero che sembrava una temperatura, saliva col carico
-    # come una temperatura, e non era una temperatura. V.O.I.D. lo leggeva
-    # all'utente come misurato, e l'utente poteva deciderci sopra ("il
-    # computer sta bene, sono 41 gradi"). Lo stesso ripiego era gia' stato
-    # tolto da `_get_cpu_temp`: questa funzione era rimasta indietro.
-    #
-    # La lettura la fa `_get_cpu_temp()`, che e' l'unica strada del modulo:
-    # LibreHardwareMonitor se c'e', altrimenti la zona ACPI ma solo dopo
-    # averla vista muoversi, con la cache e il "riprova fra un po'". Qui
-    # prima c'era una copia sua, peggiore in tre modi: leggeva la zona
-    # senza giudicarla, chiedeva i privilegi di amministratore (che V.O.I.D.
-    # non ha, quindi rispondeva "Accesso negato" e finiva nel ripiego), e
-    # soprattutto girava con `Popen(...).communicate()` **senza tetto di
-    # tempo**. Quel tetto non lo dava nessuno: il timeout globale di 180 s
-    # messo in main.py copre `subprocess.run` e `check_output`, non `Popen`.
-    # Un PowerShell che non tornava teneva fermo un thread del pool degli
-    # strumenti per sempre. `_powershell()` usa `subprocess.run` con
-    # `timeout`, che e' il modo in cui i comandi di sistema si lanciano qui.
-    temp = _get_cpu_temp()
-
-    # 3. Creazione del report per l'IA
-    gradi = f"{temp}°C" if temp is not None else f"non disponibile ({sorgente_temperatura()})"
-    status_report = (
-        f"DATI DI SISTEMA REALI:\n"
-        f"- Carico CPU: {cpu_usage}%\n"
-        f"- Temperatura CPU: {gradi}\n"
-        f"- Utilizzo RAM: {ram_usage}%\n"
-    )
-    return status_report
+    La temperatura viene da _get_cpu_temp(), l'unica strada; se non c'e' si
+    dice "non disponibile" con il perche'. Un tempo qui c'era una
+    temperatura calcolata dal carico, che V.O.I.D. leggeva come misurata.
+    """
+    gradi = _get_cpu_temp()
+    temperatura = f"{gradi}°C" if gradi is not None else f"non disponibile ({sorgente_temperatura()})"
+    return ("DATI DI SISTEMA REALI:\n"
+            f"- Carico CPU: {cpu_adesso()}%\n"
+            f"- Temperatura CPU: {temperatura}\n"
+            f"- Utilizzo RAM: {psutil.virtual_memory().percent}%\n")
