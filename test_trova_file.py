@@ -655,7 +655,12 @@ try:
     check("sola lettura: si può riprovare", "trova_file" in E._SOLO_LETTURA)
     check("NON puro: porta nomi e contenuto di file altrui", "trova_file" not in L.PURI)
     check("nel prompt", "trova_file: \"trova il documento" in prompt)
-    check("file_controller rimanda a trova_file", "call trova_file first" in principale)
+    import ast as _ast
+
+    elenco = next(n for n in _ast.parse(principale).body if isinstance(n, _ast.Assign)
+                  and getattr(n.targets[0], "id", "") == "TOOL_DECLARATIONS")
+    gestione = next(d for d in _ast.literal_eval(elenco.value) if d["name"] == "file_controller")
+    check("file_controller rimanda a trova_file", "call trova_file first" in gestione["description"])
     avvio = principale[principale.find("async def _dopo_la_prima_connessione"):]
     avvio = avvio[:avvio.find("async def _avvia_dashboard")]
     check("il lettore delle immagini parte a V.O.I.D. online, fuori dal ciclo asyncio",

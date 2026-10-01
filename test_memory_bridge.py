@@ -218,7 +218,7 @@ async def main() -> int:
           and "save_memory: every time the user asks you to remember something" in prompt)
     salva = next((d for d in decls if d.name == "save_memory"), None)
     check("e nella descrizione di save_memory",
-          salva is not None and "ALWAYS call this when the user asks you to remember" in (salva.description or ""))
+          salva is not None and "chiamalo SEMPRE, nello stesso turno e prima di confermare" in (salva.description or ""))
     check("il config e' serializzabile", isinstance(cfg.model_dump(exclude_none=True, mode="json"), dict))
 
     print("--- 4. schema compatibili con l'API Live ---")

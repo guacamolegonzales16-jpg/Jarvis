@@ -201,8 +201,15 @@ try:
     print("--- 6. il modello sa che può ---")
     principale = Path("main.py").read_text(encoding="utf-8")
     prompt = Path("core/prompt.txt").read_text(encoding="utf-8")
-    check("la dichiarazione di file_controller offre 'open'", '"open | list |' in principale)
-    check("open_app rimanda i file a file_controller", "file_controller con action='open'" in principale)
+    import ast as _ast
+
+    elenco = next(n for n in _ast.parse(principale).body if isinstance(n, _ast.Assign)
+                  and getattr(n.targets[0], "id", "") == "TOOL_DECLARATIONS")
+    dichiarate = {d["name"]: d for d in _ast.literal_eval(elenco.value)}
+    azione = dichiarate["file_controller"]["parameters"]["properties"]["action"]
+    check("la dichiarazione di file_controller offre 'open'", "open" in azione.get("enum", azione.get("description", "")))
+    check("open_app rimanda i file a file_controller",
+          "file_controller con action='open'" in dichiarate["open_app"]["description"])
     check("file_controller in corsia 'schermo' (una finestra davanti al libro)",
           '"file_controller": "schermo"' in principale)
     check("nel prompt c'è la strada per aprire un file", "file_controller: \"apri il file dei compiti\"" in prompt)
