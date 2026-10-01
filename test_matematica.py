@@ -355,7 +355,7 @@ print("--- 11. agganciato a V.O.I.D. ---")
 sorgente = Path("main.py").read_text(encoding="utf-8")
 unito = " ".join(sorgente.split())
 check("dichiarato", '"name": "matematica"' in sorgente)
-check("smistato", 'name == "matematica"' in sorgente)
+check("smistato", '"matematica": lambda a: _matematica(a, ui)' in sorgente)
 check("importato", "from actions.matematica import matematica" in unito)
 
 prompt = Path("core/prompt.txt").read_text(encoding="utf-8")

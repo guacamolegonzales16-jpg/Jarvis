@@ -140,7 +140,7 @@ async def main() -> int:
     live._nomi_spotify.set_result([])
     live._handle_ripresa = None
     live._autonomous_context = False
-    live._auto_step_count = 0
+    live._passi_di_fila = 0
     live._corsie = {}
     live._scansione_attiva = False
     live._tool_annullati = set()

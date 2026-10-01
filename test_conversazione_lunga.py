@@ -174,7 +174,7 @@ def nuovo_void() -> Any:
     v._spegnendo = False
     v._telefono_attivo = False
     v._mic_ultimo_blocco = 0.0
-    v._auto_step_count = 0
+    v._passi_di_fila = 0
     v._autonomous_context = False
     return v
 

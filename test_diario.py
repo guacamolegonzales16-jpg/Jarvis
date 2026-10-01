@@ -157,7 +157,7 @@ print("--- 5. agganciato a V.O.I.D. ---")
 sorgente = Path("main.py").read_text(encoding="utf-8")
 compatto = " ".join(sorgente.split())
 check("lo strumento è dichiarato", '"name": "conversazioni"' in sorgente)
-check("e smistato", 'name == "conversazioni"' in sorgente)
+check("e smistato", '"conversazioni": lambda a: conversazioni(parameters=a, player=ui)' in sorgente)
 check("e importato", "from actions.conversazioni import conversazioni"
       in " ".join(sorgente.split()))
 check("le battute dell'utente vengono scritte",

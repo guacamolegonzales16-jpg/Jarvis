@@ -254,7 +254,7 @@ def void_per_strumenti(ui: Any = None) -> Any:
     v.session = None
     v._memory_bridge = _PonteFinto()
     v._autonomous_context = False
-    v._auto_step_count = 0
+    v._passi_di_fila = 0
     v._corsie = {}
     v._scansione_attiva = False
     v._tool_in_volo = set()
@@ -271,7 +271,7 @@ def void_per_strumenti(ui: Any = None) -> Any:
 
 def prova(v: Any, nome: str, args: dict | None = None, i: str = "c1") -> tuple[dict, str]:
     """Una tool_call lungo la strada vera. Restituisce il payload e il log del server."""
-    v._auto_step_count = 0
+    v._passi_di_fila = 0
     log = io.StringIO()
     with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         r = asyncio.run(v._tool_al_sicuro(T.FunctionCall(id=i, name=nome, args=args or {})))

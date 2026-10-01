@@ -241,7 +241,7 @@ sorgente_main = Path("main.py").read_text(encoding="utf-8")
 compatto = " ".join(sorgente_main.split())
 check("importato in main", "from actions.pc_tweaks import pc_tweaks" in compatto)
 check("dichiarato a Gemini", '"name": "pc_tweaks"' in sorgente_main)
-check("smistato quando viene chiamato", 'name == "pc_tweaks"' in sorgente_main)
+check("smistato quando viene chiamato", '"pc_tweaks": lambda a: pc_tweaks(parameters=a, player=ui)' in sorgente_main)
 
 albero = ast.parse(sorgente_main)
 dichiarati = {n.value for n in ast.walk(albero)

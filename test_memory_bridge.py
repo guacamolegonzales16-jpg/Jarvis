@@ -135,7 +135,7 @@ def _nuovo_live(ponte: Any) -> Any:
     # Vocabolario gia' pronto: il test non deve chiamare la rete.
     live._vocab_cache = ""
     live._autonomous_context = False
-    live._auto_step_count = 0
+    live._passi_di_fila = 0
     return live
 
 
@@ -264,7 +264,7 @@ async def main() -> int:
 
     check("tool sconosciuto gestito", await sconosciuto("tool_inesistente_xyz", {}))
 
-    live._auto_step_count = 0
+    live._passi_di_fila = 0
     results = await asyncio.gather(*[call_tool("memory_search", {"query": f"q{i}"}) for i in range(6)])
     check("6 tool_call concorrenti", len(results) == 6 and all("result" in _risposta(x) for x in results))
 

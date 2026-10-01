@@ -496,7 +496,7 @@ check("niente clic alla cieca ne' shell", "pyautogui" not in sorgente_modulo and
 check("nessun gioco si avvia (steam://run)", "steam://run" not in sorgente_modulo and "action=launch" not in sorgente_modulo)
 sorgente = Path("main.py").read_text(encoding="utf-8")
 check("main.py usa actions.giochi", "from actions.giochi" in sorgente and "actions.game_updater" not in sorgente)
-check("e gli passa il modo di avvisare", "game_updater(args, player=self.ui, avvisa=self._avviso_giochi)" in sorgente)
+check("e gli passa il modo di avvisare", '"game_updater": lambda a: game_updater(a, player=ui, avvisa=self._avviso_giochi)' in sorgente)
 check("il vecchio file non c'e' piu'", not Path("actions/game_updater.py").exists())
 check("il prompt sa cos'e' [GIOCHI]", "[GIOCHI]" in Path("core/prompt.txt").read_text(encoding="utf-8"))
 dichiarazione = None

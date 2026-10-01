@@ -94,7 +94,7 @@ import time
 import sys
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -403,6 +403,34 @@ def _adesso_per_il_prompt(adesso: datetime | None = None) -> str:
     a = adesso or datetime.now()
     return (f"[DATA E ORA]\nAdesso e' {_GIORNI[a.weekday()]} {a.day} {_MESI[a.month - 1]} {a.year}, ore "
             f"{a.hour:02d}:{a.minute:02d}. Contale da qui le ore dei promemoria e dei timer.\n\n")
+
+
+def _browser(args: dict, player: Any) -> str:
+    """browser_control. playwright costa 217 ms all'avvio e serve solo a chi pilota un browser: si
+    importa al primo uso, nel thread dello strumento (un import fatto nel ciclo lo ferma tutto)."""
+    from actions.browser import browser_control
+
+    return browser_control(args, player=player)
+
+
+def _matematica(args: dict, player: Any) -> str:
+    """matematica. sympy costa fra 540 e 890 ms all'avvio: si importa al primo conto, nel thread dello strumento."""
+    from actions.matematica import matematica
+
+    return matematica(parameters=args, player=player)
+
+
+def _ragiona_a_lungo(domanda: str) -> str:
+    """deep_reasoning: la domanda a un modello col ragionamento lungo, senza voce."""
+    from core.client_ia import client_genai
+
+    risposta = client_genai().models.generate_content(
+        model="gemini-3.5-flash", contents=domanda,
+        config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.HIGH)))
+    return risposta.text or "Non sono riuscito a trovare una risposta."
+
+
+_UN_GIORNO = timedelta(days=1)
 
 
 def _secondi(durata: str | None, predefinito: float = 30.0) -> float:
@@ -2849,10 +2877,22 @@ class VoidLive:
         self._chiudi_camera_dopo = False
         self._scansione_attiva = False
 
+    # ══════════════════════════════════════════════════════════════
+    #  Eseguire uno strumento
+    # ══════════════════════════════════════════════════════════════
+
+    # Quanti strumenti di fila senza che l'utente parli: oltre, V.O.I.D. si
+    # ferma e chiede se andare avanti. Un modello che si avvita su se stesso
+    # non deve poter cliccare per minuti.
+    PASSI_DI_FILA_MAX = 12
+    # Fra una vista e l'altra: la fine della voce lascia un'eco, e una
+    # seconda chiamata subito dopo e' quasi sempre quella.
+    PAUSA_FRA_VISTE_S = 4.0
+
     async def _execute_tool(self, fc) -> types.FunctionResponse:
+        """Esegue una chiamata di Gemini e prepara la risposta. Le eccezioni salgono a _tool_al_sicuro."""
         name = fc.name
         args = dict(fc.args or {})
-
         print(f"[VOID] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
 
@@ -2888,18 +2928,14 @@ class VoidLive:
                     return types.FunctionResponse(id=fc.id, name=name, response={"result": fermati})
 
         if name == "save_memory":
-            category = args.get("category", "notes")
-            key = args.get("key", "")
-            value = args.get("value", "")
-            if key and value:
-                update_memory({category: {key: value}})
-                print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+            # Nella memoria di sempre, vista per gruppi (memory/memory_manager.py). Muto: lo dice il modello.
+            gruppo, chiave, valore = (str(args.get(k) or "") for k in ("category", "key", "value"))
+            if chiave and valore:
+                update_memory({gruppo or "notes": {chiave: valore}})
+                print(f"[Memoria] 💾 save_memory: {gruppo}/{chiave} = {valore}")
             if not self.ui.muted:
                 self.ui.set_state(self._stato_a_riposo())
-            return types.FunctionResponse(
-                id=fc.id, name=name,
-                response={"result": "ok", "silent": True}
-            )
+            return types.FunctionResponse(id=fc.id, name=name, response={"result": "ok", "silent": True})
         if name == "impara":
             # Chi puo' insegnare lo decide core/lezioni.py guardando cosa e'
             # arrivato al modello dopo l'ultima voce dell'utente. Nel pool:
@@ -2910,566 +2946,381 @@ class VoidLive:
             if not self.ui.muted:
                 self.ui.set_state(self._stato_a_riposo())
             return types.FunctionResponse(id=fc.id, name=name, response=risposta)
-        self._auto_step_count = getattr(self, "_auto_step_count", 0) + 1
-        if self._auto_step_count > 12:
-            self._auto_step_count = 0
-            return types.FunctionResponse(
-                id=fc.id, name=name,
-                response={"result": "Hai già eseguito molti passaggi di fila. Fermati, riassumi cosa hai fatto e chiedi all'utente se vuole che continui, prima di fare altro."}
-            )
+        self._passi_di_fila = getattr(self, "_passi_di_fila", 0) + 1
+        if self._passi_di_fila > self.PASSI_DI_FILA_MAX:
+            self._passi_di_fila = 0
+            return types.FunctionResponse(id=fc.id, name=name, response={"result": (
+                "Hai gia' fatto molti passaggi di fila. Fermati: di' all'utente cosa hai fatto e chiedigli se vuole "
+                "che continui, prima di fare altro.")})
 
-       
+        if self._memory_bridge.handles(name):
+            # memory_set / memory_get / memory_search / memory_delete.
+            # Il bridge risponde gia' nella forma della FunctionResponse,
+            # {"result": ...} o {"error": ...}, non solleva mai e scrive
+            # da se' la riga [MEMORY] nel log.
+            risposta = await self._memory_bridge.call(name, args)
+            if not self.ui.muted and not getattr(self, "_scansione_attiva", False):
+                self.ui.set_state(self._stato_a_riposo())
+            return types.FunctionResponse(id=fc.id, name=name, response=risposta)
 
-        loop = asyncio.get_event_loop()
-        result = "Done."
-        # Vero quando il risultato e' solo un annuncio ("modalita' umana attiva",
-        # "comincio i compiti"): se V.O.I.D. l'ha gia' detto chiamando lo
-        # strumento, la risposta parte muta (vedi _con_gia_detto).
-        basta_annunciarlo = False
 
         try:
-            if self._memory_bridge.handles(name):
-                # memory_set / memory_get / memory_search / memory_delete.
-                # Il bridge risponde gia' nella forma della FunctionResponse,
-                # {"result": ...} o {"error": ...}, non solleva mai e scrive
-                # da se' la riga [MEMORY] nel log.
-                risposta = await self._memory_bridge.call(name, args)
-                if not self.ui.muted and not getattr(self, "_scansione_attiva", False):
-                    self.ui.set_state(self._stato_a_riposo())
-                return types.FunctionResponse(id=fc.id, name=name, response=risposta)
-
-            elif name == "open_app":
-                result = await loop.run_in_executor(None, lambda: apri_programma(args, player=self.ui))
-
-            elif name == "digita_testo":
-                testo_da_scrivere = args.get("testo", "")
-                result = await loop.run_in_executor(None, lambda: digita_testo(testo_da_scrivere))
-            elif name == "get_detailed_diagnostics":
-             # Lancia PowerShell e aspetta WMI: da un terzo di secondo a
-             # quasi uno (bench/ciclo.py diagnostica: 688 ms). Chiamata qui
-             # dentro fermava il ciclo, cioe' la voce e il microfono.
-             info_sistema = await loop.run_in_executor(None, get_detailed_diagnostics)
-             return types.FunctionResponse(
-                id=fc.id, name=name,
-                response={"result": info_sistema}
-            )
-            elif name == "muovi_e_clicca":
-                x = args.get("x", 0)
-                y = args.get("y", 0)
-                doppio_clic = args.get("doppio_clic", False)
-                result = await loop.run_in_executor(None, lambda: muovi_e_clicca(x, y, doppio_clic))
-
-            elif name == "apri_sito_web":
-                url = args.get("url", "")
-                result = await loop.run_in_executor(None, lambda: apri_sito_web(url))
-
-            elif name == "ricerca_rapida":
-                motore = args.get("motore", "google")
-                query = args.get("query", "")
-                result = await loop.run_in_executor(None, lambda: ricerca_rapida(motore, query))
-            elif name == "cattura_schermo":
-                # Tolto: consegnava a Gemini i byte dello scatto scritti
-                # come testo, senza mai l'immagine, e gli diceva "ora puoi
-                # guardarlo". Descriveva cose mai viste. La vista e' una
-                # sola, screen_process.
-                result = ("Questo strumento non esiste piu' e non hai visto "
-                          "nessuna immagine. Per guardare lo schermo usa "
-                          "screen_process.")
-            elif name == "scorri_pagina":
-                direzione = args.get("direzione", "giu")
-                quantita = args.get("quantita", 100)
-                result = await loop.run_in_executor(None, lambda: scorri_pagina(direzione, quantita))
-            elif name == "weather_report":
-                result = await loop.run_in_executor(None, lambda: meteo(args, player=self.ui))
-
-            elif name == "regola_volume":
-                azione = args.get("azione", "su")
-                raw_valore = args.get("valore", 10)
-                
-                # Sicurezza: convertiamo in intero qualsiasi cosa arrivi (stringa o float)
-                try:
-                    valore = int(float(raw_valore))
-                except (ValueError, TypeError):
-                    valore = 10  # Fallback se non capisce il numero
-                    
-                result = await loop.run_in_executor(None, lambda: regola_volume(azione, valore))
-            elif name == "translate_text":
-                text_to_translate = args.get("text", "")
-                target_lang = args.get("target_language", "inglese")
-                result = f"[TRANSLATE] Traduci '{text_to_translate}' in {target_lang} e dillo ad alta voce, nient'altro."
-            elif name == "controlla_musica":
-                comando = args.get("comando", "play_pausa")
-                result = await loop.run_in_executor(None, lambda: controlla_musica(comando))
-            elif name == "browser_control":
-                # playwright costa 217 ms all'avvio e serve solo a chi
-                # pilota un browser: si importa al primo uso. E nel thread
-                # del tool, non qui: un import fatto nel ciclo lo ferma
-                # tutto, voce compresa, finche' non e' finito.
-                def _browser():
-                    from actions.browser import browser_control
-                    return browser_control(args, player=self.ui)
-                result = await loop.run_in_executor(None, _browser)
-
-            elif name == "leggi_appunti":
-                result = await loop.run_in_executor(None, leggi_appunti)
-
-            elif name == "scrivi_appunti":
-                testo = args.get("testo", "")
-                result = await loop.run_in_executor(None, lambda: scrivi_appunti(testo)) 
-            elif name == "file_controller":
-                result = await loop.run_in_executor(None, lambda: file_controller(args, player=self.ui))
-
-            elif name == "trova_file":
-                # L'indice di Windows e' COM e sincrono: fuori dal ciclo degli
-                # eventi. Non guida lo schermo, quindi niente corsia: una
-                # ricerca non aspetta i compiti che sfogliano il libro.
-                r = await loop.run_in_executor(None, lambda: trova_file(parameters=args, player=self.ui))
-                result = r or "Fatto."
-
-            elif name == "send_message":
-                result = await loop.run_in_executor(None, lambda: send_message(args, player=self.ui))
-
-            elif name == "reminder":
-                result = await loop.run_in_executor(None, lambda: promemoria(args, player=self.ui))
-
-            elif (name == "tiktok_control"
-                  and str(args.get("action", "")).lower() == "analytics"):
-                # Due tempi, come per la vista. Aprire la pagina e
-                # immediato; leggerne i numeri no, perche TikTok Studio
-                # deve caricarli e poi Gemini deve trascriverli. Fatto
-                # tutto dentro la chiamata, V.O.I.D. restava muto per
-                # dieci secondi: finche uno strumento non risponde, il
-                # modello non parla. Qui risponde subito, e i numeri
-                # arrivano da soli appena ci sono.
-                apertura = await loop.run_in_executor(
-                    None, lambda: tiktok_control(parameters=args, player=self.ui))
-
-                async def _analitiche_tiktok():
-                    testo = await loop.run_in_executor(
-                        None, lambda: tiktok_control(
-                            parameters={"action": "analytics_leggi"}, player=self.ui))
-                    # A schermo oltre che a voce: "leggimela e fammela
-                    # vedere" sono due richieste, non una.
-                    if testo:
-                        self.ui.show_content("TIKTOK — ANALITICHE", testo)
-                    await self._manda_al_modello(f"[ANALITICHE] {testo}", "analitiche di TikTok")
-
-                in_sottofondo(_analitiche_tiktok(), "analitiche-tiktok")
-                result = _avvio_analitiche(apertura)
-                basta_annunciarlo = True
-
-            elif name == "tiktok_control":
-                result = await loop.run_in_executor(
-                    None, lambda: tiktok_control(parameters=args, player=self.ui))
-            elif name == "compiti_libro":
-                # Due tempi, come riassumi: capire cosa c'e' da fare costa un
-                # secondo e si dice subito; sfogliare, risolvere e scrivere
-                # costa minuti, e si fa in sottofondo.
-                preparato = await loop.run_in_executor(None, lambda: compiti_prepara(args))
-                if isinstance(preparato, str):
-                    result = preparato
-                else:
-                    self.ui.write_log(f"[Compiti] {preparato.materia}: {preparato.consegna[:60]}")
-                    libro_detto = f" dal libro «{preparato.libro.nome}»" if preparato.libro else ""
-
-                    async def _compiti(preparato=preparato):
-                        # Il task e' fuori dal TaskGroup della sessione
-                        # (in_sottofondo), e qui dentro nessun errore esce:
-                        # un guasto dei compiti diventa una frase detta
-                        # all'utente, mai una sessione Live che cade.
-                        fermati = threading.Event()
-                        # Mentre sfoglia il libro, i compiti tengono lo
-                        # schermo come ogni altro tool che guida mouse e
-                        # tastiera (_RISORSE_TOOL): prima lo lasciavano
-                        # libero, e un open_app chiesto nel frattempo
-                        # cliccava in mezzo al libro. Lo lasciano appena le
-                        # pagine sono fotografate: il resto e' attesa del
-                        # modello, e non tocca lo schermo.
-                        schermo = self._corsia("schermo")
-                        await schermo.acquire()
-                        libero = False
-
-                        def libera_schermo():
-                            nonlocal libero
-                            if not libero:
-                                libero = True
-                                schermo.release()
-
-                        async def _di_a_voce(testo: str):
-                            # Un aggiornamento vecchio di mezzo minuto non
-                            # serve piu': si aspetta poco.
-                            await self._manda_al_modello(
-                                f"[COMPITI-AVANZAMENTO] {testo}. (Aggiornamento sui compiti in "
-                                "corso, non è l'utente che parla: dillo in poche parole, "
-                                "senza aggiungere altro. Il risultato arriva dopo, in [COMPITI].)",
-                                "aggiornamento dei compiti", attesa_s=5.0)
-
-                        def a_voce(testo: str):
-                            # Chiamato dal thread dei compiti: la voce e'
-                            # del ciclo asyncio.
-                            self.ui.write_log(f"[Compiti] {testo}")
-                            asyncio.run_coroutine_threadsafe(_di_a_voce(testo), loop)
-
-                        try:
-                            testo = await asyncio.wait_for(loop.run_in_executor(
-                                None, lambda: compiti_esegui(
-                                    preparato, avanzamento=lambda s: self.ui.write_log(f"[Compiti] {s}"),
-                                    a_voce=a_voce, fermati=fermati,
-                                    fine_schermo=lambda: loop.call_soon_threadsafe(libera_schermo))),
-                                timeout=self.ATTESA_COMPITI_S)
-                        except TimeoutError:
-                            # Il thread non si ferma da fuori: si alza la
-                            # bandiera, e si ferma al passo dopo.
-                            fermati.set()
-                            testo = (f"Non ho finito i compiti di {preparato.materia}: dopo "
-                                     f"{self.ATTESA_COMPITI_S // 60:.0f} minuti mi sono fermato.")
-                        except Exception as e:
-                            print(f"[Compiti] errore imprevisto: {type(e).__name__}: {e}")
-                            testo = (f"Non sono riuscito a fare i compiti di {preparato.materia}: "
-                                     f"errore imprevisto ({type(e).__name__}).")
-                        finally:
-                            libera_schermo()
-                        self.ui.show_content(f"COMPITI — {preparato.materia}", testo)
-                        await self._manda_al_modello(f"[COMPITI] {testo}", "risultato dei compiti")
-
-                    in_sottofondo(_compiti(), "compiti-libro")
-                    result = _avvio_compiti(C_MOTORI.get(preparato.motore, preparato.motore),
-                                            preparato.esercizi, preparato.materia, libro_detto,
-                                            preparato.consegna)
-                    basta_annunciarlo = True
-            elif name == "studio_libro":
-                # Due tempi, come i compiti: quali pagine si sa subito, gli
-                # appunti costano mezzo minuto e arrivano in sottofondo.
-                preparato_s = await loop.run_in_executor(None, lambda: studio_prepara(args))
-                if isinstance(preparato_s, str):
-                    result = preparato_s
-                else:
-                    pagine_dette = f"{preparato_s.pagine[0]}-{preparato_s.pagine[-1]}"
-                    self.ui.write_log(f"[Studio] {preparato_s.materia}: pag {pagine_dette}")
-
-                    async def _studio(preparato=preparato_s):
-                        testo = await loop.run_in_executor(
-                            None, lambda: studio_esegui(
-                                preparato, avanzamento=lambda s: self.ui.write_log(f"[Studio] {s}")))
-                        self.ui.show_content(f"STUDIO — {preparato.materia}", testo)
-                        await self._manda_al_modello(f"[STUDIO] {testo}", "appunti di studio")
-
-                    in_sottofondo(_studio(), "studio-libro")
-                    result = _avvio_studio(C_MOTORI.get(preparato_s.motore, preparato_s.motore),
-                                           pagine_dette, preparato_s.materia)
-                    basta_annunciarlo = True
-            elif name == "riassumi":
-                # Due tempi, come le analitiche di TikTok. Capire cosa c'e'
-                # aperto costa un secondo, e si fa subito: "non vedo nessuna
-                # pagina" deve arrivare adesso. Il riassunto costa da dieci
-                # a trenta secondi, e una chiamata di strumento che non
-                # torna lascia V.O.I.D. muto per tutto quel tempo: si fa in
-                # sottofondo e arriva dopo, come messaggio [RIASSUNTO].
-                cosa = await loop.run_in_executor(None, lambda: riassunto_prepara(args))
-                if isinstance(cosa, str):
-                    result = cosa
-                else:
-                    self.ui.write_log(f"[Riassunto] {cosa.url}")
-                    dettaglio = str(args.get("dettaglio", "") or "")
-                    domanda = str(args.get("domanda", "") or "")
-
-                    async def _riassunto(cosa=cosa, dettaglio=dettaglio, domanda=domanda):
-                        testo = await loop.run_in_executor(
-                            None, lambda: riassunto_esegui(cosa, dettaglio, domanda))
-                        # Anche a schermo: un riassunto lungo si rilegge.
-                        self.ui.show_content(f"RIASSUNTO — {cosa.titolo or cosa.url}", testo)
-                        await self._manda_al_modello(f"[RIASSUNTO] {testo}", "riassunto")
-
-                    in_sottofondo(_riassunto(), "riassunto")
-                    cosa_e = "il video" if cosa.video else "la pagina"
-                    titolo = f" «{cosa.titolo}»" if cosa.titolo else ""
-                    result = _avvio_riassunto(cosa_e, titolo)
-                    basta_annunciarlo = True
-
-            elif name == "youtube_video":
-                result = await loop.run_in_executor(None, lambda: youtube(args, player=self.ui))
-
-            elif name == "deep_investigation":
-                result = _strip_sources(await loop.run_in_executor(None, lambda: deep_investigation(parameters=args, player=self.ui)))
-                if not result.startswith("Dimmi su cosa"):
-                    self.ui.show_content(f"INDAGINE — {args.get('topic', '')[:40]}", result)
-
-            elif (name in ("screen_process", "homework_help")
-                  and _e_solo_richiamo(self._ascoltato_ora)):
-                # Il prompt lo dice gia', ma sul prompt il modello puo'
-                # sbagliare: qui no.
-                print(f"[Vision] 🚫 Scansione bloccata: l'utente ha detto solo "
-                      f"il richiamo ({self._ascoltato_ora!r})")
-                result = (
-                    "Nessuna richiesta: l'utente ha pronunciato soltanto la "
-                    f"parola di richiamo ({self._ascoltato_ora!r}). Non "
-                    "guardare lo schermo e non riprendere l'azione di prima: "
-                    "chiedigli, in una frase breve, cosa desidera."
-                )
-            elif name == "screen_process":
-                import time as _t_mod
-                _now = _t_mod.monotonic()
-                _cooldown = 4.0  # seconds — covers echo window after speaking ends
-                if self._vista_occupata or (_now - self._ultima_vista) < _cooldown:
-                    _wait = max(0, _cooldown - (_now - self._ultima_vista))
-                    print(f"[Vision] ⏳ Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call")
-                    result = "Vision is still processing the previous request. I will not call this again."
-                else:
-                    self._vista_occupata = True
-                    self._ultima_vista = _now
-                    self.ui.set_state("SCANNING")
-                    self._scansione_attiva = True
-                    angle = str(args.get("angle", "screen")).lower()
-                    user_text = str(args.get("text", "What do you see?"))
-                    if angle == "camera":
-                        img_b, mime_t = await loop.run_in_executor(None, foto_webcam)
-                        self.ui.start_camera_stream()
-                        self._camera_per_la_vista = True
-                        print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
-                        _stall = "camera"
-                    else:
-                        img_b, mime_t = await loop.run_in_executor(None, foto_schermo)
-                        print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
-                        _stall = "screen"
-                    self._vista_in_attesa = (img_b, mime_t, user_text, angle)
-                    result = (
-                        f"[VISION_ACTIVE] {_stall.capitalize()} captured. "
-                        f"Immediately say ONE short sentence in the user's language, in a tactical/analytical "
-                        f"HUD tone — like a scan in progress, not a casual comment "
-                        f"(e.g. 'Scansione {_stall} avviata, analisi in corso' / "
-                        f"'Initiating {_stall} scan, stand by'). "
-                        f"Do NOT describe or guess content — the actual image arrives in the NEXT message."
-                    )
-            elif name == "homework_help":
-                import time as _t_mod
-                _now = _t_mod.monotonic()
-                _cooldown = 4.0
-                if self._vista_occupata or (_now - self._ultima_vista) < _cooldown:
-                    _wait = max(0, _cooldown - (_now - self._ultima_vista))
-                    result = "Sto ancora elaborando la richiesta precedente, un attimo."
-                else:
-                    self._vista_occupata = True
-                    self._ultima_vista = _now
-                    self.ui.set_state("SCANNING")
-                    self._scansione_attiva = True
-                    subject = args.get("subject", "")
-                    img_b, mime_t = await loop.run_in_executor(None, foto_webcam)
-                    self.ui.start_camera_stream()
-                    self._camera_per_la_vista = True
-
-                    subject_clause = f" La materia è {subject}." if subject else ""
-                    question = (
-                        "L'utente ha bisogno di aiuto con un compito/esercizio mostrato in questa foto."
-                        f"{subject_clause} Leggilo con attenzione, poi aiutalo a capirlo: spiega il concetto "
-                        "in modo semplice, guidalo passo dopo passo verso la soluzione, e incoraggialo a "
-                        "provare da solo prima di dargli la risposta finale diretta. Usa un tono paziente "
-                        "e incoraggiante, come un bravo insegnante, non come una macchina che sputa risultati."
-                    )
-                    self._vista_in_attesa = (img_b, mime_t, question, "camera")
-                    result = (
-                        "[VISION_ACTIVE] Foto del compito acquisita. "
-                        "Immediately say ONE short encouraging sentence in the user's language "
-                        "(e.g. 'Fammi vedere cosa hai qui' / 'Vediamo insieme questo esercizio'). "
-                        "Do NOT describe or guess content — the actual image arrives in the NEXT message."
-                    )
-            elif name == "close_camera":
-                self.ui.stop_camera_stream()
-                result = "Camera closed."
-
-            elif name == "deep_reasoning":
-                question = args.get("question", "")
-
-                def _reasoning_call():
-                    from core.client_ia import client_genai
-                    client2 = client_genai()
-                    resp = client2.models.generate_content(
-                        model="gemini-3.5-flash",
-                        contents=question,
-                        config=types.GenerateContentConfig(
-                            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.HIGH),
-                        ),
-                    )
-                    return resp.text
-
-                r = await loop.run_in_executor(None, _reasoning_call)
-                result = r or "Non sono riuscito a elaborare una risposta."
-            elif name == "matematica":
-                # sympy costa fra 540 e 890 ms all'avvio, ed e' la voce
-                # piu' pesante di tutte dopo google.genai. Serve solo
-                # quando si calcola davvero: si importa al primo conto,
-                # nel thread del tool. Fatto qui, nel ciclo, fermava la
-                # voce per mezzo secondo (bench/ciclo.py matematica).
-                def _calcola():
-                    from actions.matematica import matematica
-                    return matematica(parameters=args, player=self.ui)
-                r = await loop.run_in_executor(None, _calcola)
-                result = r or "Done."
-
-            elif name == "conversazioni":
-                r = await loop.run_in_executor(None, lambda: conversazioni(parameters=args, player=self.ui))
-                result = r or "Done."
-
-            elif name == "verifica_simulata":
-                # I conti (SymPy) girano nel processo a parte del pacchetto,
-                # non qui: questo thread aspetta e scrive i PDF.
-                r = await loop.run_in_executor(None, lambda: verifica_simulata(parameters=args, player=self.ui))
-                result = r or "Done."
-
-            elif name == "pc_tweaks":
-                r = await loop.run_in_executor(None, lambda: pc_tweaks(parameters=args, player=self.ui))
-                result = r or "Done."
-
-            elif name == "computer_settings":
-                result = await loop.run_in_executor(None, lambda: computer_settings(args, player=self.ui))
-
-            elif name == "desktop_control":
-                result = await loop.run_in_executor(None, lambda: desktop_control(args, player=self.ui))
-
-            elif name == "code_helper":
-                result = await loop.run_in_executor(None, lambda: code_helper(args, player=self.ui))
-
-            elif name == "set_timer":
-                from datetime import datetime, timedelta
-                seconds = args.get("seconds")
-                hour = args.get("hour")
-                minute = args.get("minute")
-                label = args.get("label", "Timer")
-
-                if seconds is not None:
-                    delay = float(seconds)
-                    when_desc = f"tra {int(delay)} secondi"
-                elif hour is not None and minute is not None:
-                    now = datetime.now()
-                    target = now.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
-                    if target <= now:
-                        target += timedelta(days=1)
-                    delay = (target - now).total_seconds()
-                    when_desc = f"alle {int(hour):02d}:{int(minute):02d}"
-                else:
-                    delay = 60
-                    when_desc = "tra 1 minuto"
-
-                async def _fire_timer():
-                    await asyncio.sleep(delay)
-                    await self._manda_al_modello(
-                        f"[TIMER] È scaduto: {label}. Avvisa l'utente ad alta voce ora.", f"timer {label}")
-
-                in_sottofondo(_fire_timer(), f"timer:{label}")
-                result = f"Timer impostato: {label}, {when_desc}."
-            elif name == "dev_agent":
-                result = await loop.run_in_executor(None, lambda: dev_agent(args, player=self.ui))
-
-            elif name == "spotify":
-                r = await loop.run_in_executor(
-                    None, lambda: spotify_control(parameters=args, player=self.ui)
-                )
-                result = r or "Fatto."
-
-            elif name == "gmail":
-                # IMAP e SMTP sono chiamate di rete bloccanti: in
-                # esecuzione diretta fermerebbero il ciclo degli eventi
-                # della sessione Live, e l'audio si spezzerebbe.
-                r = await loop.run_in_executor(
-                    None, lambda: gmail_control(parameters=args, player=self.ui)
-                )
-                result = r or "Fatto."
-
-            elif name == "classeviva":
-                # Chiamate di rete bloccanti come Gmail e Calendar: fuori
-                # dal ciclo degli eventi, o l'audio della sessione si spezza.
-                r = await loop.run_in_executor(
-                    None, lambda: classeviva_control(parameters=args, player=self.ui)
-                )
-                result = r or "Fatto."
-
-            elif name == "itch":
-                # Una richiesta di rete: fuori dal ciclo degli eventi, come il registro.
-                r = await loop.run_in_executor(
-                    None, lambda: itch_control(parameters=args, player=self.ui)
-                )
-                result = r or "Fatto."
-
-            elif name == "calendar":
-                # Stessa ragione di Gmail: sono chiamate di rete bloccanti,
-                # e in esecuzione diretta spezzerebbero l'audio della
-                # sessione Live.
-                r = await loop.run_in_executor(
-                    None, lambda: calendar_control(parameters=args, player=self.ui)
-                )
-                result = r or "Fatto."
-
-            elif name == "web_search":
-                result = await loop.run_in_executor(None, lambda: web_search_action(parameters=args, player=self.ui))
-                # La risposta anche nel riquadro dei contenuti, col titolo della
-                # domanda: deve leggersi come la spiegazione di quello che si e' chiesto.
-                if not result.startswith("Non mi hai detto"):
-                    titolo = args.get("query") or ", ".join(args.get("items") or []) or "RICERCA"
-                    self.ui.show_content(titolo[:46], result)
-            elif name == "allegati":
-                result = await loop.run_in_executor(None, lambda: allegati.strumento(args))
-
-            elif name == "file_processor":
-                if not args.get("file_path") and self.ui.current_file:
-                    args["file_path"] = self.ui.current_file
-                result = await loop.run_in_executor(None, lambda: file_processor(args, player=self.ui))
-
-            elif name == "computer_control":
-                result = await loop.run_in_executor(None, lambda: computer_control(args, player=self.ui))
-
-            elif name == "game_updater":
-                result = await loop.run_in_executor(
-                    None, lambda: game_updater(args, player=self.ui, avvisa=self._avviso_giochi))
-
-            elif name == "flight_finder":
-                result = await loop.run_in_executor(None, lambda: cerca_voli(args, player=self.ui))
-
-            elif name == "system_status":
-                r = await loop.run_in_executor(None, get_system_status)
-                result = str(r)
-
-            elif name == "diagnose_slowdown":
-                r = await loop.run_in_executor(None, lambda: diagnose_slowdown(parameters=args, player=self.ui))
-                result = r or "Diagnosi non riuscita."
-                if r and not r.startswith("Non sono riuscito"):
-                    self.ui.show_content("DIAGNOSI — PC LENTO", r)
-
-            elif name == "human_mode":
-                # Niente run_in_executor: non fa I/O, tocca solo lo stato
-                # e manda un segnale alla UI. Un thread per questo
-                # sarebbe piu' lavoro dell'operazione stessa.
-                result = self._modalita_umana(args.get("attiva", True))
-                basta_annunciarlo = True
-
-            elif name == "shutdown_void":
-                self.ui.write_log("SYS: spegnimento richiesto.")
-                # Lo spegnimento vero gira in un thread suo: qui si risponde
-                # subito, così Gemini fa in tempo a salutare prima che la
-                # sessione si chiuda.
-                threading.Thread(target=self.spegni_ordinato, name="spegnimento", daemon=True).start()
-                result = ("Mi sto spegnendo. Saluta l'utente in italiano, UNA frase breve, "
-                          "e non chiamare altri strumenti.")
-
-            else:
-                raise errori_tool.ToolInesistente(name)
-
+            risultato, basta_annunciarlo = await self._esegui(name, args)
         except Exception:
-            # L'errore non diventa piu' una frase qui: sale a _tool_al_sicuro,
-            # che lo classifica, decide se riprovare e risponde a Gemini con
-            # un errore strutturato. Qui resta solo quello che sa questo
-            # punto: una cattura della vista a meta' non deve spegnere
-            # screen_process e homework_help per il resto della sessione.
+            # L'errore sale a _tool_al_sicuro, che lo classifica, decide se
+            # riprovare e risponde a Gemini. Qui resta solo quello che sa questo
+            # punto: una vista rotta a meta' non deve spegnere screen_process e
+            # homework_help per il resto della sessione.
             if name in ("screen_process", "homework_help"):
                 self._libera_vista()
             raise
-
         if not self.ui.muted and not getattr(self, "_scansione_attiva", False):
             self.ui.set_state(self._stato_a_riposo())
+        print(f"[VOID] 📤 {name} → {str(risultato)[:80]}")
+        # basta_annunciarlo: la risposta e' solo un annuncio ("comincio i
+        # compiti"); se V.O.I.D. l'ha gia' detto chiamando lo strumento, la
+        # risposta parte muta (vedi _con_gia_detto).
+        risposta: dict[str, Any] = {"result": risultato}
+        if basta_annunciarlo:
+            risposta["basta_annunciarlo"] = True
+        return types.FunctionResponse(id=fc.id, name=name, response=risposta)
 
-        print(f"[VOID] 📤 {name} → {str(result)[:80]}")
-        return types.FunctionResponse(
-            id=fc.id, name=name,
-            response={"result": result, "basta_annunciarlo": True} if basta_annunciarlo else {"result": result}
-        )
+    def _semplici(self) -> dict[str, Any]:
+        """Gli strumenti che sono una funzione e basta: girano in un thread, e la risposta e' il loro testo.
+
+        Le funzioni si cercano nel modulo quando la lambda gira, non qui: le
+        prove sostituiscono M.send_message e le altre, e devono trovarle.
+        """
+        ui = self.ui
+        return {
+            "open_app": lambda a: apri_programma(a, player=ui),
+            "digita_testo": lambda a: digita_testo(str(a.get("testo", ""))),
+            "get_detailed_diagnostics": lambda a: get_detailed_diagnostics(),
+            "muovi_e_clicca": lambda a: muovi_e_clicca(a.get("x", 0), a.get("y", 0), bool(a.get("doppio_clic"))),
+            "apri_sito_web": lambda a: apri_sito_web(str(a.get("url", ""))),
+            "ricerca_rapida": lambda a: ricerca_rapida(str(a.get("motore") or "google"), str(a.get("query", ""))),
+            "scorri_pagina": lambda a: scorri_pagina(str(a.get("direzione") or "giu"), a.get("quantita", 100)),
+            "weather_report": lambda a: meteo(a, player=ui),
+            "regola_volume": lambda a: regola_volume(str(a.get("azione") or "su"), a.get("valore", 10)),
+            "controlla_musica": lambda a: controlla_musica(str(a.get("comando") or "play_pausa")),
+            "browser_control": lambda a: _browser(a, ui),
+            "leggi_appunti": lambda a: leggi_appunti(),
+            "scrivi_appunti": lambda a: scrivi_appunti(str(a.get("testo", ""))),
+            "file_controller": lambda a: file_controller(a, player=ui),
+            "trova_file": lambda a: trova_file(parameters=a, player=ui),
+            "send_message": lambda a: send_message(a, player=ui),
+            "reminder": lambda a: promemoria(a, player=ui),
+            "tiktok_control": lambda a: tiktok_control(parameters=a, player=ui),
+            "youtube_video": lambda a: youtube(a, player=ui),
+            "matematica": lambda a: _matematica(a, ui),
+            "conversazioni": lambda a: conversazioni(parameters=a, player=ui),
+            "verifica_simulata": lambda a: verifica_simulata(parameters=a, player=ui),
+            "pc_tweaks": lambda a: pc_tweaks(parameters=a, player=ui),
+            "computer_settings": lambda a: computer_settings(a, player=ui),
+            "desktop_control": lambda a: desktop_control(a, player=ui),
+            "code_helper": lambda a: code_helper(a, player=ui),
+            "dev_agent": lambda a: dev_agent(a, player=ui),
+            "spotify": lambda a: spotify_control(parameters=a, player=ui),
+            "gmail": lambda a: gmail_control(parameters=a, player=ui),
+            "classeviva": lambda a: classeviva_control(parameters=a, player=ui),
+            "itch": lambda a: itch_control(parameters=a, player=ui),
+            "calendar": lambda a: calendar_control(parameters=a, player=ui),
+            "allegati": lambda a: allegati.strumento(a),
+            "file_processor": lambda a: file_processor(a, player=ui),
+            "computer_control": lambda a: computer_control(a, player=ui),
+            "game_updater": lambda a: game_updater(a, player=ui, avvisa=self._avviso_giochi),
+            "flight_finder": lambda a: cerca_voli(a, player=ui),
+            "system_status": lambda a: str(get_system_status()),
+            "diagnose_slowdown": lambda a: diagnose_slowdown(parameters=a, player=ui),
+            "web_search": lambda a: web_search_action(parameters=a, player=ui),
+            "deep_investigation": lambda a: _strip_sources(deep_investigation(parameters=a, player=ui)),
+            "deep_reasoning": lambda a: _ragiona_a_lungo(str(a.get("question", ""))),
+        }
+
+    def _speciali(self) -> dict[str, Any]:
+        """Gli strumenti che fanno di piu' che chiamare una funzione: (nome, argomenti) -> (testo, basta_annunciarlo)."""
+        return {
+            "compiti_libro": self._compiti_libro, "studio_libro": self._studio_libro, "riassumi": self._riassumi,
+            "screen_process": self._guarda, "homework_help": self._guarda, "close_camera": self._chiudi_camera,
+            "set_timer": self._timer, "translate_text": self._traduci, "human_mode": self._modalita_umana_da_strumento,
+            "shutdown_void": self._spegniti,
+        }
+
+    # Tutti gli strumenti che V.O.I.D. sa eseguire (le prove li confrontano con le dichiarazioni).
+    @classmethod
+    def strumenti_eseguiti(cls) -> set[str]:
+        finto = cls.__new__(cls)
+        finto.ui = None
+        return set(finto._semplici()) | set(finto._speciali()) | {"save_memory", "impara"}
+
+    async def _esegui(self, name: str, args: dict) -> tuple[str, bool]:
+        if name == "tiktok_control" and str(args.get("action", "")).lower() == "analytics":
+            return await self._analitiche_tiktok(name, args)
+        semplice = self._semplici().get(name)
+        if semplice is not None:
+            if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
+                args["file_path"] = self.ui.current_file      # "questo file": quello appena allegato
+            risultato = str(await asyncio.get_running_loop().run_in_executor(None, semplice, args) or "Fatto.")
+            self._mostra_nel_riquadro(name, args, risultato)
+            return risultato, False
+        speciale = self._speciali().get(name)
+        if speciale is None:
+            raise errori_tool.ToolInesistente(name)
+        return await speciale(name, args)
+
+    def _mostra_nel_riquadro(self, name: str, args: dict, risultato: str) -> None:
+        """Le risposte lunghe si rileggono: anche nel riquadro dei contenuti, col titolo della domanda."""
+        if name == "web_search" and not risultato.startswith("Non mi hai detto"):
+            titolo = args.get("query") or ", ".join(args.get("items") or []) or "RICERCA"
+            self.ui.show_content(str(titolo)[:46], risultato)
+        elif name == "deep_investigation" and not risultato.startswith("Dimmi su cosa"):
+            self.ui.show_content(f"INDAGINE — {str(args.get('topic', ''))[:40]}", risultato)
+        elif name == "diagnose_slowdown" and not risultato.startswith(("Non sono riuscito", "Fatto")):
+            self.ui.show_content("DIAGNOSI — PC LENTO", risultato)
+
+    # ── gli speciali ────────────────────────────────────────────────
+
+    async def _analitiche_tiktok(self, name: str, args: dict) -> tuple[str, bool]:
+        """Due tempi, come la vista: aprire la pagina e' immediato, leggerne i numeri no.
+
+        TikTok Studio deve caricarli e Gemini trascriverli: fatto tutto dentro
+        la chiamata, V.O.I.D. restava muto dieci secondi. Si risponde subito, e
+        i numeri arrivano da soli come [ANALITICHE].
+        """
+        loop = asyncio.get_running_loop()
+        apertura = await loop.run_in_executor(
+            None, lambda: tiktok_control(parameters=args, player=self.ui))
+
+        async def _analitiche_tiktok():
+            testo = await loop.run_in_executor(
+                None, lambda: tiktok_control(
+                    parameters={"action": "analytics_leggi"}, player=self.ui))
+            # A schermo oltre che a voce: "leggimela e fammela
+            # vedere" sono due richieste, non una.
+            if testo:
+                self.ui.show_content("TIKTOK — ANALITICHE", testo)
+            await self._manda_al_modello(f"[ANALITICHE] {testo}", "analitiche di TikTok")
+        in_sottofondo(_analitiche_tiktok(), "analitiche-tiktok")
+        return _avvio_analitiche(apertura), True
+
+    async def _compiti_libro(self, name: str, args: dict) -> tuple[str, bool]:
+        """Due tempi, come riassumi: cosa c'e' da fare si dice subito, sfogliare e risolvere va in sottofondo."""
+        loop = asyncio.get_running_loop()
+        preparato = await loop.run_in_executor(None, lambda: compiti_prepara(args))
+        if isinstance(preparato, str):
+            risultato = preparato
+        else:
+            self.ui.write_log(f"[Compiti] {preparato.materia}: {preparato.consegna[:60]}")
+            libro_detto = f" dal libro «{preparato.libro.nome}»" if preparato.libro else ""
+
+            async def _compiti(preparato=preparato):
+                # Il task e' fuori dal TaskGroup della sessione
+                # (in_sottofondo), e qui dentro nessun errore esce:
+                # un guasto dei compiti diventa una frase detta
+                # all'utente, mai una sessione Live che cade.
+                fermati = threading.Event()
+                # Mentre sfoglia il libro, i compiti tengono lo
+                # schermo come ogni altro tool che guida mouse e
+                # tastiera (_RISORSE_TOOL): prima lo lasciavano
+                # libero, e un open_app chiesto nel frattempo
+                # cliccava in mezzo al libro. Lo lasciano appena le
+                # pagine sono fotografate: il resto e' attesa del
+                # modello, e non tocca lo schermo.
+                schermo = self._corsia("schermo")
+                await schermo.acquire()
+                libero = False
+
+                def libera_schermo():
+                    nonlocal libero
+                    if not libero:
+                        libero = True
+                        schermo.release()
+
+                async def _di_a_voce(testo: str):
+                    # Un aggiornamento vecchio di mezzo minuto non
+                    # serve piu': si aspetta poco.
+                    await self._manda_al_modello(
+                        f"[COMPITI-AVANZAMENTO] {testo}. (Aggiornamento sui compiti in "
+                        "corso, non è l'utente che parla: dillo in poche parole, "
+                        "senza aggiungere altro. Il risultato arriva dopo, in [COMPITI].)",
+                        "aggiornamento dei compiti", attesa_s=5.0)
+
+                def a_voce(testo: str):
+                    # Chiamato dal thread dei compiti: la voce e'
+                    # del ciclo asyncio.
+                    self.ui.write_log(f"[Compiti] {testo}")
+                    asyncio.run_coroutine_threadsafe(_di_a_voce(testo), loop)
+
+                try:
+                    testo = await asyncio.wait_for(loop.run_in_executor(
+                        None, lambda: compiti_esegui(
+                            preparato, avanzamento=lambda s: self.ui.write_log(f"[Compiti] {s}"),
+                            a_voce=a_voce, fermati=fermati,
+                            fine_schermo=lambda: loop.call_soon_threadsafe(libera_schermo))),
+                        timeout=self.ATTESA_COMPITI_S)
+                except TimeoutError:
+                    # Il thread non si ferma da fuori: si alza la
+                    # bandiera, e si ferma al passo dopo.
+                    fermati.set()
+                    testo = (f"Non ho finito i compiti di {preparato.materia}: dopo "
+                             f"{self.ATTESA_COMPITI_S // 60:.0f} minuti mi sono fermato.")
+                except Exception as e:
+                    print(f"[Compiti] errore imprevisto: {type(e).__name__}: {e}")
+                    testo = (f"Non sono riuscito a fare i compiti di {preparato.materia}: "
+                             f"errore imprevisto ({type(e).__name__}).")
+                finally:
+                    libera_schermo()
+                self.ui.show_content(f"COMPITI — {preparato.materia}", testo)
+                await self._manda_al_modello(f"[COMPITI] {testo}", "risultato dei compiti")
+
+            in_sottofondo(_compiti(), "compiti-libro")
+            risultato = _avvio_compiti(C_MOTORI.get(preparato.motore, preparato.motore),
+                                       preparato.esercizi, preparato.materia, libro_detto,
+                                       preparato.consegna)
+            return risultato, True
+        return risultato, False
+
+    async def _studio_libro(self, name: str, args: dict) -> tuple[str, bool]:
+        """Due tempi, come i compiti: quali pagine si sa subito, gli appunti arrivano dopo come [STUDIO]."""
+        loop = asyncio.get_running_loop()
+        preparato_s = await loop.run_in_executor(None, lambda: studio_prepara(args))
+        if isinstance(preparato_s, str):
+            risultato = preparato_s
+        else:
+            pagine_dette = f"{preparato_s.pagine[0]}-{preparato_s.pagine[-1]}"
+            self.ui.write_log(f"[Studio] {preparato_s.materia}: pag {pagine_dette}")
+
+            async def _studio(preparato=preparato_s):
+                testo = await loop.run_in_executor(
+                    None, lambda: studio_esegui(
+                        preparato, avanzamento=lambda s: self.ui.write_log(f"[Studio] {s}")))
+                self.ui.show_content(f"STUDIO — {preparato.materia}", testo)
+                await self._manda_al_modello(f"[STUDIO] {testo}", "appunti di studio")
+
+            in_sottofondo(_studio(), "studio-libro")
+            risultato = _avvio_studio(C_MOTORI.get(preparato_s.motore, preparato_s.motore),
+                                      pagine_dette, preparato_s.materia)
+            return risultato, True
+        return risultato, False
+
+    async def _riassumi(self, name: str, args: dict) -> tuple[str, bool]:
+        """Due tempi: cosa c'e' aperto si capisce subito, il riassunto arriva dopo come [RIASSUNTO]."""
+        loop = asyncio.get_running_loop()
+        cosa = await loop.run_in_executor(None, lambda: riassunto_prepara(args))
+        if isinstance(cosa, str):
+            risultato = cosa
+        else:
+            self.ui.write_log(f"[Riassunto] {cosa.url}")
+            dettaglio = str(args.get("dettaglio", "") or "")
+            domanda = str(args.get("domanda", "") or "")
+
+            async def _riassunto(cosa=cosa, dettaglio=dettaglio, domanda=domanda):
+                testo = await loop.run_in_executor(
+                    None, lambda: riassunto_esegui(cosa, dettaglio, domanda))
+                # Anche a schermo: un riassunto lungo si rilegge.
+                self.ui.show_content(f"RIASSUNTO — {cosa.titolo or cosa.url}", testo)
+                await self._manda_al_modello(f"[RIASSUNTO] {testo}", "riassunto")
+
+            in_sottofondo(_riassunto(), "riassunto")
+            cosa_e = "il video" if cosa.video else "la pagina"
+            titolo = f" «{cosa.titolo}»" if cosa.titolo else ""
+            risultato = _avvio_riassunto(cosa_e, titolo)
+            return risultato, True
+        return risultato, False
+
+    async def _guarda(self, name: str, args: dict) -> tuple[str, bool]:
+        """screen_process e homework_help: la foto si fa adesso, e la si manda dopo la risposta (_vista_in_attesa).
+
+        La risposta dello strumento dice solo che la foto c'e': il modello
+        annuncia la scansione, e l'immagine arriva nel turno dopo, quando la
+        sessione puo' riceverla (vedi _receive_audio).
+        """
+        if _e_solo_richiamo(self._ascoltato_ora):
+            # Lo dice anche il prompt, ma sul prompt il modello puo' sbagliare: qui no.
+            print(f"[Vision] 🚫 Niente vista: l'utente ha detto solo il richiamo ({self._ascoltato_ora!r})")
+            return (f"Nessuna richiesta: l'utente ha detto soltanto la parola di richiamo ({self._ascoltato_ora!r}). "
+                    "Non guardare lo schermo e non riprendere l'azione di prima: chiedigli in una frase breve cosa "
+                    "desidera."), False
+        adesso = time.monotonic()
+        if self._vista_occupata or adesso - self._ultima_vista < self.PAUSA_FRA_VISTE_S:
+            print("[Vision] ⏳ Una vista e' gia' in corso: la chiamata doppia si ignora")
+            return "Sto gia' guardando: l'immagine arriva nel prossimo messaggio. Non richiamare lo strumento.", False
+        self._vista_occupata, self._ultima_vista, self._scansione_attiva = True, adesso, True
+        self.ui.set_state("SCANNING")
+        compito = name == "homework_help"
+        camera = compito or str(args.get("angle") or "screen").lower() == "camera"
+        immagine, tipo = await asyncio.get_running_loop().run_in_executor(None, foto_webcam if camera else foto_schermo)
+        if camera:
+            self.ui.start_camera_stream()
+            self._camera_per_la_vista = True      # si richiude dopo la risposta
+        print(f"[Vision] {'📷 Webcam' if camera else '🖥️  Schermo'}: {len(immagine):,} byte")
+        if compito:
+            materia = str(args.get("subject") or "")
+            domanda = ("In questa foto c'e' un esercizio con cui l'utente vuole aiuto"
+                       + (f", di {materia}" if materia else "") + ". Leggilo bene, poi aiutalo a capirlo: spiega l'idea "
+                       "con parole semplici, guidalo un passo alla volta e lascialo provare da solo prima di dargli il "
+                       "risultato. Paziente e incoraggiante, come un buon insegnante.")
+            annuncio = ("[VISTA] Foto dell'esercizio fatta. Di' subito UNA frase breve e incoraggiante ('Vediamo "
+                        "insieme questo esercizio'). Non descrivere e non indovinare niente: l'immagine arriva nel "
+                        "prossimo messaggio.")
+        else:
+            domanda = str(args.get("text") or "Cosa vedi?")
+            cosa = "della webcam" if camera else "dello schermo"
+            annuncio = (f"[VISTA] Foto {cosa} fatta. Di' subito UNA frase breve, nel tono di una scansione in corso "
+                        f"('Scansione {cosa} avviata, analisi in corso'). Non descrivere e non indovinare niente: "
+                        "l'immagine arriva nel prossimo messaggio.")
+        self._vista_in_attesa = (immagine, tipo, domanda, "camera" if camera else "screen")
+        return annuncio, False
+
+    async def _chiudi_camera(self, name: str, args: dict) -> tuple[str, bool]:
+        self.ui.stop_camera_stream()
+        return "Telecamera chiusa.", False
+
+    async def _timer(self, name: str, args: dict) -> tuple[str, bool]:
+        """set_timer: fra tot secondi, o a un'ora; allo scadere un messaggio [TIMER] fa parlare V.O.I.D."""
+        etichetta = str(args.get("label") or "Timer")
+        if args.get("seconds") is not None:
+            fra = max(1.0, float(args["seconds"]))
+            quando = f"fra {int(fra)} secondi"
+        elif args.get("hour") is not None and args.get("minute") is not None:
+            ora, minuto = int(args["hour"]), int(args["minute"])
+            adesso = datetime.now()
+            alle = adesso.replace(hour=ora, minute=minuto, second=0, microsecond=0)
+            if alle <= adesso:
+                alle += _UN_GIORNO              # quell'ora oggi e' passata: domani
+            fra = (alle - adesso).total_seconds()
+            quando = f"alle {ora:02d}:{minuto:02d}"
+        else:
+            fra, quando = 60.0, "fra un minuto"
+
+        async def suona() -> None:
+            await asyncio.sleep(fra)
+            await self._manda_al_modello(f"[TIMER] È scaduto: {etichetta}. Avvisa l'utente ad alta voce ora.",
+                                         f"timer {etichetta}")
+
+        in_sottofondo(suona(), f"timer:{etichetta}")
+        return f"Timer impostato: {etichetta}, {quando}.", False
+
+    async def _traduci(self, name: str, args: dict) -> tuple[str, bool]:
+        """La traduzione la fa la voce stessa: lo strumento le dice solo cosa tradurre e in che lingua."""
+        lingua = str(args.get("target_language") or "inglese")
+        return (f"[TRADUCI] Di' ad alta voce la traduzione in {lingua} di questo testo, e nient'altro: "
+                f"«{args.get('text', '')}»"), False
+
+    async def _modalita_umana_da_strumento(self, name: str, args: dict) -> tuple[str, bool]:
+        # Niente run_in_executor: non fa I/O, tocca solo lo stato
+        # e manda un segnale alla UI. Un thread per questo
+        # sarebbe piu' lavoro dell'operazione stessa.
+        return self._modalita_umana(args.get("attiva", True)), True
+
+    async def _spegniti(self, name: str, args: dict) -> tuple[str, bool]:
+        self.ui.write_log("SYS: spegnimento richiesto.")
+        # Lo spegnimento vero gira in un thread suo: qui si risponde
+        # subito, così Gemini fa in tempo a salutare prima che la
+        # sessione si chiuda.
+        threading.Thread(target=self.spegni_ordinato, name="spegnimento", daemon=True).start()
+        return ("Mi sto spegnendo. Saluta l'utente in italiano, UNA frase breve, "
+                "e non chiamare altri strumenti."), False
 
     # ── I tool, fuori dal ciclo di ricezione ────────────────────────
     #
@@ -4197,7 +4048,7 @@ class VoidLive:
                                 self._ascoltato_ora = " ".join(in_buf)
                                 self._ultima_voce_utente = time.monotonic()
                                 self._autonomous_context = False
-                                self._auto_step_count = 0
+                                self._passi_di_fila = 0
                                 # Anche senza gli eventi del rilevatore: se
                                 # l'utente ha detto qualcosa, una risposta
                                 # sta arrivando.
@@ -5080,7 +4931,7 @@ class VoidLive:
         self._attesa_fino          = 0.0
         self._domanda_da           = 0.0
         self._ultimo_audio_inviato = time.monotonic()   # il conto dell'inattivita' riparte
-        self._auto_step_count = 0
+        self._passi_di_fila = 0
         self._autonomous_context = False
         # Online: parte quello che era stato rimandato (vedi run()). Con
         # getattr perche' le prove costruiscono VoidLive senza run().

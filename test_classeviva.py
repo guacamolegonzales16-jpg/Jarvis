@@ -637,8 +637,7 @@ radice = Path(__file__).parent
 sorgente = (radice / "main.py").read_text(encoding="utf-8")
 check("main.py dichiara lo strumento", '"name": "classeviva"' in sorgente)
 check("main.py lo esegue fuori dal ciclo degli eventi",
-      'elif name == "classeviva"' in sorgente
-      and "classeviva_control(parameters=args, player=self.ui)" in sorgente)
+      '"classeviva": lambda a: classeviva_control(parameters=a, player=ui)' in sorgente)
 check("il prompt dice quando usarlo",
       "classeviva:" in (radice / "core" / "prompt.txt").read_text(encoding="utf-8"))
 check("le credenziali stanno in un file escluso da git",

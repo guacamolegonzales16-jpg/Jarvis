@@ -323,8 +323,7 @@ if sp:
     desc = sp[0]["description"].lower()
     check("dice a Gemini di preferirlo per la musica",
           "musica" in desc and "preferisci" in desc)
-check("è instradato in _execute_tool", 'name == "spotify"' in src)
-check("chiama spotify_control", "spotify_control(parameters=args" in src)
+check("è instradato in _execute_tool", '"spotify": lambda a: spotify_control(parameters=a, player=ui)' in src)
 
 print("--- 14. il token non finisce su git ---")
 import subprocess  # noqa: E402

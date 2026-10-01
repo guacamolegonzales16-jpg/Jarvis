@@ -241,7 +241,7 @@ check("e poi gli appunti di prima", appunti == ["la lista della spesa"])
 print("--- 9. main.py ---")
 sorgente = Path("main.py").read_text(encoding="utf-8")
 check("usa actions.messaggi", "from actions.messaggi" in sorgente and "actions.send_message" not in sorgente)
-check("e lo chiama cosi'", "send_message(args, player=self.ui)" in sorgente)
+check("e lo chiama cosi'", '"send_message": lambda a: send_message(a, player=ui)' in sorgente)
 check("il vecchio file non c'e' piu'", not Path("actions/send_message.py").exists())
 for nodo in ast.walk(ast.parse(sorgente)):
     if isinstance(nodo, ast.Dict):

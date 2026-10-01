@@ -231,7 +231,7 @@ check("code_helper non si riprova da solo", "code_helper" not in E._SOLO_LETTURA
 print("--- 7. main.py ---")
 sorgente = Path("main.py").read_text(encoding="utf-8")
 check("main.py usa actions.codice", "from actions.codice" in sorgente and "actions.code_helper" not in sorgente)
-check("senza speak: il risultato lo dice Gemini", "code_helper(args, player=self.ui)" in sorgente)
+check("senza speak: il risultato lo dice Gemini", '"code_helper": lambda a: code_helper(a, player=ui)' in sorgente)
 dichiarazione = None
 for nodo in ast.walk(ast.parse(sorgente)):
     if isinstance(nodo, ast.Dict):

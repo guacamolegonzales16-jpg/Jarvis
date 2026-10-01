@@ -649,7 +649,7 @@ try:
     check("nella dichiarazione tutti i tipi che il codice conosce",
           all(f'"{t}"' in dichiarazione for t in T.TIPI))
     check("l'esecuzione, fuori dal ciclo degli eventi",
-          'elif name == "trova_file":' in principale and "trova_file(parameters=args" in principale)
+          '"trova_file": lambda a: trova_file(parameters=a, player=ui)' in principale)
     risorse = principale[principale.find("_RISORSE_TOOL: dict"):principale.find("def _corsia")]
     check("nessuna corsia: non aspetta i compiti che sfogliano", '"trova_file"' not in risorse)
     check("sola lettura: si può riprovare", "trova_file" in E._SOLO_LETTURA)

@@ -121,16 +121,16 @@ assert decls is not None, "TOOL_DECLARATIONS non trovata"
 nomi = {d["name"] for d in decls}
 check("il tool si chiama shutdown_void", "shutdown_void" in nomi)
 check("shutdown_jarvis non esiste piu'", "shutdown_jarvis" not in nomi)
-check("dispatch allineato", 'name == "shutdown_void"' in src)
-check("nessun dispatch orfano", 'name == "shutdown_jarvis"' not in src)
+tabella = src[src.index("    def _semplici(self)"):src.index("    def strumenti_eseguiti(cls)")]
+check("dispatch allineato", '"shutdown_void": self._spegniti' in tabella)
+check("nessun dispatch orfano", "shutdown_jarvis" not in tabella)
 check("i tool ci sono tutti", len(decls) >= 37, f"({len(decls)})")
 sd = [d for d in decls if d["name"] == "shutdown_void"][0]
 check("la descrizione non nomina Jarvis", "Jarvis" not in sd["description"])
 
 print("--- 4. ogni tool dichiarato ha il suo ramo ---")
-orfani = [n for n in nomi if f'name == "{n}"' not in src
-          and f'if name == "{n}"' not in src]
-# save_memory e i tool MCP sono gestiti prima della catena: si escludono
+orfani = [n for n in nomi if f'"{n}": ' not in tabella]
+# save_memory si gestisce prima della tabella, in _execute_tool: si esclude
 orfani = [n for n in orfani if n not in ("save_memory",)]
 check("nessun tool senza gestione", not orfani, str(orfani))
 

@@ -521,7 +521,7 @@ check("la descrizione chiede di richiamarlo a ogni domanda", "a OGNI" in dichiar
 check("lo strumento `itch` e' dichiarato, col progetto facoltativo",
       dichiarazione["parameters"]["properties"]["progetto"]["type"] == "STRING"
       and "required" not in dichiarazione["parameters"])
-check("e main lo esegue", 'elif name == "itch":' in inspect.getsource(M.VoidLive._execute_tool))
+check("e main lo esegue", "itch" in M.VoidLive.strumenti_eseguiti())
 prompt = (Path(M.__file__).parent / "core" / "prompt.txt").read_text(encoding="utf-8")
 check("il prompt spiega [VENDITE] e lo strumento", "[VENDITE]" in prompt and "\nitch:" in prompt)
 

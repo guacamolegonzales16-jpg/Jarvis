@@ -209,7 +209,7 @@ def void_per_strumenti() -> Any:
     v.session = None
     v._memory_bridge = _PonteFinto()
     v._autonomous_context = False
-    v._auto_step_count = 0
+    v._passi_di_fila = 0
     v._corsie = {}
     v._scansione_attiva = False
     v._tool_in_volo = set()
@@ -224,7 +224,7 @@ v = void_per_strumenti()
 
 def prova(nome: str, args: dict) -> str:
     """Una tool_call lungo la strada vera; restituisce quello che torna a Gemini."""
-    v._auto_step_count = 0
+    v._passi_di_fila = 0
     with contextlib.redirect_stdout(io.StringIO()):
         r = asyncio.run(v._tool_al_sicuro(T.FunctionCall(id="c1", name=nome, args=args)))
     contenuto = dict(r.response or {})

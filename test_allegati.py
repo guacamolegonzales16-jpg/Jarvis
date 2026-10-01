@@ -400,7 +400,7 @@ try:
     v.session = None
     v._memory_bridge = _Ponte()
     v._autonomous_context = False
-    v._auto_step_count = 0
+    v._passi_di_fila = 0
     v._corsie = {}
     v._scansione_attiva = False
     v._tool_in_volo = set()

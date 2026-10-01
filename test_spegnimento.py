@@ -109,7 +109,7 @@ finally:
 
 print("--- 4. il tool «spegniti» ---")
 sorgente = __import__("pathlib").Path(M.__file__).read_text(encoding="utf-8")
-pezzo = sorgente[sorgente.index('elif name == "shutdown_void"'):][:700]
+pezzo = sorgente[sorgente.index("    async def _spegniti("):][:700]
 check("non c'è più os._exit dentro il tool", "os._exit" not in pezzo, f"({pezzo[:80]})")
 check("parte lo spegnimento ordinato", "spegni_ordinato" in pezzo)
 check("e il saluto è in italiano", "Saluta l'utente in italiano" in pezzo and "Goodbye" not in sorgente)

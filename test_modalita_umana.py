@@ -502,7 +502,7 @@ check("fuori dalla modalita' il microfono si richiude",
 # Il tool esiste, ed e' collegato al ramo giusto.
 sorgente = io.open("main.py", encoding="utf-8").read()
 check("il tool e' dichiarato", '"name": "human_mode"' in sorgente)
-check("e ha il suo ramo", 'elif name == "human_mode":' in sorgente)
+check("e ha il suo ramo", '"human_mode": self._modalita_umana_da_strumento' in sorgente)
 check("mentre parla il microfono non va a Gemini per conto suo",
       "if not self._umano:" in sorgente)
 check("l'interruzione decisa dal server svuota la coda",

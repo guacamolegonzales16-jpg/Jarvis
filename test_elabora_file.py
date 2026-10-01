@@ -463,7 +463,7 @@ check("niente di quello che c'era fuori e' cambiato",
 sorgente = Path("main.py").read_text(encoding="utf-8")
 check("main.py usa actions.elabora_file", "from actions.elabora_file" in sorgente
       and "actions.file_processor" not in sorgente)
-check("e chiama file_processor da li'", "file_processor(args, player=self.ui)" in sorgente)
+check("e chiama file_processor da li'", '"file_processor": lambda a: file_processor(a, player=ui)' in sorgente)
 dichiarazione = None
 for nodo in ast.walk(ast.parse(sorgente)):
     if isinstance(nodo, ast.Dict):
