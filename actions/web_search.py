@@ -1,4 +1,13 @@
-#web_search.py
+"""Cercare sul web: gli strumenti `web_search` e `deep_investigation`.
+
+La strada normale e' Gemini con la ricerca di Google integrata, dal
+modello migliore in giu' (SEARCH_MODELS) quando la quota finisce. Intanto,
+nello stesso momento, DuckDuckGo raccoglie degli estratti: se Gemini cade
+li riscrive in una spiegazione un modello senza ricerca (quota diversa),
+e se cade anche quello si danno gli estratti cosi' come sono. Ogni
+risposta passa da `_strip_sources`: niente link ne' elenchi di fonti, che
+a voce non si leggono.
+"""
 import re
 import threading
 import time
@@ -281,30 +290,22 @@ def _synthesize(question: str, material: str, giudizio: str = "medio",
     raise ultimo
 
 
-def _ddg_search(query: str, max_results: int = 6) -> list[dict]:
-    try:
-        from ddgs import DDGS  # pyright: ignore[reportMissingImports]
-    except ImportError:
-        # Il pacchetto vecchio funziona ancora ma stampa un RuntimeWarning
-        # a ogni ricerca: e' rumore, non un problema da mostrare all'utente.
-        import warnings
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            from duckduckgo_search import DDGS
-
-    results = []
+def cerca_su_ddg(parole: str, quanti: int = 6) -> list[dict]:
+    """[{"title", "snippet", "url"}] da DuckDuckGo (pacchetto ddgs, o il vecchio duckduckgo_search)."""
     import warnings
+
+    # Il pacchetto vecchio avvisa a ogni ricerca che ha cambiato nome:
+    # rumore nel registro, non un problema.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        cerca = DDGS()
-    with cerca as ddgs:
-        for r in ddgs.text(query, max_results=max_results):
-            results.append({
-                "title":   r.get("title",  ""),
-                "snippet": r.get("body",   ""),
-                "url":     r.get("href",   ""),
-            })
-    return results
+        try:
+            from ddgs import DDGS  # pyright: ignore[reportMissingImports]
+        except ImportError:
+            from duckduckgo_search import DDGS
+        motore = DDGS()
+    with motore as ddg:
+        return [{"title": v.get("title", ""), "snippet": v.get("body", ""), "url": v.get("href", "")}
+                for v in ddg.text(parole, max_results=quanti)]
 
 
 # L'indirizzo si mangiava anche il punto finale della frase ("...su www.x.org." -> "...su"). La punteggiatura in coda viene
@@ -402,21 +403,14 @@ def _unisci_paragrafi(text: str) -> str:
     return "\n\n".join(paragrafi)
 
 
-def _format_ddg(query: str, results: list[dict]) -> str:
-    if not results:
-        return f"Non ho trovato niente per: {query}"
-
-    # Un testo continuo, non un elenco di schede con l'indirizzo sotto:
-    # gli URL non si leggono ad alta voce e non aggiungono nulla.
-    blocchi = []
-    for r in results:
-        titolo = (r.get("title") or "").strip()
-        testo = (r.get("snippet") or "").strip()
-        if titolo and testo:
-            blocchi.append(f"{titolo}. {testo}")
-        elif titolo or testo:
-            blocchi.append(titolo or testo)
-    return "\n\n".join(blocchi).strip()
+def testo_dei_risultati(risultati: list[dict]) -> str:
+    """Gli estratti in un testo solo, «Titolo. Estratto», senza indirizzi: a voce non servono."""
+    pezzi = []
+    for r in risultati:
+        titolo, estratto = (r.get("title") or "").strip(), (r.get("snippet") or "").strip()
+        if titolo or estratto:
+            pezzi.append(f"{titolo}. {estratto}" if titolo and estratto else titolo or estratto)
+    return "\n\n".join(pezzi)
 
 
 # ── Modes ──────────────────────────────────────────────────────────────────────
@@ -442,8 +436,7 @@ def _ripiego_pronto(question: str, quanti: int) -> Callable[..., str]:
 
     def lavora() -> None:
         try:
-            esito["materiale"] = _format_ddg(
-                question, _ddg_search(_ddg_query(question), max_results=quanti))
+            esito["materiale"] = testo_dei_risultati(cerca_su_ddg(_ddg_query(question), quanti))
         except Exception as e:  # noqa: BLE001 — si riporta a chi aspetta
             guaio["errore"] = e
 
@@ -463,214 +456,134 @@ def _ripiego_pronto(question: str, quanti: int) -> Callable[..., str]:
     return raccogli
 
 
-def _search(query: str) -> str:
-    """Domanda normale, in tre gradini.
+def _con_ripiego(domanda: str, per_ddg: str, giudizio: str, quanti: int) -> str:
+    """Una ricerca in tre gradini, con un tetto di tempo (_BUDGET_S).
 
-    1. Gemini con ricerca integrata: la strada migliore.
-    2. Se la sua quota è finita, i fatti li porta DuckDuckGo e la
-       spiegazione la scrive comunque Gemini (quota diversa).
-    3. Solo se cade anche quello, gli estratti grezzi.
+    1. Gemini con la ricerca integrata.
+    2. Se la sua quota e' finita (sul piano gratuito succede spesso), gli
+       estratti di DuckDuckGo, partiti insieme al primo gradino, riscritti
+       da Gemini senza ricerca.
+    3. Se cade anche quello, gli estratti cosi' come sono; se non ci sono
+       nemmeno quelli, l'errore va a chi ha chiamato.
     """
     avvio = time.monotonic()
-    scadenza = avvio + _BUDGET_S["medio"]
-    ripiego = _ripiego_pronto(query, 8)      # parte adesso, non dopo il guasto
+    scadenza = avvio + _BUDGET_S[giudizio]
+    ripiego = _ripiego_pronto(per_ddg, quanti)
     try:
-        testo = _gemini_search(query, "medio", scadenza)
+        testo = _gemini_search(domanda, giudizio, scadenza)
         print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
         return testo
-    except Exception as e:
-        motivo = _motivo(e)
-
+    except Exception as e:  # noqa: BLE001 — si scende al gradino dopo
+        perche = _motivo(e)
     materiale = ripiego(max(1.0, scadenza - time.monotonic()))
+    if not materiale.strip():
+        raise RuntimeError(f"la ricerca non ha trovato niente ({perche})")
     try:
-        testo = _synthesize(query, materiale, "medio", scadenza)
-        print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
-              f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
+        testo = _synthesize(domanda, materiale, giudizio, scadenza)
+        print(f"[WebSearch] ✓ estratti + {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s; ricerca integrata: {perche})")
         return testo
-    except Exception as e:
-        print(f"[WebSearch] ⚠️  Solo estratti grezzi: {_motivo(e)}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[WebSearch] ⚠️  Solo gli estratti: {_motivo(e)}")
         return materiale
+
+
+def _search(query: str) -> str:
+    """La domanda normale, a voce: ragionamento medio, trenta secondi al massimo."""
+    return _con_ripiego(query, query, "medio", 8)
 
 
 def _research(query: str) -> str:
-    """
-    Deep dive — asks Gemini for a comprehensive answer with context.
-    Falls back to a wider DDG fetch.
-    """
-    research_query = (
-        f"Spiegazione approfondita di: {query}. "
-        "Copri il contesto storico, come funziona nel concreto, lo stato "
-        "attuale, i dati e le cifre che conosci, i punti ancora aperti e "
-        "gli errori che si fanno comunemente su questo argomento."
-    )
-    avvio = time.monotonic()
-    scadenza = avvio + _BUDGET_S["alto"]
-    ripiego = _ripiego_pronto(query, 12)
-    try:
-        testo = _gemini_search(research_query, "alto", scadenza)
-        print(f"[WebSearch] ✓ {_LAST_MODEL} ({time.monotonic() - avvio:.1f}s)")
-        return testo
-    except Exception as e:
-        motivo = _motivo(e)
-
-    materiale = ripiego(max(1.0, scadenza - time.monotonic()))
-    try:
-        testo = _synthesize(research_query, materiale, "alto", scadenza)
-        print(f"[WebSearch] ✓ web + {_LAST_MODEL} "
-              f"({time.monotonic() - avvio:.1f}s, ricerca integrata: {motivo})")
-        return testo
-    except Exception:
-        return materiale
+    """'research': la spiegazione lunga, con piu' estratti di riserva e piu' tempo."""
+    return _con_ripiego(f"Spiega a fondo: {query}. Da dove nasce, come funziona davvero, a che punto e' "
+                        "oggi, con i numeri che si conoscono, le questioni ancora aperte e gli equivoci piu' "
+                        "comuni.", query, "alto", 12)
 
 
 def _price(query: str) -> str:
-    """Product price lookup — searches for current market prices."""
-    price_query = f"current price of {query} — how much does it cost today"
-    try:
-        return _gemini_search(price_query)
-    except Exception as e:
-        print(f"[WebSearch] ⚠️ Price Gemini failed ({e}) — DDG fallback...")
-        results = _ddg_search(f"{query} price buy", max_results=6)
-        return _format_ddg(query, results)
+    """'price': quanto costa adesso, in euro."""
+    return _con_ripiego(f"Quanto costa oggi {query}? Prezzi attuali in euro nei negozi italiani e online, "
+                        "le differenze fra venditori e fra versioni, e se e' un buon momento per comprarlo.",
+                        f"{query} prezzo", "medio", 8)
 
 
 def _compare(items: list[str], aspect: str) -> str:
-    query = (
-        f"Compare {', '.join(items)} in terms of {aspect}. "
-        "Give specific facts and data."
-    )
-    try:
-        return _gemini_search(query)
-    except Exception as e:
-        print(f"[WebSearch] ⚠️ Gemini compare failed: {e} — falling back to DDG")
+    """'compare': le cose una accanto all'altra, sull'aspetto chiesto."""
+    nomi = ", ".join(items[:-1]) + f" e {items[-1]}" if len(items) > 1 else items[0]
+    riguardo = "" if aspect == "general" else f" per quanto riguarda {aspect}"
+    return _con_ripiego(f"Confronta {nomi}{riguardo}: le differenze che contano davvero, con dati precisi, "
+                        "e per chi e' meglio ognuno.", f"{' vs '.join(items)} {'' if aspect == 'general' else aspect}",
+                        "medio", 10)
 
-    all_results: dict[str, list] = {}
-    for item in items:
+
+def web_search(parameters: dict, player=None) -> str:
+    """Lo strumento web_search: query, e mode search | research | price | compare (con items e aspect)."""
+    par = parameters or {}
+    domanda = str(par.get("query") or "").strip()
+    modo = str(par.get("mode") or "search").strip().lower()
+    cose = [str(c).strip() for c in (par.get("items") or []) if str(c).strip()]
+    aspetto = str(par.get("aspect") or "").strip() or "general"
+    if cose:
+        modo = "compare"        # chi passa le cose da confrontare vuole un confronto
+    elif modo == "compare":
+        modo = "search"         # un confronto senza cose e' una domanda normale
+    if not domanda and not cose:
+        return "Non mi hai detto cosa cercare."
+    if player is not None:
+        player.write_log(f"[Ricerca:{modo}] {domanda or ', '.join(cose)}")
+    print(f"[WebSearch] 🔍 {modo}: {domanda or cose}")
+    if modo == "compare":
+        risposta = _compare(cose, aspetto)
+    else:
+        risposta = {"research": _research, "price": _price}.get(modo, _search)(domanda)
+    return _strip_sources(risposta)
+
+
+# ── L'indagine ─────────────────────────────────────────────────────────────────
+
+ANGOLI = (
+    "che cos'e' e a che punto siamo",
+    "le novita' degli ultimi mesi",
+    "numeri, studi e cosa ne dice chi se ne intende",
+    "punti deboli, critiche e questioni discusse",
+)
+
+
+def _un_angolo(argomento: str, angolo: str, scadenza: float) -> str:
+    """Una delle ricerche dell'indagine: Gemini, o gli estratti di DuckDuckGo se Gemini cade; "" se niente."""
+    domanda = f"{argomento}: {angolo}"
+    try:
+        return _gemini_search(domanda, "alto", scadenza)
+    except Exception:  # noqa: BLE001
         try:
-            all_results[item] = _ddg_search(f"{item} {aspect}", max_results=3)
-        except Exception:
-            all_results[item] = []
+            return testo_dei_risultati(cerca_su_ddg(_ddg_query(domanda), 5))
+        except Exception:  # noqa: BLE001
+            return ""
 
-    lines = [f"Comparison — {aspect.upper()}", "─" * 40]
-    for item in items:
-        lines.append(f"\n▸ {item}")
-        for r in all_results.get(item, [])[:2]:
-            if r.get("snippet"):
-                lines.append(f"  • {r['snippet']}")
-            if r.get("url"):
-                lines.append(f"    {r['url']}")
-    return "\n".join(lines)
-
-
-# ── Public entry point ─────────────────────────────────────────────────────────
-
-def web_search(
-    parameters:     dict,
-    response=None,
-    player=None,
-    session_memory=None,
-) -> str:
-    params = parameters or {}
-    query  = params.get("query", "").strip()
-    mode   = params.get("mode",  "search").lower().strip()
-    items  = params.get("items", [])
-    aspect = params.get("aspect", "general").strip() or "general"
-
-    if not query and not items:
-        return "Non mi hai detto che cosa cercare."
-
-    if items and mode not in ("compare",):
-        mode = "compare"
-
-    if player:
-        player.write_log(f"[Search:{mode}] {query or ', '.join(items)}")
-
-    print(f"[WebSearch] 🔍 mode={mode!r}  query={query!r}")
-
-    try:
-        if mode == "compare" and items:
-            return _strip_sources(_compare(items, aspect))
-        if mode == "research":
-            return _strip_sources(_research(query))
-        if mode == "price":
-            return _strip_sources(_price(query))
-        return _strip_sources(_search(query))
-
-    except Exception as e:
-        print(f"[WebSearch] ❌ All backends failed: {e}")
-        return f"La ricerca è andata male: {e}"
-
-# ── Deep investigation ─────────────────────────────────────────────────────────
 
 def _investigate(topic: str) -> str:
-    """
-    Lancia ricerche da più angolazioni diverse, poi sintetizza tutto in un
-    report strutturato usando un modello di ragionamento più potente.
-    """
-    from google.genai import types
-
-    angles = [
-        f"{topic} — panoramica e stato attuale",
-        f"{topic} — notizie e sviluppi recenti",
-        f"{topic} — dati, statistiche e pareri di esperti",
-        f"{topic} — pro, contro e controversie",
-    ]
-
-    # Le quattro angolazioni non si conoscono fra loro: nessuna ha bisogno
-    # di quello che ha trovato un'altra. In fila costavano la somma delle
-    # quattro attese; insieme costano la più lenta, che è il motivo per
-    # cui questo è il guadagno più grosso del file. `map` tiene l'ordine
-    # di `angles`, quindi il report esce composto come prima.
-    def una(angle: str) -> str:
-        try:
-            return f"### {angle}\n{_gemini_search(angle, 'alto')}"
-        except Exception as e:
-            return f"### {angle}\n[ricerca fallita: {e}]"
-
-    with ThreadPoolExecutor(max_workers=len(angles)) as pool:
-        findings = list(pool.map(una, angles))
-
-    combined = "\n\n".join(findings)
-
-    synthesis_prompt = (
-        f"Sei un analista che deve scrivere un report chiaro e ben strutturato sull'argomento "
-        f"'{topic}', basandoti SOLO sulle informazioni qui sotto (non inventare nulla di esterno). "
-        f"Organizza il report con sezioni chiare, evidenzia i punti chiave, segnala eventuali "
-        f"contraddizioni tra le fonti, e concludi con una sintesi finale in 2-3 frasi.\n\n"
-        f"MATERIALE RACCOLTO:\n{combined}"
-    )
-
+    """Quattro ricerche insieme, da angoli diversi, poi un modello le mette in ordine."""
+    scadenza = time.monotonic() + _BUDGET_S["alto"]
+    with ThreadPoolExecutor(max_workers=len(ANGOLI)) as pool:
+        trovati = list(pool.map(lambda angolo: _un_angolo(topic, angolo, scadenza), ANGOLI))
+    raccolto = "\n\n".join(f"[{angolo}]\n{testo}" for angolo, testo in zip(ANGOLI, trovati, strict=True) if testo)
+    if not raccolto:
+        raise RuntimeError("nessuna delle quattro ricerche ha trovato qualcosa")
     try:
-        client = client_genai()
-        resp = client.models.generate_content(
-            model="gemini-3.5-flash",
-            contents=synthesis_prompt,
-            config=types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(
-                    thinking_level=types.ThinkingLevel.HIGH
-                ),
-                http_options=types.HttpOptions(timeout=60_000),
-            ),
-        )
-        return _parts_text(resp).strip() or combined
-    except Exception as e:
-        print(f"[WebSearch] ⚠️ Investigation synthesis failed ({e}) — returning raw findings")
-        return combined
+        return _synthesize(f"Fai il punto su «{topic}» usando solo queste ricerche: com'e' la situazione, cosa e' "
+                           "cambiato di recente, cosa dicono i dati e gli esperti, dove le fonti non sono d'accordo; "
+                           "chiudi con due o tre frasi che riassumono.", raccolto, "alto",
+                           time.monotonic() + _BUDGET_S["alto"])
+    except Exception as e:  # noqa: BLE001 — il materiale c'e': meglio quello che niente
+        print(f"[WebSearch] ⚠️ Indagine: sintesi non riuscita ({_motivo(e)}), restano le ricerche")
+        return raccolto
 
 
-def deep_investigation(parameters: dict, response=None, player=None) -> str:
-    params = parameters or {}
-    topic = params.get("topic", "").strip()
-    if not topic:
-        return "Serve un argomento su cui indagare."
-
-    if player:
-        player.write_log(f"[Investigate] {topic}")
-
-    print(f"[WebSearch] 🕵️ deep_investigation topic={topic!r}")
-
-    try:
-        return _investigate(topic)
-    except Exception as e:
-        print(f"[WebSearch] ❌ Investigation failed: {e}")
-        return f"Indagine fallita: {e}"
+def deep_investigation(parameters: dict, player=None) -> str:
+    """Lo strumento deep_investigation: un argomento (topic), un report ragionato."""
+    argomento = str((parameters or {}).get("topic") or "").strip()
+    if not argomento:
+        return "Dimmi su cosa indagare."
+    if player is not None:
+        player.write_log(f"[Indagine] {argomento}")
+    print(f"[WebSearch] 🕵️ indagine: {argomento!r}")
+    return _investigate(argomento)

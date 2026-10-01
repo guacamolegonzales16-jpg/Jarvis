@@ -1144,19 +1144,18 @@ TOOL_DECLARATIONS = [
     {
         "name": "web_search",
         "description": (
-            "Searches the web. Use for ANY question about current facts, events, prices, "
-            "or topics — always prefer this over guessing. "
-            "Modes: 'search' (default), "
-            "'research' (deep comprehensive answer), 'price' (product cost lookup), "
-            "'compare' (side-by-side comparison of items)."
+            "Cerca sul web. Per QUALUNQUE domanda su fatti attuali, notizie, prezzi o argomenti "
+            "che non sai con certezza: meglio cercare che indovinare. Modi: 'search' (se manca), "
+            "'research' (una spiegazione lunga e approfondita), 'price' (quanto costa adesso), "
+            "'compare' (piu' cose a confronto, in 'items')."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "query":  {"type": "STRING", "description": "Search query or topic"},
+                "query":  {"type": "STRING", "description": "La domanda o l'argomento, come l'ha detto l'utente."},
                 "mode":   {"type": "STRING", "description": "search | research | price | compare"},
-                "items":  {"type": "ARRAY",  "items": {"type": "STRING"}, "description": "Items to compare (compare mode)"},
-                "aspect": {"type": "STRING", "description": "Comparison aspect: price | specs | reviews | features"},
+                "items":  {"type": "ARRAY",  "items": {"type": "STRING"}, "description": "Le cose da confrontare (per compare)."},
+                "aspect": {"type": "STRING", "description": "Su cosa confrontarle: prezzo, caratteristiche, recensioni..."},
             },
             "required": ["query"]
         }
@@ -3676,11 +3675,9 @@ class VoidLive:
                 result = await loop.run_in_executor(None, lambda: youtube(args, player=self.ui))
 
             elif name == "deep_investigation":
-                r = await loop.run_in_executor(None, lambda: deep_investigation(parameters=args, player=self.ui))
-                r = _strip_sources(r) if r else r
-                result = r or "Indagine non riuscita."
-                if r and not r.startswith("Indagine fallita"):
-                    self.ui.show_content(f"INVESTIGATE — {args.get('topic','')[:40]}", r)
+                result = _strip_sources(await loop.run_in_executor(None, lambda: deep_investigation(parameters=args, player=self.ui)))
+                if not result.startswith("Dimmi su cosa"):
+                    self.ui.show_content(f"INDAGINE — {args.get('topic', '')[:40]}", result)
 
             elif (name in ("screen_process", "homework_help")
                   and _e_solo_richiamo(self._ascoltato_ora)):
@@ -3887,16 +3884,12 @@ class VoidLive:
                 result = r or "Fatto."
 
             elif name == "web_search":
-                r = await loop.run_in_executor(None, lambda: web_search_action(parameters=args, player=self.ui))
-                result = r or "Done."
-                # Mirror results to the on-screen content panel
-                _mode = args.get("mode", "search")
-                if r and not r.startswith("No results") and not r.startswith("Search failed"):
-                    _query = args.get("query") or ", ".join(args.get("items", []))
-                    # Il titolo è la domanda: il riquadro deve leggersi
-                    # come la spiegazione di quello che si è chiesto.
-                    _label = _query[:46] if _query else _mode.upper()
-                    self.ui.show_content(_label, r)
+                result = await loop.run_in_executor(None, lambda: web_search_action(parameters=args, player=self.ui))
+                # La risposta anche nel riquadro dei contenuti, col titolo della
+                # domanda: deve leggersi come la spiegazione di quello che si e' chiesto.
+                if not result.startswith("Non mi hai detto"):
+                    titolo = args.get("query") or ", ".join(args.get("items") or []) or "RICERCA"
+                    self.ui.show_content(titolo[:46], result)
             elif name == "allegati":
                 result = await loop.run_in_executor(None, lambda: allegati.strumento(args))
 

@@ -20,7 +20,7 @@ assicura_utf8()
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from actions.web_search import _format_ddg, _strip_sources  # noqa: E402
+from actions.web_search import _strip_sources, testo_dei_risultati  # noqa: E402
 
 ok = fail = 0
 
@@ -86,14 +86,14 @@ check("solo un link diventa vuoto", _strip_sources("https://solo-link.it") == ""
 t = _strip_sources("Testo senza nulla da togliere.")
 check("un testo pulito non viene toccato", t == "Testo senza nulla da togliere.", t)
 
-print("--- 7. _format_ddg non mette più gli indirizzi ---")
+print("--- 7. gli estratti di DuckDuckGo senza indirizzi ---")
 risultati = [
     {"title": "Guida al litio", "snippet": "Il litio è un metallo leggero.",
      "url": "https://esempio.it/litio"},
     {"title": "Estrazione", "snippet": "Avviene per evaporazione.",
      "url": "https://altro.com/estrazione"},
 ]
-t = _format_ddg("litio", risultati)
+t = testo_dei_risultati(risultati)
 check("nessun 'Source:'", "Source" not in t, t[:80])
 check("nessun indirizzo", "http" not in t, t[:80])
 check("i titoli restano", "Guida al litio" in t and "Estrazione" in t)
@@ -114,12 +114,16 @@ check("c'e' un ripiego se la quota finisce", len(W.SEARCH_MODELS) >= 2,
       str(W.SEARCH_MODELS))
 
 print("--- 9. tutte le modalità passano dal ripulitore ---")
-i = src.find("def web_search(")
-corpo = src[i:]
-for modo in ("_compare(items, aspect)", "_research(query)", "_price(query)",
-             "_search(query)"):
-    check(f"{modo.split('(')[0]} ripulita",
-          f"_strip_sources({modo})" in corpo)
+_vero_ripiego = W._con_ripiego
+W._con_ripiego = lambda *a, **k: "Il litio costa poco [1].\nFonti:\n- https://esempio.it"  # type: ignore[assignment]
+try:
+    for par in ({"query": "litio"}, {"query": "litio", "mode": "research"}, {"query": "litio", "mode": "price"},
+                {"query": "litio", "items": ["litio", "sodio"]}):
+        r = W.web_search(par)
+        check(f"{par.get('mode') or ('compare' if 'items' in par else 'search')} ripulita",
+              "http" not in r and "Fonti" not in r and "[1]" not in r and "litio costa poco" in r, r)
+finally:
+    W._con_ripiego = _vero_ripiego  # type: ignore[assignment]
 
 print("--- 9b. la ricerca: qualita e ripieghi ---")
 check("il primo modello e un Pro", "pro" in W.SEARCH_MODELS[0].lower(),
