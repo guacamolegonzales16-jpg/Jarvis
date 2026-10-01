@@ -339,7 +339,7 @@ print("--- la canzone giusta, o niente ---")
 # questa": premerlo quando e' stato chiesto un titolo e' la risposta
 # sbagliata, e sembra che V.O.I.D. non abbia capito.
 
-import actions.pc_control as PC  # noqa: E402
+import actions.comandi_rapidi as PC  # noqa: E402
 
 _vero_apri = S._apri_uri
 _vero_linked = S.is_linked

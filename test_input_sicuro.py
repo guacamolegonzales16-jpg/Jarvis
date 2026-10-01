@@ -37,7 +37,7 @@ from pathlib import Path
 
 import actions.comandi_pc as C
 import actions.input_sicuro as S
-import actions.pc_control as P
+import actions.comandi_rapidi as P
 from core import conferma
 from core.console import assicura_utf8
 

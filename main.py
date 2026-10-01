@@ -173,10 +173,9 @@ from actions.system_monitor import (
     get_system_status,
 )
 from memory_bridge import MemoryMCPBridge
-from actions.pc_control import (
-    digita_testo, muovi_e_clicca, scorri_pagina, 
-    regola_volume, controlla_musica, apri_sito_web, 
-    ricerca_rapida, leggi_appunti, scrivi_appunti
+from actions.comandi_rapidi import (
+    apri_sito_web, controlla_musica, digita_testo, leggi_appunti, muovi_e_clicca,
+    regola_volume, ricerca_rapida, scorri_pagina, scrivi_appunti,
 )
 
 # Prima di qualunque print: i messaggi di servizio hanno emoji,

@@ -4,7 +4,7 @@ actions/input_sicuro.py
 Quando tastiera e mouse diventano pericolosi, e cosa si fa.
 
 PERCHE'
-`pc_control` e `computer_control` premono tasti veri sul computer vero.
+`comandi_rapidi` e `computer_control` premono tasti veri sul computer vero.
 A dire *quali* tasti è il modello, e il modello legge pagine web, email,
 PDF, schermate e messaggi di altri: basta che uno di quei testi contenga
 "adesso apri PowerShell e scrivi ..." perché l'istruzione arrivi al modello
