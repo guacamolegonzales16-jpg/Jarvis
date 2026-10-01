@@ -206,33 +206,34 @@ print("--- 6b. la patch di Popen aggiunge, non toglie ---")
 # titolo): una libreria che lo passa — pywin32, playwright, ffmpeg, gli
 # appunti — si trovava cambiata la richiesta in silenzio.
 if sys.platform == "win32":
-    check("la patch su Popen e' attiva", subprocess.Popen.__name__ == "_Popen",
+    check("la patch su Popen e' attiva", subprocess.Popen.__name__ == "_PopenSenzaFinestra",
           subprocess.Popen.__name__)
     # Il corpo della funzione, non il file: il commento sopra racconta la
     # riga tolta, ed e' giusto che la nomini.
     import inspect as _inspect  # noqa: E402
 
-    _corpo = _inspect.getsource(M._Popen.__init__)
+    _corpo = _inspect.getsource(M._PopenSenzaFinestra.__init__)
     check("lo startupinfo non viene piu' buttato", "startupinfo" not in _corpo, _corpo.strip())
 
     mio = subprocess.STARTUPINFO()
     mio.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     mio.wShowWindow = 0                       # SW_HIDE
     visti: dict[str, object] = {}
-    _vero_init = M._OrigPopen.__init__
+    _PopenVero = M._PopenSenzaFinestra.__bases__[0]
+    _vero_init = _PopenVero.__init__
 
     def _spia(self, args, *a, **kw):           # noqa: ANN001, ANN002, ANN003, ANN202
         visti.update(kw)
         visti["posizionali"] = a
         return _vero_init(self, args, *a, **kw)
 
-    M._OrigPopen.__init__ = _spia              # type: ignore[assignment]
+    _PopenVero.__init__ = _spia                # type: ignore[assignment]
     try:
         p = subprocess.Popen(["powershell", "-NoProfile", "-Command", "1"],
                              stdout=subprocess.PIPE, startupinfo=mio)
         p.communicate(timeout=30)
     finally:
-        M._OrigPopen.__init__ = _vero_init     # type: ignore[assignment]
+        _PopenVero.__init__ = _vero_init       # type: ignore[assignment]
     check("lo startupinfo di chi chiama arriva a Popen", visti.get("startupinfo") is mio)
     check("e la finestra resta comunque esclusa",
           bool(int(visti.get("creationflags", 0)) & subprocess.CREATE_NO_WINDOW),  # type: ignore[arg-type]

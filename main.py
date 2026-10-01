@@ -1,5 +1,5 @@
-import platform as _platform
 import subprocess as _subprocess
+import sys as _sys
 
 # ── Nessuna finestra di terminale, mai ───────────────────────────────────────
 # Si patcha Popen invece di mettere un flag in ogni file: le chiamate sono
@@ -25,17 +25,15 @@ import subprocess as _subprocess
 # CREATE_NO_WINDOW invece resta forzato anche contro la volonta' del
 # chiamante: quella e' la decisione del progetto (zero finestre), non una
 # distrazione.
-if _platform.system() == "Windows":
-    _OrigPopen = _subprocess.Popen
+if _sys.platform == "win32":
+    class _PopenSenzaFinestra(_subprocess.Popen):
+        """Popen con CREATE_NO_WINDOW sempre acceso, e tutto il resto com'e' arrivato."""
 
-    class _Popen(_OrigPopen):
-        def __init__(self, args, *a, **kw):
-            kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
-            super().__init__(args, *a, **kw)
+        def __init__(self, args, *altri, **opzioni):
+            opzioni["creationflags"] = opzioni.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
+            super().__init__(args, *altri, **opzioni)
 
-    _subprocess.Popen = _Popen
-
-# ─────────────────────────────────────────────────────────────────────────────
+    _subprocess.Popen = _PopenSenzaFinestra  # type: ignore[misc]
 
 # ── Nessun comando puo' restare appeso per sempre ────────────────────────────
 # V.O.I.D. lancia comandi di sistema per quasi tutto: volume, wifi,
@@ -79,7 +77,6 @@ except Exception:
 # e ogni print spariva. Qui, prima di ogni altro import, cosi' anche un guasto
 # all'avvio lascia la sua traccia in logs/void.log (vedi core/console.py).
 try:
-    import sys as _sys
     from pathlib import Path as _Path
 
     from core.console import registro_se_senza_console as _registro_su_file
@@ -116,9 +113,7 @@ from core.ascolto_continuo import SentinellaVoce, rms
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import ATTESA_DOPO_RICHIAMO_S, AutoGain, PreRoll, inizio_comando
 from ui import VoidUI
-from memory.memory_manager import (
-    load_memory, update_memory, format_memory_for_prompt,
-)
+from memory.memory_manager import format_memory_for_prompt, load_memory, update_memory
 
 from actions.elabora_file      import file_processor
 from actions.voli              import cerca_voli
@@ -182,26 +177,22 @@ from actions.comandi_rapidi import (
 # e su un'uscita rediretta basterebbero a far cadere tutto.
 assicura_utf8()
 
-def get_base_dir():
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent
-
-
-BASE_DIR        = get_base_dir()
-API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
-PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
+# La cartella di V.O.I.D.: quella di main.py, o dell'eseguibile se e' impacchettato.
+RADICE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+FILE_PROMPT = RADICE / "core" / "prompt.txt"
 # I nomi di Spotify dell'ultima volta: la prima connessione parte con questi
 # invece di aspettare la rete (vedi _vocabulary_hint).
-NOMI_SPOTIFY_PATH = BASE_DIR / ".cache" / "nomi_spotify.json"
+NOMI_SPOTIFY_PATH = RADICE / ".cache" / "nomi_spotify.json"
 # Dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il turno
 # subito dopo una tool_call e risponde in un turno nuovo: vedi
 # _turno_fermo_sul_tool in _receive_audio. Anche le immagini dello schermo
 # e della webcam le guarda questa sessione (actions/cattura.py scatta e basta).
 LIVE_MODEL = "gemini-3.8-live"
-CHANNELS            = 1
-SEND_SAMPLE_RATE    = 16000
-RECEIVE_SAMPLE_RATE = 24000
+# Il formato dell'audio della Live API: mono, PCM 16 bit, 16 kHz verso
+# Gemini e 24 kHz dalla sua voce.
+CANALI = 1
+HZ_MICROFONO = 16000
+HZ_VOCE = 24000
 # Quanto audio si raccoglie prima di mandarlo. E' latenza pura: finche'
 # il blocco non e' pieno, quello che hai detto non e' ancora partito.
 # 512 campioni a 16 kHz sono 32 millisecondi invece di 64.
@@ -291,10 +282,10 @@ CONTESTO_MASSIMO_TOKEN = int(_regolazione("contesto_massimo_token", 48_000))
 CONTESTO_DOPO_TOKEN = int(_regolazione("contesto_dopo_token", 32_000))
 
 
-def _get_api_key() -> str:
-    # Da config: la chiave sta in .env (config.SEGRETI) e il JSON da solo
-    # non la contiene piu'.
+def chiave_gemini() -> str:
+    """La chiave dell'API di Gemini, da .env attraverso config (il JSON non la contiene piu')."""
     from config import get_config
+
     return get_config()["gemini_api_key"]
 
 
@@ -314,15 +305,13 @@ def _debug_drop_seconds() -> float:
         return 0.0
 
 
-def _load_system_prompt() -> str:
+def prompt_di_sistema() -> str:
+    """core/prompt.txt. Se manca (un'installazione a meta'), due righe che bastano a non restare muti."""
     try:
-        return PROMPT_PATH.read_text(encoding="utf-8")
-    except Exception:
-        return (
-            "You are V.O.I.D., the user's personal AI assistant. "
-            "Be concise, direct, and always use the provided tools to complete tasks. "
-            "Never simulate or guess results — always call the appropriate tool."
-        )
+        return FILE_PROMPT.read_text(encoding="utf-8")
+    except OSError:
+        return ("Sei V.O.I.D., l'assistente vocale dell'utente. Rispondi in italiano, breve e diretto, e per "
+                "fare le cose usa gli strumenti: non inventare mai un risultato.")
 
 
 def _nomi_spotify_salvati() -> list[str]:
@@ -405,7 +394,8 @@ def _secondi(durata: str | None, predefinito: float = 30.0) -> float:
     return float(trovato.group(1)) if trovato else predefinito
 
 
-_CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
+# I gettoni di controllo che a volte la trascrizione lascia nel testo ("<ctrl46>").
+_GETTONI_DI_CONTROLLO = re.compile(r"<ctrl\d+>", re.IGNORECASE)
 # Il segnaposto che la trascrizione scrive per un turno muto: "<no speech>{pause}".
 # Arriva quando il modello, avuta la risposta di uno strumento, non ha niente da
 # aggiungere (vedi _con_gia_detto): senza toglierlo, nell'HUD e nel diario
@@ -413,11 +403,11 @@ _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
 _SEGNAPOSTO_RE = re.compile(r"<\s*no[ _]speech\s*>|\{\s*pause\s*\}", re.IGNORECASE)
 
 
-def _clean_transcript(text: str) -> str:
-    text = _CTRL_RE.sub("", text)
-    text = _SEGNAPOSTO_RE.sub("", text)
-    text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
-    return text.strip()
+def ripulisci_trascrizione(testo: str) -> str:
+    """La trascrizione senza gettoni di controllo, segnaposti dei turni muti e caratteri invisibili."""
+    for sporco in (_GETTONI_DI_CONTROLLO, _SEGNAPOSTO_RE, re.compile(r"[\x00-\x08\x0b-\x1f]")):
+        testo = sporco.sub("", testo)
+    return testo.strip()
 
 
 # Un turno fatto solo del richiamo non e' una richiesta. Succede quando
@@ -2380,7 +2370,7 @@ class VoidLive:
 
         # Il richiamo si riconosce a parola finita: senza un pre-rullo, chi
         # dice "ok void" e prosegue senza pause perde le prime parole.
-        self._preroll = PreRoll(SEND_SAMPLE_RATE, block_samples=CHUNK_SIZE)
+        self._preroll = PreRoll(HZ_MICROFONO, block_samples=CHUNK_SIZE)
         # Dopo un richiamo, fino a quando si aspetta prima di decidere da
         # dove comincia il comando (vedi _consegna_recupero). Zero: non si
         # sta aspettando niente.
@@ -2427,7 +2417,7 @@ class VoidLive:
         l'abbia chiamato.
         """
         try:
-            self._wake = WakeWordDetector(SEND_SAMPLE_RATE)
+            self._wake = WakeWordDetector(HZ_MICROFONO)
             print("[VOID] 👂 Richiamo vocale attivo: di' \"ok void\"")
         except WakeWordUnavailable as e:
             print(f"[VOID] ⚠️  Richiamo vocale non disponibile: {e}")
@@ -2852,7 +2842,7 @@ class VoidLive:
         for blocco in recuperati:
             self._enqueue_audio({
                 "data": blocco,
-                "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+                "mime_type": f"audio/pcm;rate={HZ_MICROFONO}",
             })
 
     def _avviso_giochi(self, testo: str) -> None:
@@ -2960,7 +2950,7 @@ class VoidLive:
 
         memory     = load_memory()
         mem_str    = format_memory_for_prompt(memory)
-        sys_prompt = _load_system_prompt()
+        sys_prompt = prompt_di_sistema()
 
         now      = datetime.now()
         time_str = now.strftime("%A, %B %d, %Y — %I:%M %p")
@@ -4415,7 +4405,7 @@ class VoidLive:
         for _, pcm in blocchi[da:]:
             loop.call_soon_threadsafe(self._enqueue_audio, {
                 "data": pcm,
-                "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}",
+                "mime_type": f"audio/pcm;rate={HZ_MICROFONO}",
             })
         print(f"[VOID] 👂 Recuperati {len(blocchi) - da} blocchi dal richiamo")
 
@@ -4579,7 +4569,7 @@ class VoidLive:
             loop.call_soon_threadsafe(
                 self._enqueue_audio,
                 {"data": udito,
-                 "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}"}
+                 "mime_type": f"audio/pcm;rate={HZ_MICROFONO}"}
             )
                 
         pausa = 1.0
@@ -4587,8 +4577,8 @@ class VoidLive:
         while True:
             try:
                 with sd.InputStream(
-                    samplerate=SEND_SAMPLE_RATE,
-                    channels=CHANNELS,
+                    samplerate=HZ_MICROFONO,
+                    channels=CANALI,
                     dtype="int16",
                     blocksize=CHUNK_SIZE,
                     latency="low",
@@ -4654,7 +4644,7 @@ class VoidLive:
 
                         if sc.output_transcription and sc.output_transcription.text:
                             self._domanda_da = 0.0
-                            txt = _clean_transcript(sc.output_transcription.text)
+                            txt = ripulisci_trascrizione(sc.output_transcription.text)
                             if txt and txt != (out_buf[-1] if out_buf else ""):
                                 out_buf.append(txt)
                                 # L'utente l'ha sentito: i tool in corso lo
@@ -4663,7 +4653,7 @@ class VoidLive:
                                     detto.append(txt)
 
                         if sc.input_transcription and sc.input_transcription.text:
-                            txt = _clean_transcript(sc.input_transcription.text)
+                            txt = ripulisci_trascrizione(sc.input_transcription.text)
                             if txt:
                                 # Questo e' l'UNICO punto in cui una conferma
                                 # puo' nascere dalla voce: input_transcription
@@ -4930,8 +4920,8 @@ class VoidLive:
         # ne accetta 85 (e arriverebbe a 43, ma un buffer di un solo
         # blocco non perdona il minimo ritardo e si sentirebbe crepitare).
         stream = sd.RawOutputStream(
-            samplerate=RECEIVE_SAMPLE_RATE,
-            channels=CHANNELS,
+            samplerate=HZ_VOCE,
+            channels=CANALI,
             dtype="int16",
             blocksize=CHUNK_SIZE,
             latency=LATENZA_USCITA_S,
@@ -5170,7 +5160,7 @@ class VoidLive:
                 try:
                     self.out_queue.put_nowait({
                         "data": chunk,
-                        "mime_type": f"audio/pcm;rate={SEND_SAMPLE_RATE}"
+                        "mime_type": f"audio/pcm;rate={HZ_MICROFONO}"
                     })
                 except asyncio.QueueFull:
                     pass
@@ -5418,7 +5408,7 @@ class VoidLive:
 
                 # Fresh client on every reconnect — avoids stale HTTP session state
                 client = genai.Client(
-                    api_key=_get_api_key(),
+                    api_key=chiave_gemini(),
                 )
 
                 async with client.aio.live.connect(

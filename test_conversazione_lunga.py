@@ -149,7 +149,7 @@ def nuovo_void() -> Any:
     v._armed_until = 0.0
     v._scambio_aperto = False
     v._recupero_fino = 0.0
-    v._preroll = M.PreRoll(M.SEND_SAMPLE_RATE, block_samples=M.CHUNK_SIZE)
+    v._preroll = M.PreRoll(M.HZ_MICROFONO, block_samples=M.CHUNK_SIZE)
     v._interrupted = False
     v._turno_in_corso = False
     v._attesa_fino = 0.0
@@ -1061,7 +1061,7 @@ lunga = M._gia_detto(["parola"] * 400)
 check("una nota lunga si accorcia", len(lunga) < M.GIA_DETTO_MASSIMO + 250, f"({len(lunga)} caratteri)")
 
 check("il segnaposto di un turno muto non e' una frase",
-      M._clean_transcript("<no speech>{pause}") == "" and M._clean_transcript("Fatto.<ctrl46>") == "Fatto.")
+      M.ripulisci_trascrizione("<no speech>{pause}") == "" and M.ripulisci_trascrizione("Fatto.<ctrl46>") == "Fatto.")
 
 
 async def _turno_muto() -> tuple[list[str], bool]:

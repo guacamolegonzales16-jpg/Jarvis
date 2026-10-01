@@ -314,11 +314,11 @@ try:
             latenza = latenza[0]
         return float(latenza) * 1000
 
-    blocco = 1000 * M2.CHUNK_SIZE / M2.SEND_SAMPLE_RATE
+    blocco = 1000 * M2.CHUNK_SIZE / M2.HZ_MICROFONO
     riporta(BENE if blocco <= 32 else ATTENZIONE,
             "blocco del microfono", f"{blocco:.0f} ms")
 
-    u = sd2.RawOutputStream(samplerate=M2.RECEIVE_SAMPLE_RATE, channels=1,
+    u = sd2.RawOutputStream(samplerate=M2.HZ_VOCE, channels=1,
                             dtype="int16", blocksize=M2.CHUNK_SIZE,
                             latency=M2.LATENZA_USCITA_S)
     u.start()
@@ -328,7 +328,7 @@ try:
     riporta(BENE if lat_u <= 100 else ATTENZIONE,
             "buffer d'uscita", f"{lat_u:.0f} ms (senza chiederlo erano 213)")
 
-    i = sd2.InputStream(samplerate=M2.SEND_SAMPLE_RATE, channels=1,
+    i = sd2.InputStream(samplerate=M2.HZ_MICROFONO, channels=1,
                         dtype="int16", blocksize=M2.CHUNK_SIZE, latency="low")
     i.start()
     lat_i = _ms(i.latency)

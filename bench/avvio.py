@@ -109,7 +109,7 @@ def figlio(con_rete: bool) -> None:
             t1 = fase("build_config", t1)
             tempi["prompt_caratteri"] = len(str(config.system_instruction or ""))
             if con_rete:
-                client = M.genai.Client(api_key=M._get_api_key())
+                client = M.genai.Client(api_key=M.chiave_gemini())
                 async with client.aio.live.connect(model=M.LIVE_MODEL, config=config):
                     fase("connessione_live", t1)
             await void._memory_bridge.stop()

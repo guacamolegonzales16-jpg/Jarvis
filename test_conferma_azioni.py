@@ -495,7 +495,7 @@ def void_in_ascolto(sessione: Any) -> Any:
     w._armed_until = time.monotonic() + 60
     w._scambio_aperto = True
     w._recupero_fino = 0.0
-    w._preroll = M.PreRoll(M.SEND_SAMPLE_RATE, block_samples=M.CHUNK_SIZE)
+    w._preroll = M.PreRoll(M.HZ_MICROFONO, block_samples=M.CHUNK_SIZE)
     w._interrupted = False
     w._turno_in_corso = False
     w._attesa_fino = 0.0

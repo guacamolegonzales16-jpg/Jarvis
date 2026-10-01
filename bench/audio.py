@@ -38,7 +38,7 @@ import sounddevice as sd
 
 from _comune import riassunto, salva, stampa_tabella
 
-SR_IN, SR_OUT = 16000, 24000          # come SEND/RECEIVE_SAMPLE_RATE di main.py
+SR_IN, SR_OUT = 16000, 24000          # come SEND/HZ_VOCE di main.py
 BLOCCO = 512                          # come CHUNK_SIZE
 LATENZA_USCITA = 0.05                 # come LATENZA_USCITA_S
 

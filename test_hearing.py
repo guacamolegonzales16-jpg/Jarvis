@@ -354,7 +354,7 @@ from pathlib import Path as _P  # noqa: E402
 
 _sorgente = _P("main.py").read_text(encoding="utf-8")
 
-blocco_ms = 1000 * M.CHUNK_SIZE / M.SEND_SAMPLE_RATE
+blocco_ms = 1000 * M.CHUNK_SIZE / M.HZ_MICROFONO
 check("il blocco del microfono è corto", blocco_ms <= 32,
       f"({blocco_ms:.0f} ms, era 64)")
 check("ed è una potenza di due", M.CHUNK_SIZE in (256, 512, 1024))

@@ -297,7 +297,7 @@ class Banco:
 def descrivi(turni: list[dict[str, Any]]) -> tuple[int, bool]:
     # Con la voce: parole trascritte, o audio che si sente (un turno muto arriva con
     # "<no speech>" o "..." e un secondo di silenzio).
-    parlati = [t for t in turni if re.search(r"\w", M._clean_transcript(t["testo"]))
+    parlati = [t for t in turni if re.search(r"\w", M.ripulisci_trascrizione(t["testo"]))
                or t.get("picco_db", -99) > -40]
     for t in turni:
         segni = []
@@ -331,7 +331,7 @@ async def main() -> int:
 
     esiti: list[tuple[str, int, bool, bool]] = []
     libro: list[bool] = []
-    client = genai.Client(api_key=M._get_api_key())
+    client = genai.Client(api_key=M.chiave_gemini())
     for giro in range(a.giri):
         # Una connessione per giro: nella stessa sessione il modello non richiama un compito
         # gia' avviato ("ci sto gia' lavorando"), e il giro non misurerebbe niente.

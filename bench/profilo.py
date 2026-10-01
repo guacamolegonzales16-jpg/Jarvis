@@ -84,8 +84,8 @@ def main() -> int:
         pcm = nastro_microfono()
         blocchi = [pcm[i:i + M.CHUNK_SIZE].tobytes()
                    for i in range(0, len(pcm) - M.CHUNK_SIZE, M.CHUNK_SIZE)]
-        gain, preroll = AutoGain(), PreRoll(M.SEND_SAMPLE_RATE, block_samples=M.CHUNK_SIZE)
-        wake = WakeWordDetector(M.SEND_SAMPLE_RATE)
+        gain, preroll = AutoGain(), PreRoll(M.HZ_MICROFONO, block_samples=M.CHUNK_SIZE)
+        wake = WakeWordDetector(M.HZ_MICROFONO)
         it = iter(blocchi)
 
         def blocco_mic() -> None:
@@ -96,7 +96,7 @@ def main() -> int:
             wake.feed(udito, now=t)
 
         tempi, top = cronometra(blocco_mic, len(blocchi))
-        budget = M.CHUNK_SIZE / M.SEND_SAMPLE_RATE * 1000
+        budget = M.CHUNK_SIZE / M.HZ_MICROFONO * 1000
         risultati["microfono_per_blocco_ms"] = {**riassunto(tempi, 3), "p99": round(sorted(tempi)[int(len(tempi) * 0.99)], 3),
                                                 "budget_ms": budget,
                                                 "cpu_percento_un_core": round(sum(tempi) / (len(tempi) * budget) * 100, 1)}

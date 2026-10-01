@@ -169,7 +169,7 @@ async def main() -> int:
     chiamate: list[str] = []
     risposte: list[dict] = []
     try:
-        client = genai.Client(api_key=M._get_api_key())
+        client = genai.Client(api_key=M.chiave_gemini())
         async with client.aio.live.connect(model=M.LIVE_MODEL, config=config) as sessione:
             print(f"--- connessa a {M.LIVE_MODEL} ---")
 
