@@ -136,7 +136,7 @@ def _attesa_ms(giudizio: str | None, scadenza: float | None) -> int:
 #
 # "medio" per la ricerca normale, "alto" per l'approfondita — deciso il
 # 2026-09-17 con Alberto. Chi vuole riportare la ricerca a voce com'era
-# prima cambia una riga in `_search`: da "medio" a "alto".
+# prima cambia una riga in `_domanda`: da "medio" a "alto".
 _GIUDIZIO = {"basso": "LOW", "medio": "MEDIUM", "alto": "HIGH"}
 
 
@@ -413,7 +413,7 @@ def testo_dei_risultati(risultati: list[dict]) -> str:
     return "\n\n".join(pezzi)
 
 
-# ── Modes ──────────────────────────────────────────────────────────────────────
+# ── I modi della ricerca ──────────────────────────────────────────────────────
 
 def _ripiego_pronto(question: str, quanti: int) -> Callable[..., str]:
     """Avvia DuckDuckGo adesso e restituisce come chiederne il risultato.
@@ -487,26 +487,26 @@ def _con_ripiego(domanda: str, per_ddg: str, giudizio: str, quanti: int) -> str:
         return materiale
 
 
-def _search(query: str) -> str:
+def _domanda(query: str) -> str:
     """La domanda normale, a voce: ragionamento medio, trenta secondi al massimo."""
     return _con_ripiego(query, query, "medio", 8)
 
 
-def _research(query: str) -> str:
+def _approfondita(query: str) -> str:
     """'research': la spiegazione lunga, con piu' estratti di riserva e piu' tempo."""
     return _con_ripiego(f"Spiega a fondo: {query}. Da dove nasce, come funziona davvero, a che punto e' "
                         "oggi, con i numeri che si conoscono, le questioni ancora aperte e gli equivoci piu' "
                         "comuni.", query, "alto", 12)
 
 
-def _price(query: str) -> str:
+def _prezzo(query: str) -> str:
     """'price': quanto costa adesso, in euro."""
     return _con_ripiego(f"Quanto costa oggi {query}? Prezzi attuali in euro nei negozi italiani e online, "
                         "le differenze fra venditori e fra versioni, e se e' un buon momento per comprarlo.",
                         f"{query} prezzo", "medio", 8)
 
 
-def _compare(items: list[str], aspect: str) -> str:
+def _confronto(items: list[str], aspect: str) -> str:
     """'compare': le cose una accanto all'altra, sull'aspetto chiesto."""
     nomi = ", ".join(items[:-1]) + f" e {items[-1]}" if len(items) > 1 else items[0]
     riguardo = "" if aspect == "general" else f" per quanto riguarda {aspect}"
@@ -532,9 +532,9 @@ def web_search(parameters: dict, player=None) -> str:
         player.write_log(f"[Ricerca:{modo}] {domanda or ', '.join(cose)}")
     print(f"[WebSearch] 🔍 {modo}: {domanda or cose}")
     if modo == "compare":
-        risposta = _compare(cose, aspetto)
+        risposta = _confronto(cose, aspetto)
     else:
-        risposta = {"research": _research, "price": _price}.get(modo, _search)(domanda)
+        risposta = {"research": _approfondita, "price": _prezzo}.get(modo, _domanda)(domanda)
     return _strip_sources(risposta)
 
 
@@ -560,7 +560,7 @@ def _un_angolo(argomento: str, angolo: str, scadenza: float) -> str:
             return ""
 
 
-def _investigate(topic: str) -> str:
+def _indaga(topic: str) -> str:
     """Quattro ricerche insieme, da angoli diversi, poi un modello le mette in ordine."""
     scadenza = time.monotonic() + _BUDGET_S["alto"]
     with ThreadPoolExecutor(max_workers=len(ANGOLI)) as pool:
@@ -586,4 +586,4 @@ def deep_investigation(parameters: dict, player=None) -> str:
     if player is not None:
         player.write_log(f"[Indagine] {argomento}")
     print(f"[WebSearch] 🕵️ indagine: {argomento!r}")
-    return _investigate(argomento)
+    return _indaga(argomento)

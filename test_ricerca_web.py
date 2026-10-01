@@ -132,28 +132,28 @@ W.cerca_su_ddg = ddg_finto  # type: ignore[assignment]
 
 print("--- 2. i gradini ---")
 azzera()
-check("Gemini risponde: la sua risposta", W._search("come funziona una batteria al litio") == "risposta di Gemini")
+check("Gemini risponde: la sua risposta", W._domanda("come funziona una batteria al litio") == "risposta di Gemini")
 check("con il ragionamento medio", chieste == [("come funziona una batteria al litio", "medio")], str(chieste))
 check("e la sintesi non serve", sintesi == [])
 time.sleep(0.05)
 check("DuckDuckGo e' partito lo stesso, con le parole chiave", len(ddg) == 1 and ddg[0][0] == "batteria litio" and ddg[0][1] == 8,
       str(ddg))
 azzera(gemini=RuntimeError("429 RESOURCE_EXHAUSTED"))
-r = W._search("come funziona il litio")
+r = W._domanda("come funziona il litio")
 check("Gemini cade: gli estratti riscritti", r == "spiegazione dagli estratti", r)
 check("dagli estratti di DuckDuckGo", len(sintesi) == 1 and sintesi[0][1] == "Titolo. estratto"
       and sintesi[0][2] == "medio", str(sintesi))
 azzera(gemini=RuntimeError("503"), sintesi=RuntimeError("503"))
-check("cade anche la sintesi: gli estratti", W._search("litio") == "Titolo. estratto")
+check("cade anche la sintesi: gli estratti", W._domanda("litio") == "Titolo. estratto")
 azzera(gemini=RuntimeError("503"), ddg=[])
 try:
-    W._search("litio")
+    W._domanda("litio")
     check("niente di niente: un errore", False)
 except RuntimeError as e:
     check("niente di niente: un errore", "non ha trovato niente" in str(e), str(e))
 azzera(gemini=RuntimeError("503"), ddg=ConnectionError("rete giu'"))
 try:
-    W._search("litio")
+    W._domanda("litio")
     check("DuckDuckGo irraggiungibile: il suo errore", False)
 except ConnectionError:
     check("DuckDuckGo irraggiungibile: il suo errore", True)
@@ -169,7 +169,7 @@ def gemini_lento(domanda: str, giudizio: str | None = None, scadenza: float | No
 
 azzera()
 W._gemini_search = gemini_lento  # type: ignore[assignment]
-W._search("batteria allo stato solido")
+W._domanda("batteria allo stato solido")
 W._gemini_search = gemini_finto  # type: ignore[assignment]
 check("DuckDuckGo parte insieme a Gemini, non dopo", ddg and partenze and ddg[0][2] - partenze[0] < 0.2,
       f"{(ddg[0][2] - partenze[0]) if ddg and partenze else '?'}")

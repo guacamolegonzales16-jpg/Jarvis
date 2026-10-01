@@ -247,7 +247,7 @@ async def prova_investigazione() -> None:
     class ClientFinto:
         """Regge il posto del client vero: la sintesi finale non e' quello
         che si sta misurando, e senza rete fallirebbe. Si fa fallire
-        subito e apposta, cosi' `_investigate` restituisce il materiale
+        subito e apposta, cosi' `_indaga` restituisce il materiale
         grezzo senza uscire."""
 
         def __init__(self) -> None:
@@ -262,7 +262,7 @@ async def prova_investigazione() -> None:
     try:
         with zitto():
             inizio = time.perf_counter()
-            W._investigate("argomento di prova")
+            W._indaga("argomento di prova")
             durata = time.perf_counter() - inizio
     finally:
         W._gemini_search = vera_ricerca  # type: ignore[assignment]
