@@ -95,7 +95,7 @@ async def main() -> int:
                   righe[0] if righe else "(non trovato)")
 
             r = await client.call_tool("memory_delete", {"key": CHIAVE, "category": CATEGORIA})
-            check("memory_delete lo cancella", "Cancellati 1" in r.data, repr(r.data))
+            check("memory_delete lo cancella", "Cancellato 1" in r.data, repr(r.data))
         finally:
             # Anche se un controllo sopra e' saltato: il ricordo di prova
             # non deve restare nel database vero.

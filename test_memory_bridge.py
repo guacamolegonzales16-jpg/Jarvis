@@ -252,7 +252,7 @@ async def main() -> int:
     check("memory_get legge la chiave", "attivo" in _result(r))
 
     r = await call_tool("memory_delete", {"key": "bridge_smoke", "category": TEST_CATEGORY})
-    check("memory_delete cancella", "Cancellati 1" in _result(r))
+    check("memory_delete cancella", "Cancellato 1" in _result(r))
 
     r = await call_tool("memory_get", {"key": "bridge_smoke", "category": TEST_CATEGORY})
     check("dopo delete il ricordo non c'e' piu", "Nessun ricordo" in _result(r))
@@ -283,7 +283,7 @@ async def main() -> int:
                        r'\| \d+ ms \| ok', riga) is not None, riga)
 
     import memory_mcp_server
-    db = memory_mcp_server.db
+    db = memory_mcp_server._magazzino()
     thread_del_tool: list[str] = []
     cerca_vero = db.search
 

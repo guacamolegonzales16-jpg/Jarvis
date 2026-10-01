@@ -1,108 +1,97 @@
 """
 memory_mcp_server.py
----------------------
-Espone MemoryDB (memory_db.py) come server MCP, con 4 tool:
-memory_set, memory_get, memory_search, memory_delete.
+--------------------
+I quattro strumenti della memoria come server MCP: memory_set,
+memory_get, memory_search, memory_delete, sopra il magazzino di
+memory_db.py.
 
-Uso diretto (per debug/test rapido, o per collegarlo a Claude Desktop
-mettendolo nel suo mcp config):
+Chi lo usa: memory_bridge.py, che apre un client MCP nello stesso
+processo (niente porte), legge le dichiarazioni per la sessione Live e le
+gira le chiamate di Gemini. Le descrizioni qui sotto sono quello che
+Gemini legge per decidere quando chiamarli.
 
-    python3 memory_mcp_server.py
+Il magazzino si chiede a ogni chiamata (`get_shared_db()`), non
+all'import: le prove che si fanno un database usa e getta lo assegnano
+prima di chiamare, e importare questo file non apre il database vero.
 
-Uso da Abyss VII (Gemini Live):
-questo file NON si connette da solo a Gemini. Va usato come server MCP
-"in-process" con un client MCP (es. fastmcp.Client) dal punto che gestisce
-la sessione Live: lì recuperi i tool con client.list_tools(), li registri
-come function declaration nel config della sessione, e quando arriva una
-tool_call da Gemini la giri a client.call_tool(name, args). Quella parte
-è il prossimo pezzo ("bridge tool-call nella sessione Live"), non questo file.
+Da solo (`python memory_mcp_server.py`) parte su stdio, per provarlo con
+un altro client MCP.
 """
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastmcp import FastMCP
+from pydantic import Field
 
-from memory_db import default_db_path, get_shared_db
+from memory_db import MemoryDB, get_shared_db
 
-# Percorso ASSOLUTO: con un percorso relativo il database veniva creato
-# nella working directory del processo, quindi avviare V.O.I.D. da una
-# cartella diversa faceva "sparire" tutti i ricordi.
-DB_PATH = str(default_db_path())
+RISULTATI_MASSIMI = 20
 
 mcp = FastMCP("abyss-vii-memory")
 
-# La stessa istanza che usa memory/memory_manager.py per costruire il
-# prompt: una sola connessione, un solo lock, un solo magazzino. Prima
-# erano due (questo database e un file JSON) e Gemini scriveva a caso
-# nell'uno o nell'altro.
-db = get_shared_db()
+
+def _magazzino() -> MemoryDB:
+    return get_shared_db()
 
 
 @mcp.tool
-def memory_set(key: str, value: str, category: str = "general") -> str:
-    """Salva o aggiorna un ricordo a lungo termine.
+def memory_set(
+    key: Annotated[str, Field(description="Nome breve e stabile del ricordo, es. 'nome_utente', 'progetto_attivo'.")],
+    value: Annotated[str, Field(description="Cosa ricordare, in parole semplici.")],
+    category: Annotated[str, Field(description="Il gruppo: es. 'identity', 'preferences', 'projects', "
+                                               "'relationships'.")] = "general",
+) -> str:
+    """Salva un fatto da ricordare anche nelle prossime conversazioni, o aggiorna quello con la stessa chiave.
 
-    Usa questo tool ogni volta che l'utente condivide un'informazione
-    che vale la pena ricordare tra una conversazione e l'altra: nomi,
-    preferenze, decisioni prese, dettagli di progetti in corso.
-
-    Args:
-        key: identificatore breve e stabile del ricordo (es. "nome_utente",
-            "progetto_attivo", "preferenza_caffè").
-        value: il contenuto da ricordare, in linguaggio naturale.
-        category: raggruppamento libero, es. "people", "projects",
-            "learnings", "patterns". Default "general".
+    Per i fatti stabili detti dall'utente: chi e', cosa preferisce, a cosa
+    lavora, le persone di cui parla, le decisioni prese. Non per le
+    chiacchiere del momento.
     """
-    entry = db.set(key, value, category=category)
-    return f"Salvato in [{entry.category}] '{entry.key}': {entry.value}"
+    ricordo = _magazzino().set(key, value, category=category)
+    return f"Salvato in [{ricordo.category}] {ricordo.key}: {ricordo.value}"
 
 
 @mcp.tool
-def memory_get(key: str, category: str = "") -> str:
-    """Recupera un ricordo per chiave esatta.
-
-    Args:
-        key: la chiave esatta usata al momento del salvataggio.
-        category: se specificata, limita la ricerca a quella categoria.
-            Se vuota, cerca su tutte le categorie e prende il più recente.
-    """
-    entry = db.get(key, category=category or None)
-    if entry is None:
-        return f"Nessun ricordo trovato per la chiave '{key}'."
-    return f"[{entry.category}] {entry.key}: {entry.value} (aggiornato: {entry.updated_at})"
+def memory_get(
+    key: Annotated[str, Field(description="La chiave esatta con cui il ricordo e' stato salvato.")],
+    category: Annotated[str, Field(description="Il gruppo; vuoto = tutti, e vince il ricordo piu' recente.")] = "",
+) -> str:
+    """Rilegge un ricordo di cui si conosce la chiave esatta. Senza la chiave, usa memory_search."""
+    ricordo = _magazzino().get(key, category=category or None)
+    if ricordo is None:
+        return f"Nessun ricordo con la chiave «{key}»."
+    return f"[{ricordo.category}] {ricordo.key}: {ricordo.value} (aggiornato il {ricordo.updated_at[:10]})"
 
 
 @mcp.tool
-def memory_search(query: str, limit: int = 5) -> str:
-    """Cerca nella memoria per parole chiave (full-text, non serve la chiave esatta).
+def memory_search(
+    query: Annotated[str, Field(description="Le parole da cercare; valgono anche come inizio di parola.")],
+    limit: Annotated[int, Field(description=f"Quanti ricordi al massimo (1-{RISULTATI_MASSIMI}).")] = 5,
+) -> str:
+    """Cerca nei ricordi per parole, nella chiave, nel valore o nel gruppo.
 
-    Usa questo tool quando non conosci la chiave precisa ma hai un'idea
-    dell'argomento (es. "cerca cosa so sulla e-bike dell'utente").
-
-    Args:
-        query: parole chiave da cercare.
-        limit: numero massimo di risultati (default 5).
+    Da usare prima di dire "non lo so" su qualcosa di personale dell'utente
+    (persone, progetti, gusti, cose dette in passato).
     """
-    results = db.search(query, limit=limit)
-    if not results:
-        return f"Nessun ricordo trovato per '{query}'."
-    lines = [f"- [{r.category}] {r.key}: {r.value}" for r in results]
-    return "\n".join(lines)
+    trovati = _magazzino().search(query, limit=max(1, min(RISULTATI_MASSIMI, limit)))
+    if not trovati:
+        return f"Nessun ricordo trovato per «{query}»."
+    return "\n".join(f"- [{r.category}] {r.key}: {r.value}" for r in trovati)
 
 
 @mcp.tool
-def memory_delete(key: str, category: str = "") -> str:
-    """Cancella un ricordo. Usa con cautela, l'operazione non è reversibile.
-
-    Args:
-        key: la chiave del ricordo da cancellare.
-        category: se specificata, cancella solo in quella categoria,
-            altrimenti cancella ogni ricordo con quella chiave.
-    """
-    deleted = db.delete(key, category=category or None)
-    if deleted == 0:
-        return f"Nessun ricordo da cancellare per la chiave '{key}'."
-    return f"Cancellati {deleted} ricordo/i per la chiave '{key}'."
+def memory_delete(
+    key: Annotated[str, Field(description="La chiave del ricordo da togliere.")],
+    category: Annotated[str, Field(description="Il gruppo; vuoto = toglie ogni ricordo con quella chiave.")] = "",
+) -> str:
+    """Toglie un ricordo, quando l'utente dice che non vale piu' o chiede di dimenticarlo. Non si torna indietro."""
+    tolti = _magazzino().delete(key, category=category or None)
+    if tolti == 0:
+        return f"Nessun ricordo da cancellare con la chiave «{key}»."
+    quanti = "Cancellato 1 ricordo" if tolti == 1 else f"Cancellati {tolti} ricordi"
+    return f"{quanti} con la chiave «{key}»."
 
 
 if __name__ == "__main__":
