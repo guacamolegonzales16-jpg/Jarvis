@@ -3978,268 +3978,241 @@ class VoidLive:
             pausa = min(pausa * 2, 30.0)
 
     async def _receive_audio(self):
-        print("[VOID] 👂 Recv started")
-        out_buf, in_buf = [], []
-
+        """Tutto quello che Gemini manda su questa connessione, un messaggio alla volta, finche' vive."""
+        print("[VOID] 👂 Ricezione avviata")
+        # Quello che l'utente ha detto e quello che V.O.I.D. ha detto nel turno
+        # in corso, pezzo per pezzo come arriva la trascrizione.
+        self._sentito: list[str] = []
+        self._detto: list[str] = []
         try:
             while True:
-                async for response in self.session.receive():
-
-                    if response.voice_activity:
-                        # Il rilevatore di voce di Gemini: e' lui a decidere
-                        # quando un turno comincia e finisce, quindi e' lui
-                        # a dire che la finestra non deve scadere adesso.
-                        tipo = response.voice_activity.voice_activity_type
-                        if tipo == types.VoiceActivityType.ACTIVITY_START:
-                            self._tieni_aperto(self.ATTESA_PARLATO_S)
-                        elif tipo == types.VoiceActivityType.ACTIVITY_END:
-                            self._tieni_aperto(self.ATTESA_RISPOSTA_S)
-                            self._domanda_da = time.monotonic()
-
-                    if response.data:
-                        self._domanda_da = 0.0
-                        self._turno_fermo_sul_tool = False
-                        if self._interrotto:
-                            pass  # discard: interrupted
-                        else:
-                            # Se c'e' una conferma in sospeso, questa e' la
-                            # domanda: da qui in poi una risposta conta.
-                            conferma.voce_in_arrivo()
-                            self._turno_in_corso = True
-                            if self._turno_finito and self._turno_finito.is_set():
-                                self._turno_finito.clear()
-                            # Split into ~50 ms chunks so interrompi_voce() stops audio within 50 ms
-                            # (24000 Hz × 2 bytes/sample × 0.05 s = 2400 bytes per slice)
-                            _audio_data = response.data
-                            _SLICE = 2400
-                            for _i in range(0, len(_audio_data), _SLICE):
-                                self.coda_voce.put_nowait(_audio_data[_i : _i + _SLICE])
-
-                    if response.server_content:
-                        sc = response.server_content
-
-                        if sc.output_transcription and sc.output_transcription.text:
-                            self._domanda_da = 0.0
-                            txt = ripulisci_trascrizione(sc.output_transcription.text)
-                            if txt and txt != (out_buf[-1] if out_buf else ""):
-                                out_buf.append(txt)
-                                # L'utente l'ha sentito: i tool in corso lo
-                                # diranno a Gemini con la loro risposta.
-                                for detto in getattr(self, "_detto_ai_tool", ()):
-                                    detto.append(txt)
-
-                        if sc.input_transcription and sc.input_transcription.text:
-                            txt = ripulisci_trascrizione(sc.input_transcription.text)
-                            if txt:
-                                # Questo e' l'UNICO punto in cui una conferma
-                                # puo' nascere dalla voce: input_transcription
-                                # e' cio' che il microfono ha sentito dire
-                                # all'utente. Non ci arriva niente di letto
-                                # sullo schermo, ne' generato dal modello.
-                                # Vedi core/conferma.py.
-                                conferma.concedi(txt, "voce")
-                                # Lo stesso canale fidato per le lezioni.
-                                lezioni.voce_utente()
-                                # Ha riparlato l'utente: lo scambio di prima e'
-                                # chiuso, e quello che V.O.I.D. aveva detto non
-                                # serve piu' a nessuno strumento.
-                                self._ultimo_detto = []
-                                in_buf.append(txt)
-                                self._ascoltato_ora = " ".join(in_buf)
-                                self._ultima_voce_utente = time.monotonic()
-                                self._autonomous_context = False
-                                self._passi_di_fila = 0
-                                # Anche senza gli eventi del rilevatore: se
-                                # l'utente ha detto qualcosa, una risposta
-                                # sta arrivando.
-                                self._tieni_aperto(self.ATTESA_RISPOSTA_S)
-                        if sc.interrupted:
-                            # Gemini ha sentito l'utente e ha annullato
-                            # da se' la risposta: quello che resta in
-                            # coda e' una frase che non verra' finita.
-                            # Il flag va riabbassato subito, o l'audio
-                            # della risposta NUOVA verrebbe scartato.
-                            self._interrotto = False
-                            self._turno_in_corso = False
-                            # Una domanda di conferma a meta' non e' stata
-                            # sentita tutta: un sì detto sopra non vale.
-                            conferma.voce_interrotta()
-                            q = self.coda_voce
-                            while q is not None and not q.empty():
-                                try:
-                                    q.get_nowait()
-                                    q.task_done()
-                                except asyncio.QueueEmpty:
-                                    break
-                            self.imposta_parla(False)
-                            self.ui.silence_voice()
-
-                        # gemini-3.8-live chiude il turno subito dopo la
-                        # tool_call, e la risposta arriva in un turno nuovo,
-                        # a strumento finito (3.1 teneva il turno aperto:
-                        # tool_call, risposta, voce, turn_complete). Preso per
-                        # buono, quel turn_complete diceva a _play_audio che
-                        # V.O.I.D. aveva finito di parlare: l'HUD passava a IN
-                        # ASCOLTO mentre lo strumento lavorava, e la finestra
-                        # d'ascolto ripartiva e scadeva a strumento in corso.
-                        # Qui il turno resta aperto finche' la risposta non
-                        # arriva, come con 3.1. Solo se lo strumento e' ancora
-                        # in volo e Gemini lo vuole: uno annullato non
-                        # rispondera' mai, e aspettarlo terrebbe il turno aperto
-                        # per niente.
-                        fermo_sul_tool = (
-                            sc.turn_complete
-                            and getattr(self, "_turno_fermo_sul_tool", False)
-                            and bool(self._tool_in_volo - self._tool_annullati))
-                        if fermo_sul_tool:
-                            print("[VOID] ⏳ Turno chiuso sulla tool_call: la risposta arriva a strumento finito")
-                        if sc.turn_complete and not fermo_sul_tool:
-                            self._turno_fermo_sul_tool = False
-                            if self._turno_finito:
-                                self._turno_finito.set()
-                            # La risposta e' tutta arrivata: da qui la
-                            # finestra la riapre _play_audio, quando ha
-                            # finito di suonarla (_riapri_dopo_risposta).
-                            self._turno_in_corso = False
-                            self._attesa_fino = 0.0
-                            self._domanda_da = 0.0
-
-                            # If this turn_complete ends an interrupted response, clear the
-                            # flag and skip all further processing for that turn.
-                            if self._interrotto:
-                                self._interrotto = False
-                                in_buf  = []
-                                out_buf = []
-                                # Scambio interrotto: quello che V.O.I.D. aveva
-                                # detto non serve piu' a nessuno strumento.
-                                self._ultimo_detto = []
-                                self._ascoltato_ora = ""
-                                continue
-
-                            full_in = " ".join(in_buf).strip()
-                            if full_in:
-                                self.ui.write_log(f"You: {full_in}")
-                                # Nel diario, ma FUORI dal loop: scrivere
-                                # su disco qui vorrebbe dire fermare per
-                                # qualche millisecondo la coda che
-                                # alimenta l'audio, proprio mentre
-                                # V.O.I.D. sta per parlare.
-                                self._annota("utente", full_in)
-                                if self._dashboard:
-                                    in_sottofondo(self._dashboard.annuncia({
-                                        "type": "log", "speaker": "user",
-                                        "text": full_in,
-                                        "ts": datetime.now().isoformat(),
-                                    }))
-                            in_buf = []
-                            self._ascoltato_ora = ""
-
-                            # Qui il modello ha finito di GENERARE, ma
-                            # l'audio e' ancora in riproduzione: la
-                            # finestra si riapre quando finisce di
-                            # parlare, in _riapri_dopo_risposta().
-
-                            full_out = " ".join(out_buf).strip()
-                            # Un turno muto si trascrive anche "...": non e' una
-                            # frase, e chi aspetta una risposta scritta non la vuole.
-                            if full_out and re.search(r"\w", full_out):
-                                self.ui.write_log(f"V.O.I.D.: {full_out}")
-                                self._annota("void", full_out)
-                                # Chi ha scritto da fuori aspetta questa
-                                # frase: e' la sua risposta.
-                                _attesa = self._risposta_testo
-                                if _attesa is not None and not _attesa.done():
-                                    _attesa.set_result(full_out)
-                                if self._dashboard:
-                                    in_sottofondo(self._dashboard.annuncia({
-                                        "type": "log", "speaker": "void",
-                                        "text": full_out,
-                                        "ts": datetime.now().isoformat(),
-                                    }))
-                            # Prima di azzerarlo: se la chiamata di uno
-                            # strumento arriva in questo stesso messaggio, la
-                            # sua risposta si porta dietro questa frase.
-                            self._ultimo_detto = list(out_buf)
-                            out_buf = []
-
-                            # Vision injection: model finished tool-response turn → now send the image
-                            if self._vista_in_attesa and self.session:
-                                img_b, mime_t, question, angle = self._vista_in_attesa
-                                self._vista_in_attesa = None
-                                print(f"[Vision] 📤 {len(img_b):,} bytes (angle={angle}) → main session")
-                                lezioni.ingresso("un'immagine dello schermo o della telecamera")
-                                await self.session.send_realtime_input(
-                                    video=types.Blob(data=img_b, mime_type=mime_t)
-                                )
-                                await self.session.send_realtime_input(text=question)
-                                # Mark next turn_complete behaviour depending on angle
-                                if self._camera_per_la_vista:
-                                    # Camera: keep busy until V.O.I.D. finishes speaking the answer
-                                    self._camera_per_la_vista    = False
-                                    self._chiudi_camera_dopo = True
-                                else:
-                                    # Screen-only: no camera to close; release busy flag now
-                                    self._vista_occupata = False
-                                    self._scansione_attiva = False
-                            elif self._chiudi_camera_dopo:
-                                # This turn_complete IS the vision answer — close camera + release busy flag
-                                self._chiudi_camera_dopo = False
-                                self._vista_occupata = False
-                                self._scansione_attiva = False  
-                                async def _cam_close():
-                                    await asyncio.sleep(2.0)
-                                    self.ui.stop_camera_stream()
-                                in_sottofondo(_cam_close(), "chiusura-camera")
-                    if response.tool_call:
-                        # Una risposta arrivera', quando lo strumento avra'
-                        # finito: fino ad allora l'ascolto resta aperto.
-                        self._turno_in_corso = True
-                        self._turno_fermo_sul_tool = True
-                        self._domanda_da = 0.0
-                        self._tieni_aperto(self.ATTESA_TOOL_S)
-                        # In un compito a parte, non qui: vedi _avvia_tool.
-                        # Con quello che ha gia' detto in questo turno: la
-                        # frase della chiamata arriva prima della tool_call.
-                        # Se in questo stesso messaggio e' arrivata anche la
-                        # fine del turno, out_buf e' gia' stato azzerato e la
-                        # frase sta in _ultimo_detto (vedi la').
-                        # getattr: le prove e i banchi costruiscono VoidLive a pezzi.
-                        self._avvia_tool(response.tool_call.function_calls or [],
-                                         out_buf or getattr(self, "_ultimo_detto", []))
-
-                    if response.tool_call_cancellation:
-                        self._annulla_tool(response.tool_call_cancellation.ids or [])
-
-                    if response.session_resumption_update:
-                        aggiornamento = response.session_resumption_update
-                        if aggiornamento.resumable and aggiornamento.new_handle:
-                            self._handle_ripresa = aggiornamento.new_handle
-
-                    if response.go_away and not self._go_away:
-                        # La connessione sta per chiudersi: e' una fine
-                        # normale, e run() la riaprira' senza aspettare.
-                        self._go_away = True
-                        print(f"[LIVE] go_away ricevuto (time_left="
-                              f"{response.go_away.time_left})")
-                        print(f"[VOID] 🔄 La Live API chiude la connessione fra "
-                              f"{response.go_away.time_left}")
-                        # E tocca a noi chiuderla: se si aspetta, il server
-                        # la taglia lui ("the client failed to close the
-                        # connection after receiving a GoAway", misurato),
-                        # magari a meta' di una risposta.
-                        in_sottofondo(self._chiudi_quando_libero(
-                            self.session, _secondi(response.go_away.time_left)), "chiusura-go-away")
+                async for messaggio in self.session.receive():
+                    await self._un_messaggio(messaggio)
         except Exception as e:
             if self._spegnendo:
                 # La sessione l'abbiamo chiusa noi: il websocket che finisce
                 # (codice 1000) non è un guasto, e un traceback mentre
                 # V.O.I.D. saluta sembrerebbe tale.
-                print("[VOID] 👂 Recv: sessione chiusa per lo spegnimento")
+                print("[VOID] 👂 Ricezione: sessione chiusa per lo spegnimento")
                 return
             if not (self._go_away or _chiusura_normale(_testo_errore(e))):
-                print(f"[VOID] ❌ Recv: {e}")
+                print(f"[VOID] ❌ Ricezione: {e}")
                 traceback.print_exc()
             raise
+
+    async def _un_messaggio(self, m: Any) -> None:
+        if m.voice_activity:
+            self._attivita_vocale(m.voice_activity.voice_activity_type)
+        if m.data:
+            self._voce_in_arrivo(m.data)
+        contenuto = m.server_content
+        if contenuto:
+            if contenuto.output_transcription and contenuto.output_transcription.text:
+                self._trascrizione_di_void(contenuto.output_transcription.text)
+            if contenuto.input_transcription and contenuto.input_transcription.text:
+                self._trascrizione_dell_utente(contenuto.input_transcription.text)
+            if contenuto.interrupted:
+                self._interrotto_da_gemini()
+            if contenuto.turn_complete and not await self._fine_turno():
+                return      # un turno interrotto: il resto del messaggio non conta
+        if m.tool_call:
+            # Una risposta arrivera', quando lo strumento avra' finito: fino
+            # ad allora l'ascolto resta aperto.
+            self._turno_in_corso = True
+            self._turno_fermo_sul_tool = True
+            self._domanda_da = 0.0
+            self._tieni_aperto(self.ATTESA_TOOL_S)
+            # In un compito a parte, non qui: vedi _avvia_tool. Con quello che
+            # ha gia' detto in questo turno: la frase della chiamata arriva
+            # prima della tool_call. Se in questo stesso messaggio e' arrivata
+            # anche la fine del turno, _detto e' gia' vuoto e la frase sta in
+            # _ultimo_detto. getattr: le prove e i banchi costruiscono VoidLive a pezzi.
+            self._avvia_tool(m.tool_call.function_calls or [], self._detto or getattr(self, "_ultimo_detto", []))
+        if m.tool_call_cancellation:
+            self._annulla_tool(m.tool_call_cancellation.ids or [])
+        if m.session_resumption_update:
+            aggiornamento = m.session_resumption_update
+            if aggiornamento.resumable and aggiornamento.new_handle:
+                self._handle_ripresa = aggiornamento.new_handle
+        if m.go_away and not self._go_away:
+            # La connessione sta per chiudersi: una fine normale, e run() la
+            # riaprira' senza aspettare. E tocca a noi chiuderla: se si
+            # aspetta, il server la taglia lui ("the client failed to close
+            # the connection after receiving a GoAway", misurato), magari a
+            # meta' di una risposta.
+            self._go_away = True
+            print(f"[VOID] 🔄 La Live API chiude la connessione fra {m.go_away.time_left}")
+            in_sottofondo(self._chiudi_quando_libero(self.session, _secondi(m.go_away.time_left)), "chiusura-go-away")
+
+    def _attivita_vocale(self, tipo: Any) -> None:
+        """Il rilevatore di voce di Gemini decide quando un turno comincia e finisce:
+        e' lui a dire che la finestra d'ascolto non deve scadere adesso."""
+        if tipo == types.VoiceActivityType.ACTIVITY_START:
+            self._tieni_aperto(self.ATTESA_PARLATO_S)
+        elif tipo == types.VoiceActivityType.ACTIVITY_END:
+            self._tieni_aperto(self.ATTESA_RISPOSTA_S)
+            self._domanda_da = time.monotonic()
+
+    # La voce arriva in pezzi grossi: in coda va a fette di 50 ms (24 000 Hz
+    # x 2 byte x 0,05 s), cosi' un'interruzione la ferma entro 50 ms.
+    FETTA_VOCE = 2400
+
+    def _voce_in_arrivo(self, pcm: bytes) -> None:
+        self._domanda_da = 0.0
+        self._turno_fermo_sul_tool = False
+        if self._interrotto:
+            return          # il resto di una risposta interrotta: si butta
+        # Se c'e' una conferma in sospeso, questa e' la domanda: da qui in poi
+        # una risposta conta.
+        conferma.voce_in_arrivo()
+        self._turno_in_corso = True
+        if self._turno_finito and self._turno_finito.is_set():
+            self._turno_finito.clear()
+        for da in range(0, len(pcm), self.FETTA_VOCE):
+            self.coda_voce.put_nowait(pcm[da:da + self.FETTA_VOCE])
+
+    def _trascrizione_di_void(self, grezza: str) -> None:
+        self._domanda_da = 0.0
+        frase = ripulisci_trascrizione(grezza)
+        if frase and frase != (self._detto[-1] if self._detto else ""):
+            self._detto.append(frase)
+            # L'utente l'ha sentito: i tool in corso lo diranno a Gemini con la loro risposta.
+            for detto in getattr(self, "_detto_ai_tool", ()):
+                detto.append(frase)
+
+    def _trascrizione_dell_utente(self, grezza: str) -> None:
+        frase = ripulisci_trascrizione(grezza)
+        if not frase:
+            return
+        # Questo e' l'UNICO punto in cui una conferma puo' nascere dalla voce:
+        # input_transcription e' cio' che il microfono ha sentito dire
+        # all'utente. Non ci arriva niente di letto sullo schermo, ne'
+        # generato dal modello. Vedi core/conferma.py.
+        conferma.concedi(frase, "voce")
+        # Lo stesso canale fidato per le lezioni.
+        lezioni.voce_utente()
+        # Ha riparlato l'utente: lo scambio di prima e' chiuso, e quello che
+        # V.O.I.D. aveva detto non serve piu' a nessuno strumento.
+        self._ultimo_detto = []
+        self._sentito.append(frase)
+        self._ascoltato_ora = " ".join(self._sentito)
+        self._ultima_voce_utente = time.monotonic()
+        self._autonomous_context = False
+        self._passi_di_fila = 0
+        # Anche senza gli eventi del rilevatore: se l'utente ha detto
+        # qualcosa, una risposta sta arrivando.
+        self._tieni_aperto(self.ATTESA_RISPOSTA_S)
+
+    def _interrotto_da_gemini(self) -> None:
+        """Gemini ha sentito l'utente e ha annullato da se' la risposta: quello che resta in coda non verra' finito."""
+        # La bandiera va riabbassata subito, o l'audio della risposta NUOVA
+        # verrebbe scartato.
+        self._interrotto = False
+        self._turno_in_corso = False
+        # Una domanda di conferma a meta' non e' stata sentita tutta: un si'
+        # detto sopra non vale.
+        conferma.voce_interrotta()
+        coda = self.coda_voce
+        while coda is not None and not coda.empty():
+            coda.get_nowait()
+            coda.task_done()
+        self.imposta_parla(False)
+        self.ui.silence_voice()
+
+
+    async def _fine_turno(self) -> bool:
+        """Il turn_complete. Falso se chiudeva una risposta interrotta (allora il resto del messaggio si salta)."""
+        # gemini-3.8-live chiude il turno subito dopo la tool_call, e la
+        # risposta arriva in un turno nuovo, a strumento finito (3.1 teneva il
+        # turno aperto: tool_call, risposta, voce, turn_complete). Preso per
+        # buono, quel turn_complete diceva a _play_audio che V.O.I.D. aveva
+        # finito di parlare: l'HUD passava a IN ASCOLTO mentre lo strumento
+        # lavorava, e la finestra d'ascolto ripartiva e scadeva a strumento in
+        # corso. Qui il turno resta aperto finche' la risposta non arriva, come
+        # con 3.1. Solo se lo strumento e' ancora in volo e Gemini lo vuole: uno
+        # annullato non rispondera' mai, e aspettarlo terrebbe il turno aperto
+        # per niente.
+        if getattr(self, "_turno_fermo_sul_tool", False) and self._tool_in_volo - self._tool_annullati:
+            print("[VOID] ⏳ Turno chiuso sulla tool_call: la risposta arriva a strumento finito")
+            return True
+        self._turno_fermo_sul_tool = False
+        if self._turno_finito:
+            self._turno_finito.set()
+        # La risposta e' tutta arrivata: la finestra la riapre _play_audio,
+        # quando ha finito di suonarla (_riapri_dopo_risposta).
+        self._turno_in_corso = False
+        self._attesa_fino = 0.0
+        self._domanda_da = 0.0
+        if self._interrotto:
+            # Finisce una risposta interrotta: niente diario, niente vista.
+            self._interrotto = False
+            self._sentito, self._detto = [], []
+            # Scambio interrotto: quello che V.O.I.D. aveva detto non serve piu' a nessuno strumento.
+            self._ultimo_detto = []
+            self._ascoltato_ora = ""
+            return False
+        utente = " ".join(self._sentito).strip()
+        if utente:
+            self.ui.write_log(f"You: {utente}")
+            # Nel diario, ma FUORI dal ciclo: scrivere su disco qui vorrebbe dire
+            # fermare per qualche millisecondo la coda che alimenta l'audio,
+            # proprio mentre V.O.I.D. sta per parlare.
+            self._annota("utente", utente)
+            self._alla_dashboard("user", utente)
+        self._sentito = []
+        self._ascoltato_ora = ""
+        # Qui il modello ha finito di GENERARE, ma l'audio e' ancora in
+        # riproduzione: la finestra si riapre quando finisce di parlare.
+        void = " ".join(self._detto).strip()
+        # Un turno muto si trascrive anche "...": non e' una frase, e chi
+        # aspetta una risposta scritta non la vuole.
+        if void and re.search(r"\w", void):
+            self.ui.write_log(f"V.O.I.D.: {void}")
+            self._annota("void", void)
+            # Chi ha scritto da fuori aspetta questa frase: e' la sua risposta.
+            attesa = self._risposta_testo
+            if attesa is not None and not attesa.done():
+                attesa.set_result(void)
+            self._alla_dashboard("void", void)
+        # Prima di azzerarlo: se la chiamata di uno strumento arriva in questo
+        # stesso messaggio, la sua risposta si porta dietro questa frase.
+        self._ultimo_detto = list(self._detto)
+        self._detto = []
+        await self._vista_dopo_il_turno()
+        return True
+
+    def _alla_dashboard(self, chi: str, testo: str) -> None:
+        """La battuta anche al telefono, se la dashboard c'e'."""
+        if self._dashboard:
+            in_sottofondo(self._dashboard.annuncia({"type": "log", "speaker": chi, "text": testo,
+                                                     "ts": datetime.now().isoformat()}))
+
+    async def _vista_dopo_il_turno(self) -> None:
+        """La vista in due tempi: finito il turno della risposta allo strumento, parte la foto; finito il turno
+        della risposta alla foto, la telecamera aperta per lei si richiude."""
+        if self._vista_in_attesa and self.session:
+            immagine, tipo, domanda, angolo = self._vista_in_attesa
+            self._vista_in_attesa = None
+            print(f"[Vision] 📤 {len(immagine):,} byte ({angolo}) → sessione")
+            lezioni.ingresso("un'immagine dello schermo o della telecamera")
+            await self.session.send_realtime_input(video=types.Blob(data=immagine, mime_type=tipo))
+            await self.session.send_realtime_input(text=domanda)
+            if self._camera_per_la_vista:
+                # La webcam resta aperta finche' V.O.I.D. non ha finito di rispondere.
+                self._camera_per_la_vista = False
+                self._chiudi_camera_dopo = True
+            else:
+                self._vista_occupata = self._scansione_attiva = False
+        elif self._chiudi_camera_dopo:
+            # Questo turno era la risposta alla foto della webcam: si chiude.
+            self._chiudi_camera_dopo = False
+            self._vista_occupata = self._scansione_attiva = False
+
+            async def chiudi_fra_poco() -> None:
+                await asyncio.sleep(2.0)
+                self.ui.stop_camera_stream()
+
+            in_sottofondo(chiudi_fra_poco(), "chiusura-camera")
 
     def _send_voice_envelope(self, chunk: bytes) -> None:
         """Misura l'ampiezza del blocco audio e la passa alla UI.

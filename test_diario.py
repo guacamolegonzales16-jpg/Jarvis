@@ -161,8 +161,8 @@ check("e smistato", '"conversazioni": lambda a: conversazioni(parameters=a, play
 check("e importato", "from actions.conversazioni import conversazioni"
       in " ".join(sorgente.split()))
 check("le battute dell'utente vengono scritte",
-      'self._annota("utente", full_in)' in compatto)
-check("e anche le risposte", 'self._annota("void", full_out)' in compatto)
+      'self._annota("utente", utente)' in compatto)
+check("e anche le risposte", 'self._annota("void", void)' in compatto)
 # La scrittura su disco costava fino a 11 ms, e stava sul loop che
 # alimenta l'audio: un singhiozzo proprio mentre V.O.I.D. sta per parlare.
 check("ma non sul loop dell'audio",

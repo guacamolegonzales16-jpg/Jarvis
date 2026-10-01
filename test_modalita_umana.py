@@ -505,8 +505,14 @@ check("il tool e' dichiarato", '"name": "human_mode"' in sorgente)
 check("e ha il suo ramo", '"human_mode": self._modalita_umana_da_strumento' in sorgente)
 check("mentre parla il microfono non va a Gemini per conto suo",
       "if not self._umano:" in sorgente)
+interrotto = finto_void()
+interrotto.coda_voce = M.asyncio.Queue()
+for _ in range(3):
+    interrotto.coda_voce.put_nowait(b"\x00\x00")
+interrotto._turno_in_corso = True
+M.VoidLive._interrotto_da_gemini(interrotto)
 check("l'interruzione decisa dal server svuota la coda",
-      "if sc.interrupted:" in sorgente)
+      interrotto.coda_voce.empty() and not interrotto._turno_in_corso and not interrotto._sta_parlando)
 
 
 print(f"\n{ok} superati, {fail} falliti")

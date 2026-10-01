@@ -142,7 +142,7 @@ check("prompt.txt non nomina piu' shutdown_jarvis", "shutdown_jarvis" not in dis
 print("--- 6. le stringhe viste dall'utente ---")
 check("log di avvio aggiornato", "SYS: V.O.I.D. online." in src)
 check("nessun prefisso [JARVIS] nei print", "[JARVIS]" not in src)
-check("le risposte nel log sono etichettate V.O.I.D.", 'f"V.O.I.D.: {full_out}"' in src)
+check("le risposte nel log sono etichettate V.O.I.D.", 'f"V.O.I.D.: {void}"' in src)
 
 print("--- 7. il protocollo della dashboard e' allineato ---")
 # Questo blocco diceva l'opposto: che il valore NON era stato toccato. Dal
@@ -151,7 +151,8 @@ print("--- 7. il protocollo della dashboard e' allineato ---")
 # dashboard smette di mostrare le risposte.
 app = open("dashboard/static/app.html", encoding="utf-8").read()
 check("la dashboard controlla speaker==='void'", "speaker === 'void'" in app)
-check("main.py invia quel valore", '"speaker": "void"' in src)
+check("main.py invia quel valore",
+      'self._alla_dashboard("void", void)' in src and '"speaker": chi' in src)
 
 print("--- il saluto d'avvio ---")
 # Due modi in cui "veniva male": letto ad alta voce come istruzione, e
