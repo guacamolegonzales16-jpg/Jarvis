@@ -86,8 +86,8 @@ def figlio(con_rete: bool) -> None:
         t = fase("voidlive_init", t)
 
         # run() fa questo prima di connettersi, in modo sincrono.
-        from dashboard.server import DashboardServer
-        DashboardServer()
+        from dashboard.server import Dashboard
+        Dashboard()
         t = fase("dashboard", t)
 
         import asyncio

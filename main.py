@@ -2443,7 +2443,7 @@ class VoidLive:
                 "Run: pip install fastapi \"uvicorn[standard]\" cryptography"
             )
             return None
-        key    = self._dashboard.new_key()
+        key    = self._dashboard.nuova_chiave()
         # Il controllo remoto passa da Tailscale, che si accende adesso
         # (mezzo secondo, prima che il telefono abbia inquadrato il QR).
         self._tailscale.submit(self._accendi_tailscale)
@@ -2452,8 +2452,8 @@ class VoidLive:
             # Il QR porta all'indirizzo .ts.net, quello dell'app installata:
             # il telefono si abbina li', e poi rientra da solo.
             return ts, key, f"{ts}/auto-login?key={key}", ts.removeprefix("https://")
-        url    = self._dashboard.get_url()
-        manual = self._dashboard.get_manual_url()
+        url    = self._dashboard.indirizzo()
+        manual = self._dashboard.indirizzo_a_mano()
         return url, key, f"{url}/auto-login?key={key}", manual
 
     # ── Tailscale col controllo remoto ─────────────────────────────────
@@ -4371,6 +4371,24 @@ class VoidLive:
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
 
+    def _svegliato_dal_telefono(self) -> None:
+        """Il tasto SVEGLIA della dashboard: la finestra d'ascolto si apre come dopo «ok void».
+
+        Senza ripescare l'audio di prima (_recupero_fino): quello serve al
+        richiamo detto a voce, che il riconoscitore sente in ritardo; qui
+        il comando comincia da adesso. Chiamato dal ciclo asyncio, dove gira
+        la dashboard.
+        """
+        gia_sveglio = self._is_armed()
+        self._armed_until = time.monotonic() + LISTEN_WINDOW_S
+        self._scambio_aperto = True
+        if not gia_sveglio:
+            self._chiamato_alle = time.monotonic()
+            self.ui.write_log("SYS: Svegliato dal telefono — in ascolto.")
+            self.ui.wake_ack()
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+
     def _consegna_recupero(self, loop) -> None:
         """Manda a Gemini quello che e' stato detto dal richiamo in poi.
 
@@ -4742,7 +4760,7 @@ class VoidLive:
                                 # V.O.I.D. sta per parlare.
                                 self._annota("utente", full_in)
                                 if self._dashboard:
-                                    in_sottofondo(self._dashboard.broadcast({
+                                    in_sottofondo(self._dashboard.annuncia({
                                         "type": "log", "speaker": "user",
                                         "text": full_in,
                                         "ts": datetime.now().isoformat(),
@@ -4767,7 +4785,7 @@ class VoidLive:
                                 if _attesa is not None and not _attesa.done():
                                     _attesa.set_result(full_out)
                                 if self._dashboard:
-                                    in_sottofondo(self._dashboard.broadcast({
+                                    in_sottofondo(self._dashboard.annuncia({
                                         "type": "log", "speaker": "void",
                                         "text": full_out,
                                         "ts": datetime.now().isoformat(),
@@ -5109,15 +5127,16 @@ class VoidLive:
         e il telefono si collega un attimo dopo.
         """
         def _costruisci() -> Any:
-            # Optional — needs: pip install fastapi "uvicorn[standard]" cryptography
-            from dashboard.server import DashboardServer
-            return DashboardServer()
+            # Facoltativa: servono fastapi, "uvicorn[standard]" e cryptography.
+            from dashboard.server import Dashboard
+            return Dashboard()
 
         try:
             server = await asyncio.to_thread(_costruisci)
-            server.set_connect_callback(self._on_phone_connected)
+            server.quando_si_collega(self._on_phone_connected)
+            server.quando_sveglia(self._svegliato_dal_telefono)
             self._dashboard = server
-            in_sottofondo(server.serve(), "dashboard")
+            in_sottofondo(server.servi(), "dashboard")
             # Vive quanto il programma, non quanto la singola sessione: per
             # questo NON va anche nel gruppo di attività della sessione.
             in_sottofondo(self._process_dashboard_commands(), "comandi-dashboard")
@@ -5136,7 +5155,7 @@ class VoidLive:
         await self._dashboard_decisa.wait()
         if self._dashboard is None:
             return
-        q = self._dashboard._phone_audio_queue
+        q = self._dashboard.audio_telefono
         while True:
             try:
                 chunk = await asyncio.wait_for(q.get(), timeout=1.0)
@@ -5217,7 +5236,7 @@ class VoidLive:
         while True:
             try:
                 text = await asyncio.wait_for(
-                    self._dashboard._command_queue.get(), timeout=0.5
+                    self._dashboard.comandi.get(), timeout=0.5
                 )
                 if not text:
                     continue
@@ -5390,7 +5409,7 @@ class VoidLive:
                               f"{'con' if usava_handle else 'senza'} handle")
                         self.ui.set_state("RECONNECTING")
                         if self._dashboard:
-                            await self._dashboard.broadcast(
+                            await self._dashboard.annuncia(
                                 {"type": "status", "state": "reconnecting"})
                 # In un thread: legge memoria e diario e, alla prima
                 # connessione, puo' aspettare i nomi di Spotify. Nel ciclo
@@ -5413,7 +5432,7 @@ class VoidLive:
                     print(f"[LIVE] connesso{' (sessione ripresa)' if usava_handle else ''}")
 
                     if self._dashboard:
-                        await self._dashboard.broadcast({"type": "status", "state": "active"})
+                        await self._dashboard.annuncia({"type": "status", "state": "active"})
 
                     tg.create_task(self._send_realtime())
                     tg.create_task(self._receive_audio())
@@ -5484,7 +5503,7 @@ class VoidLive:
                                       "da Gemini — V.O.I.D. si ferma (vedi logs/void.log).")
                     self.ui.set_state("SLEEPING")
                     if self._dashboard:
-                        await self._dashboard.broadcast({"type": "status", "state": "error"})
+                        await self._dashboard.annuncia({"type": "status", "state": "error"})
                     return
 
                 # Network / timeout errors — log clearly and back off
@@ -5511,13 +5530,13 @@ class VoidLive:
             silenziosa = delay == 0 and connessa_da is not None
             if silenziosa:
                 if self._dashboard:
-                    await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
+                    await self._dashboard.annuncia({"type": "status", "state": "sleeping"})
             else:
                 # Questa si vede: un guasto, o un'attesa che cresce. E' lo
                 # stato vero del supervisore, non un indicatore finto.
                 self.ui.set_state("RECONNECTING")
                 if self._dashboard:
-                    await self._dashboard.broadcast({"type": "status", "state": "reconnecting"})
+                    await self._dashboard.annuncia({"type": "status", "state": "reconnecting"})
             print(f"[VOID] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 

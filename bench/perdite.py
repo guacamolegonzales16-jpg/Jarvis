@@ -239,7 +239,7 @@ def main() -> int:
             tracemalloc.stop()
             note["code"] = {"audio_in_queue": void.audio_in_queue.qsize(), "out_queue": void.out_queue.qsize(),
                             "registro_ui": len(getattr(ui._win._log, "_righe", []) or []),
-                            "storia_dashboard": len(void._dashboard._history) if void._dashboard else None}
+                            "storia_dashboard": len(void._dashboard.storia) if void._dashboard else None}
             ponte.fine.emit()
 
         threading.Thread(target=guida, daemon=True).start()

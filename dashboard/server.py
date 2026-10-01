@@ -1,56 +1,64 @@
 """
-dashboard/server.py — V.O.I.D. Local HTTP Dashboard
+dashboard/server.py
+-------------------
+La dashboard del telefono: una pagina web servita da V.O.I.D. (FastAPI e
+uvicorn, porta 8000) da cui si scrivono comandi, si mandano e si
+riprendono file e si accende il microfono del telefono.
+Da fuori casa ci si arriva con Tailscale (dashboard/tailscale.py).
 
-Plain HTTP on port 8000 (no SSL warnings, no firewall issues).
-Security at the application layer: AES-256-CBC with session-key-derived key.
-CryptoJS is auto-downloaded once and served locally — no CDN needed after that.
+Chi entra:
+- **la chiave di sei caratteri** che V.O.I.D. mostra sul PC (o il QR che la
+  contiene): vale dieci minuti e una volta sola, e chi ne sbaglia troppe
+  resta fuori per un po';
+- dopo, **un gettone di accesso** che vale una giornata (DURATA_SESSIONE_S);
+- col QR il telefono riceve anche **un gettone suo**, che lo fa rientrare da
+  solo per un mese (DURATA_DISPOSITIVO_S), finche' V.O.I.D. resta acceso.
 
-Install deps:  pip install fastapi "uvicorn[standard]" cryptography
+I comandi viaggiano cifrati: AES-256-CBC con una chiave ricavata dalla
+chiave di sei caratteri (SHA-256 della chiave piu' un sale), come li cifra
+app.html con CryptoJS. In casa la pagina va in http, e cosi' un comando non
+passa in chiaro sulla rete.
+
+Tutto gira nel ciclo asyncio della voce: il disco si tocca solo nei thread.
 """
+
+from __future__ import annotations
 
 import asyncio
 import base64
 import hashlib
+import os
 import re
 import secrets
 import socket
-import string
+import subprocess
+import sys
+import tempfile
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
+
 from core.background import in_sottofondo
 
-# I nomi FastAPI sono usati anche come annotazioni di tipo: il doppio import
-# sotto TYPE_CHECKING li rende sempre noti al type checker, mentre a runtime
-# restano opzionali e protetti da _DEPS_OK / _UPLOAD_OK.
-if TYPE_CHECKING:
-    import uvicorn
-    from fastapi import (
-        FastAPI, File as FastAPIFile, Request, UploadFile,
-        WebSocket, WebSocketDisconnect,
-    )
-    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+# FastAPI e uvicorn sono facoltativi per V.O.I.D.: senza, questo import
+# fallisce e main.py parte senza dashboard. python-multipart serve solo a
+# ricevere i file.
+import uvicorn
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-_DEPS_OK = False
 try:
-    from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
-    from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
-    import uvicorn
-    _DEPS_OK = True
+    import python_multipart  # noqa: F401  # pyright: ignore[reportMissingImports]
+    CARICAMENTI_OK = True
 except ImportError:
-    pass
+    CARICAMENTI_OK = False
 
-# python-multipart is required for file uploads — optional dependency
-_UPLOAD_OK = False
-try:
-    from fastapi import UploadFile, File as FastAPIFile
-    _UPLOAD_OK = True
-except Exception:
-    pass
-
-BASE_DIR    = Path(__file__).resolve().parent.parent
-STATIC_DIR  = Path(__file__).parent / "static"
-PORT        = 8000
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+CERTIFICATI = BASE_DIR / "config" / "certs"
+PORT = 8000
 MAX_UPLOAD_MB = 500
 # Quanto si scrive per volta. Ogni pezzo costa un salto di thread, e fra un
 # pezzo e l'altro il ciclo asyncio torna libero: piccolo vuol dire migliaia
@@ -58,864 +66,635 @@ MAX_UPLOAD_MB = 500
 # lungo su un disco lento. Un mega e' una scrittura da pochi millisecondi.
 PEZZO_UPLOAD = 1048576
 
-
-def _make_uploads_dir() -> Path:
-    """Return (and create) the cross-platform uploads folder."""
-    for candidate in [
-        Path.home() / "Downloads" / "V.O.I.D. Uploads",
-        Path.home() / "Documents" / "V.O.I.D. Uploads",
-        BASE_DIR / "uploads",
-    ]:
-        try:
-            candidate.mkdir(parents=True, exist_ok=True)
-            return candidate
-        except Exception:
-            pass
-    return BASE_DIR / "uploads"
-
-
-UPLOADS_DIR = _make_uploads_dir()
-
-def _get_gemini_key() -> str | None:
-    try:
-        from config import get_config
-        return get_config().get("gemini_api_key")
-    except Exception:
-        return None
-
-_KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
-              if c not in ('O', 'I', 'L', '0', '1')]
-
-# ── Tentativi di accesso ──────────────────────────────────────────────────────
-# La chiave d'accesso e' di sei caratteri su trentuno: 887 milioni di
-# combinazioni. Tante per chi prova a mano, poche per un programma che ne
-# prova migliaia al secondo dalla stessa rete nei dieci minuti in cui la
-# chiave vale. Prima i tentativi erano illimitati; adesso un indirizzo che
-# sbaglia TENTATIVI_MAX volte in FINESTRA_TENTATIVI_S resta fuori fino a
-# quando i tentativi vecchi escono dalla finestra — anche con la chiave
-# giusta, o gli basterebbe insistere.
+# ── La chiave di sei caratteri ────────────────────────────────────────────────
+# Senza O, I, L, 0 e 1, che letti dallo schermo si confondono: 31 segni,
+# 887 milioni di chiavi. Tante per chi prova a mano, poche per un programma
+# che ne prova migliaia al secondo: un indirizzo che sbaglia TENTATIVI_MAX
+# volte in FINESTRA_TENTATIVI_S resta fuori finche' i tentativi vecchi non
+# escono dalla finestra, anche con la chiave giusta.
+LETTERE_CHIAVE = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+DURATA_CHIAVE_S = 600
 TENTATIVI_MAX = 5
 FINESTRA_TENTATIVI_S = 600.0
 
 # ── Quanto vale un accesso ────────────────────────────────────────────────────
-# I token non scadevano mai: uno copiato (viaggia in chiaro in HTTP) apriva
-# la dashboard fino al riavvio di V.O.I.D., cioe' per giorni. Adesso quello
-# di sessione vale una giornata d'uso, e quello del telefono associato col
-# QR un mese: poi si rifa' il QR, come si fa la prima volta.
+# Un gettone copiato (in casa viaggia in http) non deve aprire la dashboard
+# per giorni: quello di sessione vale una giornata d'uso, quello del
+# telefono abbinato col QR un mese, poi si rifa' il QR.
 DURATA_SESSIONE_S = 12 * 3600
 DURATA_DISPOSITIVO_S = 30 * 24 * 3600
 
-# ── AES-256-CBC ───────────────────────────────────────────────────────────────
-_AES_SALT = b'VOID-DASHBOARD-v1'
+# ── Microfono del telefono ────────────────────────────────────────────────────
+# Il formato che la sessione Live si aspetta: PCM 16 bit little-endian, mono,
+# 16 kHz, come lo manda app.html. Nella coda vanno solo i byte: il pacchetto
+# per Gemini lo fa main.py, come per il microfono del PC. Prima lo faceva
+# anche questo file, e l'audio del telefono arrivava a Gemini impacchettato
+# due volte.
 
 
-def _derive_key(session_key: str) -> bytes:
-    """SHA-256(sessionKey‖salt) → 32-byte AES-256 key (microseconds, no PBKDF2 needed)."""
-    return hashlib.sha256(session_key.encode('utf-8') + _AES_SALT).digest()
+# Le due pagine di passaggio del QR (collegamento e link scaduto).
+_STILE_PAGINA_LAMPO = (
+    "body{background:#000;color:#fff;margin:0;padding-top:35vh;text-align:center;font-family:sans-serif}"
+    ".m{opacity:.4;margin-bottom:20px}h2{font-weight:400}"
+)
 
 
-def _decrypt_cbc(aes_key: bytes, enc_b64: str) -> str:
-    """Decrypt base64(IV[16] ‖ ciphertext) with AES-256-CBC + PKCS7."""
+def _impronta(dev_tok: str) -> str:
+    """Del gettone del telefono si tiene solo l'impronta: per riconoscerlo basta confrontarla."""
+    return hashlib.sha256(dev_tok.encode("utf-8")).hexdigest()
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  La cifratura dei comandi
+# ══════════════════════════════════════════════════════════════════════
+
+SALE = b"VOID-DASHBOARD-v1"       # lo stesso di app.html: cambiato qui, va cambiato anche li'
+
+
+def chiave_aes(chiave_sessione: str) -> bytes:
+    """I 32 byte dell'AES: SHA-256 della chiave di sei caratteri piu' il sale, come fa app.html."""
+    return hashlib.sha256(chiave_sessione.encode("utf-8") + SALE).digest()
+
+
+def decifra(chiave: bytes, cifrato_b64: str) -> str:
+    """base64(IV di 16 byte ‖ cifrato) in AES-256-CBC con riempimento PKCS7 -> il testo. Solleva se non torna."""
+    from cryptography.hazmat.primitives import padding
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    from cryptography.hazmat.primitives import padding as sym_pad
-    raw      = base64.b64decode(enc_b64)
-    iv, ct   = raw[:16], raw[16:]
-    dec      = Cipher(algorithms.AES(aes_key), modes.CBC(iv)).decryptor()
-    padded   = dec.update(ct) + dec.finalize()
-    unpadder = sym_pad.PKCS7(128).unpadder()
-    return (unpadder.update(padded) + unpadder.finalize()).decode('utf-8')
+
+    grezzo = base64.b64decode(cifrato_b64, validate=True)
+    iv, corpo = grezzo[:16], grezzo[16:]
+    decifratore = Cipher(algorithms.AES(chiave), modes.CBC(iv)).decryptor()
+    togli_riempimento = padding.PKCS7(128).unpadder()
+    chiaro = togli_riempimento.update(decifratore.update(corpo) + decifratore.finalize()) + togli_riempimento.finalize()
+    return chiaro.decode("utf-8")
 
 
-# ── CryptoJS (auto-download once, served locally) ─────────────────────────────
-_CRYPTOJS_CDN  = ("https://cdnjs.cloudflare.com/ajax/libs/"
-                  "crypto-js/4.2.0/crypto-js.min.js")
-_CRYPTOJS_FILE = STATIC_DIR / "crypto-js.min.js"
+# CryptoJS (licenza MIT) sta in static/ e si serve da qui: niente CDN
+# esterno a ogni apertura. Se manca, lo si scarica una volta all'avvio.
+CRYPTOJS = STATIC_DIR / "crypto-js.min.js"
+CRYPTOJS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.2.0/crypto-js.min.js"
 
 
-def _ensure_network_access(port: int) -> None:
-    """Cross-platform, best-effort: open port in the OS firewall for LAN access.
-
-    Runs in a background thread — never blocks uvicorn startup.
-
-    Windows : writes a .bat file, runs it elevated via Windows ShellExecuteW
-              (native UAC dialog, guaranteed to appear). One-time setup.
-    macOS   : osascript admin dialog if the Application Firewall is on.
-    Linux   : pkexec GUI → sudo -n → prints manual command as fallback.
-    """
-    import os
-    import subprocess
-    import sys
-    import tempfile
-    import threading
-
-    # ── Windows ──────────────────────────────────────────────────────────────
-    if sys.platform == "win32":
-        import ctypes
-        import time
-
-        port_rule = f"V.O.I.D. Dashboard Port {port}"
-        prog_rule  = "V.O.I.D. Dashboard Python"
-        py_exe     = sys.executable
-
-        def _netsh_rule_exists(name: str) -> bool:
-            try:
-                r = subprocess.run(
-                    ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
-                    capture_output=True, text=True, timeout=5,
-                )
-                return r.returncode == 0 and "No rules match" not in r.stdout
-            except Exception:
-                return False
-
-        def _network_is_public() -> bool:
-            try:
-                r = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                     "(Get-NetConnectionProfile | "
-                     "Where-Object {$_.NetworkCategory -eq 'Public'} | "
-                     "Measure-Object).Count"],
-                    capture_output=True, text=True, timeout=6,
-                )
-                return r.stdout.strip() not in ("", "0")
-            except Exception:
-                return False
-
-        need_port    = not _netsh_rule_exists(port_rule)
-        need_prog    = not _netsh_rule_exists(prog_rule)
-
-        # Una rete Pubblica non si cambia piu' in Privata da qui. Lo si
-        # faceva, con la finestra dell'amministratore, per far arrivare il
-        # telefono: ma "Privata" vuol dire anche condivisione di file e
-        # rilevamento del PC per tutti gli altri su quella rete, e sul
-        # Wi-Fi di un bar o della scuola e' il contrario di quello che si
-        # vuole. Le regole qui sotto valgono per ogni profilo di rete; se
-        # Windows blocca lo stesso, la scelta la fa chi usa il computer.
-        if _network_is_public():
-            print("[Dashboard] La rete attuale e' Pubblica: se il telefono non si collega, "
-                  "e ti fidi di questa rete, impostala come Privata da Impostazioni → Rete.")
-
-        if not need_port and not need_prog:
-            return  # already fully configured
-
-        # Build a .bat file — netsh, runs fast when elevated
-        bat_lines = ["@echo off"]
-        if need_port:
-            bat_lines.append(
-                f'netsh advfirewall firewall add rule '
-                f'name="{port_rule}" protocol=TCP dir=in '
-                f'localport={port} action=allow'
-            )
-        if need_prog:
-            bat_lines.append(
-                f'netsh advfirewall firewall add rule '
-                f'name="{prog_rule}" dir=in action=allow '
-                f'program="{py_exe}" enable=yes'
-            )
-
-        bat_body = "\r\n".join(bat_lines) + "\r\n"
-        fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="void_fw_")
-        try:
-            os.write(fd, bat_body.encode("mbcs"))   # Windows cmd.exe expects ANSI
-            os.close(fd)
-        except Exception:
-            try:
-                os.close(fd)
-            except Exception:
-                pass
-            return
-
-        # ── Try running directly (succeeds when already admin) ────────────────
-        try:
-            r = subprocess.run(
-                [bat_path], capture_output=True, timeout=8, shell=True
-            )
-            if r.returncode == 0:
-                print(f"[Dashboard] Firewall configured for port {port}.")
-                try:
-                    os.unlink(bat_path)
-                except Exception:
-                    pass
-                return
-        except Exception:
-            pass
-
-        # ── ShellExecuteW: native UAC elevation (most reliable on Windows) ────
-        # ShellExecuteW with verb "runas" always shows the UAC dialog regardless
-        # of UAC level settings. Non-blocking — uvicorn is already running.
-        print("[Dashboard] One-time network setup required.")
-        print("[Dashboard] >>> A Windows security dialog will appear — click 'Yes' <<<")
-        try:
-            ret = ctypes.windll.shell32.ShellExecuteW(
-                None,       # hwnd  (no parent window)
-                "runas",    # verb  (request elevation)
-                bat_path,   # file  (our .bat)
-                None,       # params
-                None,       # working dir
-                0,          # SW_HIDE (run without a visible cmd window)
-            )
-            if int(ret) > 32:
-                # ShellExecuteW returns immediately; bat finishes in ~1 second.
-                # Sleep briefly so the rules are in place before the first retry.
-                time.sleep(2)
-                print(f"[Dashboard] Network setup complete — port {port} is open.")
-                print("[Dashboard] Refresh your phone browser to connect.")
-            else:
-                print("[Dashboard] Setup was not allowed.")
-                print("[Dashboard] Phone connections may fail until V.O.I.D. is run as Administrator.")
-        except Exception as e:
-            print(f"[Dashboard] Firewall setup error: {e}")
-        finally:
-            # Cleanup after the bat has had time to run
-            def _cleanup(path: str) -> None:
-                time.sleep(5)
-                try:
-                    os.unlink(path)
-                except Exception:
-                    pass
-            threading.Thread(target=_cleanup, args=(bat_path,), daemon=True).start()
-        return
-
-    # ── macOS ─────────────────────────────────────────────────────────────────
-    if sys.platform == "darwin":
-        fw_ctl = "/usr/libexec/ApplicationFirewall/socketfilterfw"
-        try:
-            r = subprocess.run(
-                [fw_ctl, "--getglobalstate"], capture_output=True, text=True, timeout=5,
-            )
-            if "disabled" in r.stdout.lower():
-                return  # firewall off — nothing to do
-
-            py = sys.executable
-            listed = subprocess.run(
-                [fw_ctl, "--listapps"], capture_output=True, text=True, timeout=5,
-            )
-            if py in listed.stdout:
-                return  # already allowed
-
-            print("[Dashboard] One-time network setup — enter your password in the macOS dialog.")
-            subprocess.run(
-                ["osascript", "-e",
-                 f'do shell script "{fw_ctl} --add {py} && {fw_ctl} --unblockapp {py}"'
-                 f' with administrator privileges'],
-                timeout=60,
-            )
-        except Exception:
-            pass  # macOS firewall is off by default — silent failure is fine
-        return
-
-    # ── Linux ─────────────────────────────────────────────────────────────────
-    def _privileged(cmd: list[str]) -> bool:
-        for prefix in (["pkexec"], ["sudo", "-n"]):
-            try:
-                r = subprocess.run(prefix + cmd, capture_output=True, timeout=30)
-                if r.returncode == 0:
-                    return True
-            except Exception:
-                pass
-        return False
-
-    try:  # ufw
-        r = subprocess.run(["ufw", "status"], capture_output=True, text=True, timeout=5)
-        if "active" in r.stdout.lower():
-            if _privileged(["ufw", "allow", f"{port}/tcp"]):
-                print(f"[Dashboard] ufw: port {port} allowed.")
-            else:
-                print(f"[Dashboard] Run manually:  sudo ufw allow {port}/tcp")
-            return
-    except FileNotFoundError:
-        pass
-
-    try:  # firewalld
-        r = subprocess.run(
-            ["firewall-cmd", "--state"], capture_output=True, text=True, timeout=5,
-        )
-        if "running" in r.stdout.lower():
-            ok = (_privileged(["firewall-cmd", "--add-port", f"{port}/tcp", "--permanent"])
-                  and _privileged(["firewall-cmd", "--reload"]))
-            if ok:
-                print(f"[Dashboard] firewalld: port {port} allowed.")
-            else:
-                print(f"[Dashboard] Run manually:  sudo firewall-cmd --add-port={port}/tcp --permanent && sudo firewall-cmd --reload")
-            return
-    except FileNotFoundError:
-        pass
-
-    try:  # iptables (not persistent but works until reboot)
-        r = subprocess.run(["iptables", "-L", "INPUT", "-n"], capture_output=True, timeout=5)
-        if r.returncode == 0:
-            if _privileged(["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"]):
-                print(f"[Dashboard] iptables: port {port} opened.")
-            else:
-                print(f"[Dashboard] Run manually:  sudo iptables -A INPUT -p tcp --dport {port} -j ACCEPT")
-    except FileNotFoundError:
-        pass  # no iptables means firewall is probably off — nothing to do
-
-
-def _ensure_crypto_js() -> None:
-    if _CRYPTOJS_FILE.exists():
+def _scarica_cryptojs() -> None:
+    if CRYPTOJS.exists():
         return
     try:
         import urllib.request
-        print("[Dashboard] Downloading CryptoJS (one-time setup)…")
-        urllib.request.urlretrieve(_CRYPTOJS_CDN, str(_CRYPTOJS_FILE))
-        print("[Dashboard] CryptoJS cached — will serve locally from now on.")
-    except Exception as e:
-        print(f"[Dashboard] CryptoJS download failed: {e}")
-        print("[Dashboard] Encryption will fall back to CDN load on client.")
+
+        urllib.request.urlretrieve(CRYPTOJS_CDN, str(CRYPTOJS))
+        print("[Dashboard] CryptoJS scaricato: da ora si serve da qui.")
+    except Exception as e:  # noqa: BLE001 — la pagina lo prendera' dal CDN
+        print(f"[Dashboard] CryptoJS non scaricato ({e}): il telefono lo prendera' dal CDN.")
 
 
-_ensure_crypto_js()
+# ══════════════════════════════════════════════════════════════════════
+#  La rete del computer
+# ══════════════════════════════════════════════════════════════════════
+
+def comandi_firewall(porta: int, programma: str) -> list[list[str]]:
+    """Le due regole del firewall di Windows che fanno arrivare il telefono: la porta e il programma.
+
+    Valgono per ogni profilo di rete. La rete non si cambia da Pubblica a
+    Privata: "Privata" vuol dire anche condivisione dei file e PC visibile
+    a tutti, e sul Wi-Fi della scuola o di un bar e' il contrario di quello
+    che si vuole. Quella scelta resta a chi usa il computer.
+    """
+    regola = ["netsh", "advfirewall", "firewall", "add", "rule"]
+    return [[*regola, f"name=V.O.I.D. Dashboard Port {porta}", "protocol=TCP", "dir=in", f"localport={porta}",
+             "action=allow"],
+            [*regola, "name=V.O.I.D. Dashboard Python", "dir=in", "action=allow", f"program={programma}",
+             "enable=yes"]]
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
+def _regola_presente(comando: list[str]) -> bool:
+    nome = next(p for p in comando if p.startswith("name="))
+    try:
+        esito = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", nome],
+                               capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return esito.returncode == 0 and "No rules match" not in esito.stdout and "Nessuna regola" not in esito.stdout
 
-def _local_ip() -> str:
-    """Return the best LAN-facing IPv4 address, no internet required."""
-    # Method 1: route trick (fast, works when internet is available)
-    for probe in ("8.8.8.8", "1.1.1.1", "192.168.1.1"):
+
+def _per_il_batch(parte: str) -> str:
+    return f'"{parte}"' if " " in parte else parte
+
+
+def apri_il_firewall(porta: int) -> None:
+    """Mette le regole che mancano. Da un thread: puo' aspettare la finestra di Windows.
+
+    Prima si prova senza permessi (riesce se V.O.I.D. gira come
+    amministratore); altrimenti un file .bat temporaneo si lancia con
+    "runas", e Windows chiede il permesso una volta sola.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        rete = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                               "(Get-NetConnectionProfile).NetworkCategory"], capture_output=True, text=True,
+                              timeout=6).stdout
+        if "Public" in rete:
+            print("[Dashboard] La rete e' Pubblica: se il telefono non arriva, e ti fidi di questa rete, "
+                  "impostala come Privata da Impostazioni → Rete.")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    mancanti = [c for c in comandi_firewall(porta, sys.executable) if not _regola_presente(c)]
+    if not mancanti:
+        return
+    if all(subprocess.run(c, capture_output=True, timeout=10).returncode == 0 for c in mancanti):
+        print(f"[Dashboard] Firewall aperto per la porta {porta}.")
+        return
+    descrittore, percorso = tempfile.mkstemp(suffix=".bat", prefix="void_firewall_")
+    with os.fdopen(descrittore, "w", encoding="mbcs") as f:      # cmd.exe legge il batch nella codifica ANSI
+        f.write("@echo off\r\n" + "".join(" ".join(_per_il_batch(p) for p in c) + "\r\n" for c in mancanti))
+    print("[Dashboard] Per far arrivare il telefono serve un permesso: rispondi Si' alla finestra di Windows.")
+    import ctypes
+
+    esito = ctypes.windll.shell32.ShellExecuteW(None, "runas", percorso, None, None, 0)  # 0: senza finestra
+    if int(esito) <= 32:
+        print("[Dashboard] Permesso non dato: il telefono potrebbe non arrivare.")
+    threading.Timer(10.0, lambda: Path(percorso).unlink(missing_ok=True)).start()
+
+
+def ip_di_casa() -> str:
+    """L'indirizzo del PC sulla rete di casa.
+
+    Un socket UDP "collegato" a un indirizzo di documentazione non manda
+    niente, ma fa scegliere a Windows l'interfaccia d'uscita: e' quella.
+    """
+    for prova in ("192.0.2.1", "10.255.255.255"):
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(0.5)
-            s.connect((probe, 80))
-            ip = s.getsockname()[0]
-            s.close()
-            if not ip.startswith("127."):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((prova, 9))
+                ip = s.getsockname()[0]
+            if not ip.startswith(("127.", "0.")):
                 return ip
-        except Exception:
-            pass
-
-    # Method 2: hostname resolution (works offline on most systems)
+        except OSError:
+            continue
     try:
         ip = socket.gethostbyname(socket.gethostname())
         if not ip.startswith("127."):
             return ip
-    except Exception:
+    except OSError:
         pass
-
-    # Method 3: enumerate all interfaces (fully offline, no external deps)
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = str(info[4][0])
-            if not ip.startswith("127.") and not ip.startswith("169.254."):
-                return ip
-    except Exception:
-        pass
-
     return "127.0.0.1"
 
 
-def _read(name: str) -> str:
-    return (STATIC_DIR / name).read_text(encoding="utf-8")
+def pagina(nome: str) -> str:
+    return (STATIC_DIR / nome).read_text(encoding="utf-8")
 
 
-# ── DashboardServer ───────────────────────────────────────────────────────────
+def nome_sicuro(grezzo: str) -> str:
+    """Il nome di un file caricato, senza cartelle e senza i caratteri che Windows vieta."""
+    nome = re.split(r"[\\/]", grezzo or "")[-1]
+    nome = re.sub(r'[<>:"|?*\x00-\x1f]', "_", nome).strip(". ")
+    return nome or "upload"
 
-class DashboardServer:
 
-    def __init__(self):
-        self._ip                          = _local_ip()
-        self._tokens: dict[str, float]    = {}   # token → quando scade
-        self._token_keys: dict[str, str]  = {}   # auth_token → session_key
-        self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
-        self._clients: set[WebSocket]     = set()
-        self._history: list[dict]         = []
-        self._command_queue               = asyncio.Queue()
-        self._wake_callback               = None
-        self._connect_callback            = None
-        self._pending_keys: dict[str, float] = {}
-        self._sbagliati: dict[str, list[float]] = {}   # indirizzo → tentativi sbagliati
-        self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
-        self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
-        self._uploads_dir                 = UPLOADS_DIR
-        self._login_html                  = _read("login.html")
-        self._app_html                    = _read("app.html")
-        self.app                          = self._build_app()
+def nome_libero(cartella: Path, nome: str) -> Path:
+    """«nota.txt», o «nota_1.txt» se c'e' gia', e cosi' via. Tocca il disco: da un thread."""
+    p = Path(nome)
+    candidato, n = cartella / nome, 1
+    while candidato.exists():
+        candidato, n = cartella / f"{p.stem}_{n}{p.suffix}", n + 1
+    return candidato
 
-    # ── one-time key management ───────────────────────────────────────────
 
-    def new_key(self, expiry_secs: int = 600) -> str:
-        now = time.time()
-        self._pending_keys = {k: v for k, v in self._pending_keys.items() if v > now}
-        key = ''.join(secrets.choice(_KEY_CHARS) for _ in range(6))
-        self._pending_keys[key] = now + expiry_secs
-        return key
+def cartella_caricamenti() -> Path:
+    """Dove finiscono i file mandati dal telefono: Download\\V.O.I.D. Uploads."""
+    from actions.apri_file import cartella_nota
 
-    @staticmethod
-    def _ssl_enabled() -> bool:
-        certs = BASE_DIR / "config" / "certs"
-        return (certs / "void.key").exists() and (certs / "void.crt").exists()
-
-    def get_url(self) -> str:
-        proto = "https" if self._ssl_enabled() else "http"
-        return f"{proto}://{self._ip}:{PORT}"
-
-    def get_manual_url(self) -> str:
-        """URL for manual browser entry. When HTTPS active, points to alias port (also HTTPS)."""
-        if self._ssl_enabled():
-            return f"{self._ip}:{PORT + 1}"
-        return f"{self._ip}:{PORT}"
-
-    def _aes_key(self, session_key: str) -> bytes:
-        if session_key not in self._aes_cache:
-            self._aes_cache[session_key] = _derive_key(session_key)
-        return self._aes_cache[session_key]
-
-    def _decrypt(self, token: str, enc_b64: str) -> str | None:
-        sk = self._token_keys.get(token)
-        if not sk:
-            return None
+    for cartella in (cartella_nota("download") / "V.O.I.D. Uploads", BASE_DIR / "uploads"):
         try:
-            return _decrypt_cbc(self._aes_key(sk), enc_b64)
-        except Exception:
+            cartella.mkdir(parents=True, exist_ok=True)
+            return cartella
+        except OSError:
+            continue
+    return BASE_DIR / "uploads"
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  La dashboard
+# ══════════════════════════════════════════════════════════════════════
+
+class Dashboard:
+    def __init__(self) -> None:
+        self._ip = ip_di_casa()
+        self._chiavi: dict[str, float] = {}                # chiave di sei caratteri -> quando scade
+        self._accessi: dict[str, tuple[float, str]] = {}   # gettone -> (quando scade, la sua chiave)
+        self._aes: dict[str, bytes] = {}                   # chiave -> AES, ricavato una volta
+        self._errori: dict[str, list[float]] = {}          # indirizzo -> tentativi sbagliati
+        self._telefoni: dict[str, dict] = {}               # impronta -> {session_key, scade}, solo in memoria
+        self._collegati: set[WebSocket] = set()
+        self.storia: list[dict] = []                       # quello che si e' detto, per chi arriva dopo
+        self.comandi: asyncio.Queue[str] = asyncio.Queue()
+        self.audio_telefono: asyncio.Queue[bytes] = asyncio.Queue(maxsize=200)
+        self._si_collega: Callable[[], None] | None = None
+        self._sveglia: Callable[[], None] | None = None
+        self.cartella_caricamenti = cartella_caricamenti()
+        self._pagina_accesso = pagina("login.html")
+        self._pagina_app = pagina("app.html")
+        self.app = self._costruisci()
+
+    # ── chiavi, accessi, tentativi ────────────────────────────────────
+
+    def nuova_chiave(self) -> str:
+        """La chiave di sei caratteri da mostrare sul PC (e nel QR): dieci minuti, una volta sola."""
+        adesso = time.time()
+        self._chiavi = {k: scade for k, scade in self._chiavi.items() if scade > adesso}
+        chiave = "".join(secrets.choice(LETTERE_CHIAVE) for _ in range(6))
+        self._chiavi[chiave] = adesso + DURATA_CHIAVE_S
+        return chiave
+
+    def _usa_chiave(self, detta: str) -> str | None:
+        """La chiave, se e' buona (e da adesso non vale piu'); altrimenti None."""
+        chiave = (detta or "").strip().upper()
+        if self._chiavi.get(chiave, 0.0) > time.time():
+            del self._chiavi[chiave]
+            return chiave
+        return None
+
+    def nuovo_accesso(self, chiave: str) -> str:
+        """Un gettone di sessione per chi e' appena entrato con quella chiave."""
+        adesso = time.time()
+        for scaduto in [g for g, (scade, _) in self._accessi.items() if scade <= adesso]:
+            del self._accessi[scaduto]
+        gettone = secrets.token_urlsafe(32)
+        self._accessi[gettone] = (adesso + DURATA_SESSIONE_S, chiave)
+        return gettone
+
+    def _chiave_di(self, gettone: str) -> str | None:
+        """La chiave legata al gettone, se il gettone vale; un gettone scaduto se ne va."""
+        accesso = self._accessi.get(gettone) if gettone else None
+        if accesso is None:
+            return None
+        if accesso[0] <= time.time():
+            del self._accessi[gettone]
+            return None
+        return accesso[1]
+
+    def _decifra(self, gettone: str, cifrato: str) -> str | None:
+        chiave = self._chiave_di(gettone)
+        if chiave is None:
+            return None
+        if chiave not in self._aes:
+            self._aes[chiave] = chiave_aes(chiave)
+        try:
+            return decifra(self._aes[chiave], cifrato)
+        except Exception:  # noqa: BLE001 — base64, riempimento o UTF-8 sbagliati: un comando che non vale
             return None
 
-    # ── token ────────────────────────────────────────────────────────────
-
-    def _token_valido(self, tok: str) -> bool:
-        """Vero se il token esiste e non e' scaduto (vedi DURATA_SESSIONE_S)."""
-        scade = self._tokens.get(tok) if tok else None
-        if scade is None:
-            return False
-        if scade <= time.time():
-            self._tokens.pop(tok, None)
-            self._token_keys.pop(tok, None)
-            return False
-        return True
-
-    def _nuovo_token(self, session_key: str) -> str:
-        """Un token di sessione per chi e' appena entrato."""
+    def _bloccato(self, ip: str) -> bool:
+        """Vero se `ip` ha sbagliato TENTATIVI_MAX volte nella finestra."""
         adesso = time.time()
-        # I token scaduti se ne vanno qui, senza un compito apposta.
-        for vecchio in [t for t, scade in self._tokens.items() if scade <= adesso]:
-            self._tokens.pop(vecchio, None)
-            self._token_keys.pop(vecchio, None)
-        tok = secrets.token_urlsafe(32)
-        self._tokens[tok] = adesso + DURATA_SESSIONE_S
-        self._token_keys[tok] = session_key
-        self._aes_key(session_key)                   # pre-derive & cache
-        return tok
-
-    # ── tentativi di accesso ─────────────────────────────────────────────
-
-    @staticmethod
-    def _indirizzo(req: "Request") -> str:
-        return req.client.host if req.client else "?"
-
-    def _troppi_tentativi(self, ip: str) -> bool:
-        """Vero se `ip` ha sbagliato troppe volte di recente (vedi TENTATIVI_MAX)."""
-        adesso = time.time()
-        recenti = [t for t in self._sbagliati.get(ip, []) if adesso - t < FINESTRA_TENTATIVI_S]
+        recenti = [t for t in self._errori.get(ip, []) if adesso - t < FINESTRA_TENTATIVI_S]
         if recenti:
-            self._sbagliati[ip] = recenti
+            self._errori[ip] = recenti
         else:
-            self._sbagliati.pop(ip, None)
+            self._errori.pop(ip, None)
         return len(recenti) >= TENTATIVI_MAX
 
-    def _tentativo_sbagliato(self, ip: str) -> None:
-        if len(self._sbagliati) > 1000:          # non deve crescere senza fine
-            self._sbagliati.clear()
-        self._sbagliati.setdefault(ip, []).append(time.time())
+    def _sbagliato(self, ip: str) -> None:
+        if len(self._errori) > 1000:          # un elenco che non deve crescere senza fine
+            self._errori.clear()
+        self._errori.setdefault(ip, []).append(time.time())
         print(f"[Dashboard] Accesso rifiutato da {ip} "
-              f"({len(self._sbagliati[ip])}/{TENTATIVI_MAX} in {FINESTRA_TENTATIVI_S / 60:.0f} min)")
+              f"({len(self._errori[ip])}/{TENTATIVI_MAX} in {FINESTRA_TENTATIVI_S / 60:.0f} min)")
 
-    # ── callbacks ────────────────────────────────────────────────────────
+    # ── chi ascolta ───────────────────────────────────────────────────
 
-    def set_wake_callback(self, fn) -> None:
-        self._wake_callback = fn
+    def quando_si_collega(self, funzione: Callable[[], None]) -> None:
+        self._si_collega = funzione
 
-    def set_connect_callback(self, fn) -> None:
-        self._connect_callback = fn
+    def quando_sveglia(self, funzione: Callable[[], None]) -> None:
+        """Il tasto SVEGLIA del telefono: V.O.I.D. si mette in ascolto come dopo «ok void»."""
+        self._sveglia = funzione
 
-    # ── broadcast ────────────────────────────────────────────────────────
+    def _collegato(self, come: str) -> None:
+        if self._si_collega is not None:
+            self._si_collega()
+        in_sottofondo(self.annuncia({"type": "sys", "text": come}))
 
-    async def broadcast(self, msg: dict) -> None:
-        self._history.append(msg)
-        if len(self._history) > 300:
-            self._history = self._history[-300:]
-        dead: set[WebSocket] = set()
-        for ws in list(self._clients):
+    async def _comando(self, testo: str) -> None:
+        await self.comandi.put(testo)       # main.py lo manda a Gemini cosi' com'e', anche da dormiente
+
+    # ── indirizzi ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _con_certificato() -> bool:
+        return (CERTIFICATI / "void.key").exists() and (CERTIFICATI / "void.crt").exists()
+
+    def indirizzo(self) -> str:
+        """Quello del QR."""
+        return f"{'https' if self._con_certificato() else 'http'}://{self._ip}:{PORT}"
+
+    def indirizzo_a_mano(self) -> str:
+        """Quello da scrivere nel browser. Con il certificato e' la porta accanto (vedi _servi_accanto)."""
+        return f"{self._ip}:{PORT + 1 if self._con_certificato() else PORT}"
+
+    # ── a tutti i telefoni collegati ──────────────────────────────────
+
+    async def annuncia(self, messaggio: dict) -> None:
+        """Manda `messaggio` a tutte le pagine aperte, e lo tiene per chi arriva dopo (gli ultimi 300)."""
+        self.storia = [*self.storia[-299:], messaggio]
+        caduti = set()
+        for ws in list(self._collegati):
             try:
-                await ws.send_json(msg)
-            except Exception:
-                dead.add(ws)
-        self._clients -= dead
+                await ws.send_json(messaggio)
+            except Exception:  # noqa: BLE001 — una pagina chiusa male: si toglie
+                caduti.add(ws)
+        self._collegati -= caduti
 
-    # ── FastAPI app ───────────────────────────────────────────────────────
+    # ══════════════════════════════════════════════════════════════
+    #  Le strade
+    # ══════════════════════════════════════════════════════════════
 
-    def _build_app(self) -> "FastAPI":
-        app = FastAPI(docs_url=None, redoc_url=None)
+    def _costruisci(self) -> FastAPI:
+        app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-        def _auth(req: Request) -> bool:
-            tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            return self._token_valido(tok)
+        def gettone_di(req: Request) -> str:
+            return req.headers.get("authorization", "").removeprefix("Bearer ").strip()
 
-        # serve CryptoJS from local cache, fallback to CDN redirect
+        def entrato(req: Request) -> bool:
+            return self._chiave_di(gettone_di(req)) is not None
+
+        def fuori() -> JSONResponse:
+            return JSONResponse({"error": "Accesso scaduto: rientra"}, status_code=401)
+
+        def ip(req: Request) -> str:
+            return req.client.host if req.client else "?"
+
         @app.get("/static/crypto.js")
-        async def serve_crypto():
-            if _CRYPTOJS_FILE.exists():
-                return FileResponse(str(_CRYPTOJS_FILE),
-                                    media_type="application/javascript")
-            from fastapi.responses import RedirectResponse
-            return RedirectResponse(_CRYPTOJS_CDN)
+        async def cryptojs() -> Any:
+            if CRYPTOJS.exists():
+                return FileResponse(CRYPTOJS, media_type="application/javascript")
+            return RedirectResponse(CRYPTOJS_CDN)
 
         @app.get("/login", response_class=HTMLResponse)
-        async def login_page():
-            return HTMLResponse(self._login_html)
+        async def pagina_accesso() -> HTMLResponse:
+            return HTMLResponse(self._pagina_accesso)
 
         @app.get("/", response_class=HTMLResponse)
-        async def index():
-            # Auth is handled client-side via sessionStorage bearer token.
-            # Server-side header auth can't work here because browser navigations
-            # don't send custom headers (location.href doesn't carry Authorization).
-            html = (self._app_html
-                    .replace("__IP__", self._ip)
-                    .replace("__PORT__", str(PORT)))
-            return HTMLResponse(html)
+        async def pagina_app() -> HTMLResponse:
+            # Chi e' entrato lo sa la pagina (il gettone sta nel suo
+            # sessionStorage): una navigazione del browser non porta
+            # intestazioni, quindi qui non si puo' controllare.
+            return HTMLResponse(self._pagina_app)
+
+        # ── entrare ───────────────────────────────────────────────────
 
         @app.post("/login")
-        async def login(req: Request):
-            ip = self._indirizzo(req)
-            if self._troppi_tentativi(ip):
+        async def accedi(req: Request) -> JSONResponse:
+            if self._bloccato(ip(req)):
                 return JSONResponse({"ok": False, "error": "Troppi tentativi: riprova fra qualche minuto"},
                                     status_code=429)
-            body    = await req.json()
-            entered = str(body.get("pin", "")).strip().upper()
-            now     = time.time()
-            if entered in self._pending_keys and self._pending_keys[entered] > now:
-                del self._pending_keys[entered]          # one-time use
-                tok = self._nuovo_token(entered)
-                if self._connect_callback:
-                    self._connect_callback()
-                in_sottofondo(self.broadcast(
-                    {"type": "sys", "text": "Remote connection established."}
-                ))
-                # Bearer token in response body — no cookies needed (works on any browser/HTTP)
-                return JSONResponse({"ok": True, "token": tok})
-            self._tentativo_sbagliato(ip)
-            return JSONResponse({"ok": False, "error": "Invalid or expired key"},
-                                status_code=401)
+            try:
+                corpo = await req.json()
+            except ValueError:
+                corpo = {}
+            chiave = self._usa_chiave(str(corpo.get("pin", "")) if isinstance(corpo, dict) else "")
+            if chiave is None:
+                self._sbagliato(ip(req))
+                return JSONResponse({"ok": False, "error": "Chiave sbagliata o scaduta"}, status_code=401)
+            gettone = self.nuovo_accesso(chiave)
+            self._collegato("Telefono collegato con la chiave.")
+            # La chiave com'e' davvero (maiuscola): la pagina ne ricava l'AES dei comandi.
+            return JSONResponse({"ok": True, "token": gettone, "key": chiave})
 
         @app.get("/auto-login")
-        async def auto_login(req: Request, key: str = ""):
-            """QR code target — validates one-time key, creates session, redirects phone."""
-            # Come /login: la chiave si scrive anche a mano nella barra
-            # dell'indirizzo, dove la tastiera del telefono mette le minuscole.
-            key = key.strip().upper()
-            now = time.time()
-            ip = self._indirizzo(req)
-            troppi = self._troppi_tentativi(ip)
-            if troppi or not key or key not in self._pending_keys or self._pending_keys[key] <= now:
-                if not troppi:
-                    self._tentativo_sbagliato(ip)
-                return HTMLResponse("""<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
-<style>
-  body{background:#07090f;color:#dde3ed;font-family:sans-serif;
-       display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}
-  h2{color:#f87171;margin-bottom:12px}p{color:#5e6a7e;font-size:14px}
-</style></head>
-<body><div><h2>Link Expired</h2>
-<p>Press <strong style="color:#dde3ed">Remote Control</strong> in V.O.I.D. to get a new QR code.</p>
-</div></body></html>""")
-
-            del self._pending_keys[key]
-            tok     = self._nuovo_token(key)
-            dev_tok = secrets.token_urlsafe(32)
-            self._device_sessions[dev_tok] = {"session_key": key,
-                                              "scade": now + DURATA_DISPOSITIVO_S}
-
-            if self._connect_callback:
-                self._connect_callback()
-            in_sottofondo(self.broadcast(
-                {"type": "sys", "text": "Remote connection established via QR code."}
-            ))
-
-            return HTMLResponse(f"""<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
-<style>
-  body{{background:#07090f;color:#dde3ed;font-family:sans-serif;
-       display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}}
-  p{{color:#5e6a7e;font-size:14px}}
-</style></head>
-<body>
-<script>
-  sessionStorage.setItem('void_token','{tok}');
-  sessionStorage.setItem('void_key','{key}');
-  localStorage.setItem('void_device_token','{dev_tok}');
-  setTimeout(function(){{location.replace('/')}},400);
-</script>
-<p>Connecting to V.O.I.D.…</p>
-</body></html>""")
+        async def dal_qr(req: Request, key: str = "") -> HTMLResponse:
+            """Dove porta il QR. La chiave vale anche scritta a mano, in minuscolo."""
+            bloccato = self._bloccato(ip(req))
+            chiave = None if bloccato else self._usa_chiave(key)
+            if chiave is None:
+                if not bloccato:
+                    self._sbagliato(ip(req))
+                return HTMLResponse(_lampo('<h2>LINK SCADUTO</h2><p>Premi CONTROLLO REMOTO su V.O.I.D.<br>'
+                                           'per avere un QR nuovo.</p>'))
+            gettone = self.nuovo_accesso(chiave)
+            del_telefono = secrets.token_urlsafe(32)
+            self._telefoni[_impronta(del_telefono)] = {"session_key": chiave,
+                                                       "scade": time.time() + DURATA_DISPOSITIVO_S}
+            self._collegato("Telefono collegato col QR.")
+            # Il gettone e la chiave servono a questa scheda; il gettone del
+            # telefono resta nel telefono, per rientrare da solo.
+            return HTMLResponse(_lampo(
+                "<p>COLLEGAMENTO A V.O.I.D.…</p>",
+                f"sessionStorage.setItem('void_token','{gettone}');"
+                f"sessionStorage.setItem('void_key','{chiave}');"
+                f"localStorage.setItem('void_device_token','{del_telefono}');"
+                "setTimeout(function(){location.replace('/')},400);"))
 
         @app.post("/api/device-login")
-        async def device_login_ep(req: Request):
-            """Return a fresh auth token for a previously paired device token."""
-            ip = self._indirizzo(req)
-            if self._troppi_tentativi(ip):
+        async def rientra(req: Request) -> JSONResponse:
+            """Il telefono abbinato col QR chiede un gettone nuovo con il suo."""
+            if self._bloccato(ip(req)):
                 return JSONResponse({"ok": False}, status_code=429)
             try:
-                body = await req.json()
-            except Exception:
+                corpo = await req.json()
+            except ValueError:
                 return JSONResponse({"ok": False}, status_code=400)
-            dev_tok = (body.get("device_token") or "").strip()
-            if not dev_tok or dev_tok not in self._device_sessions:
-                self._tentativo_sbagliato(ip)
+            del_telefono = str(corpo.get("device_token") or "").strip() if isinstance(corpo, dict) else ""
+            impronta = _impronta(del_telefono) if del_telefono else ""
+            abbinato = self._telefoni.get(impronta)
+            if abbinato is None:
+                self._sbagliato(ip(req))
                 return JSONResponse({"ok": False}, status_code=401)
-            if self._device_sessions[dev_tok].get("scade", 0.0) <= time.time():
-                # Scaduto: il telefono torna al modulo e si rifa' il QR.
-                del self._device_sessions[dev_tok]
+            if float(abbinato.get("scade") or 0.0) <= time.time():
+                # Passato il mese: il telefono torna alla pagina d'accesso e si rifa' il QR.
+                del self._telefoni[impronta]
                 return JSONResponse({"ok": False}, status_code=401)
-            session_key = self._device_sessions[dev_tok]["session_key"]
-            tok = self._nuovo_token(session_key)
-            if self._connect_callback:
-                self._connect_callback()
-            in_sottofondo(self.broadcast(
-                {"type": "sys", "text": "Known device reconnected automatically."}
-            ))
-            return JSONResponse({"ok": True, "token": tok, "key": session_key})
+            chiave = abbinato["session_key"]
+            gettone = self.nuovo_accesso(chiave)
+            self._collegato("Telefono riconosciuto: rientrato da solo.")
+            return JSONResponse({"ok": True, "token": gettone, "key": chiave})
 
         @app.post("/api/revoke-devices")
-        async def revoke_devices(req: Request):
-            """Invalidate all persistent device tokens (admin action)."""
-            if not _auth(req):
-                return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            count = len(self._device_sessions)
-            self._device_sessions.clear()
-            return JSONResponse({"ok": True, "revoked": count})
+        async def dimentica_telefoni(req: Request) -> JSONResponse:
+            """Nessun telefono rientra piu' da solo: tutti di nuovo col QR."""
+            if not entrato(req):
+                return fuori()
+            quanti = len(self._telefoni)
+            self._telefoni.clear()
+            return JSONResponse({"ok": True, "revoked": quanti})
+
+        # ── comandi ───────────────────────────────────────────────────
+
+        def testo_del_comando(gettone: str, dati: dict) -> str | None:
+            """Il testo di un comando, cifrato ("enc") o in chiaro ("text"); None se il cifrato non torna."""
+            if dati.get("enc"):
+                return self._decifra(gettone, str(dati["enc"]))
+            return str(dati.get("text") or "").strip()
 
         @app.post("/api/command")
-        async def command(req: Request):
-            if not _auth(req):
-                return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            body  = await req.json()
-            token = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            enc   = body.get("enc", "")
-            if enc:
-                text = self._decrypt(token, enc)
-                if text is None:
-                    return JSONResponse({"error": "Decryption failed"}, status_code=400)
-            else:
-                text = (body.get("text") or "").strip()
-            if text:
-                await self._command_queue.put(text)
-                if self._wake_callback:
-                    self._wake_callback()
+        async def comando(req: Request) -> JSONResponse:
+            if not entrato(req):
+                return fuori()
+            try:
+                corpo = await req.json()
+            except ValueError:
+                corpo = {}
+            testo = testo_del_comando(gettone_di(req), corpo if isinstance(corpo, dict) else {})
+            if testo is None:
+                return JSONResponse({"error": "Comando non leggibile: ricarica la pagina"}, status_code=400)
+            if testo:
+                await self._comando(testo)
             return JSONResponse({"ok": True})
 
         @app.post("/api/wake")
-        async def wake_ep(req: Request):
-            if not _auth(req):
-                return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            if self._wake_callback:
-                self._wake_callback()
+        async def sveglia(req: Request) -> JSONResponse:
+            if not entrato(req):
+                return fuori()
+            if self._sveglia is not None:
+                self._sveglia()
             return JSONResponse({"ok": True})
 
-        # ── Phone mic real-time audio → Gemini Live ──────────────────────────
+        # ── il microfono del telefono ─────────────────────────────────
 
         @app.websocket("/ws/phone-audio")
-        async def phone_audio_ws(websocket: WebSocket, token: str = ""):
-            tok = token.strip()
-            if not self._token_valido(tok):
+        async def microfono(websocket: WebSocket, token: str = "") -> None:
+            if self._chiave_di(token.strip()) is None:
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
-            in_sottofondo(self.broadcast(
-                {"type": "sys", "text": "Phone microphone live."}
-            ))
+            in_sottofondo(self.annuncia({"type": "sys", "text": "Microfono del telefono acceso."}))
             try:
                 while True:
-                    data = await websocket.receive_bytes()
+                    dati = await websocket.receive_bytes()
                     try:
-                        self._phone_audio_queue.put_nowait(
-                            {"data": data, "mime_type": "audio/pcm"}
-                        )
+                        self.audio_telefono.put_nowait(dati)
                     except asyncio.QueueFull:
-                        pass  # drop frame rather than block
+                        pass      # meglio perdere un pezzo che fermare chi arriva dopo
             except WebSocketDisconnect:
                 pass
             finally:
-                in_sottofondo(self.broadcast(
-                    {"type": "sys", "text": "Phone microphone stopped."}
-                ))
+                in_sottofondo(self.annuncia({"type": "sys", "text": "Microfono del telefono spento."}))
 
-        # ── File sharing ──────────────────────────────────────────────────────
+        # ── i file ────────────────────────────────────────────────────
 
-        def _safe_filename(raw: str) -> str:
-            name = Path(raw).name                          # strip path components
-            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name).strip(". ")
-            return name or "upload"
-
-        def _nome_libero(cartella: Path, safe: str) -> Path:
-            """Il primo nome non occupato. Tocca il disco: va in un thread."""
-            dest = cartella / safe
-            stem, suffix = Path(safe).stem, Path(safe).suffix
-            contatore = 1
-            while dest.exists():
-                dest = cartella / f"{stem}_{contatore}{suffix}"
-                contatore += 1
-            return dest
-
-        if _UPLOAD_OK:
+        if CARICAMENTI_OK:
             @app.post("/api/upload")
-            async def upload_file(req: Request, file: UploadFile = FastAPIFile(...)):
-                if not _auth(req):
-                    return JSONResponse({"error": "Unauthorized"}, status_code=401)
-
-                # IL DISCO NON SI TOCCA DAL CICLO ASYNCIO. Questa coroutine
-                # gira nello stesso ciclo della sessione Live: aprire il
-                # file, cercare un nome libero e scrivere i pezzi erano
-                # tutte chiamate sincrone, e un telefono che manda mezzo
-                # giga (MAX_UPLOAD_MB) fermava la voce per tutta la durata
-                # della scrittura — e con il ciclo fermo il websocket di
-                # Gemini smette di rispondere ai ping e la sessione cade
-                # ("1011 keepalive ping timeout"). Ogni pezzo va in un
-                # thread, e fra un pezzo e l'altro il ciclo respira.
-                safe = _safe_filename(file.filename or "upload")
-                dest = await asyncio.to_thread(_nome_libero, self._uploads_dir, safe)
-
-                size = 0
-                troppo_grande = False
-                max_bytes = MAX_UPLOAD_MB * 1024 * 1024
+            async def ricevi(req: Request, file: UploadFile = File(...)) -> JSONResponse:  # noqa: B008 — e' il modo di FastAPI
+                if not entrato(req):
+                    return fuori()
+                # IL DISCO NON SI TOCCA DAL CICLO ASYNCIO: e' lo stesso della
+                # voce. Mezzo giga scritto da qui fermava la voce per tutta la
+                # scrittura, e col ciclo fermo il websocket di Gemini smette
+                # di rispondere ai ping ("1011 keepalive ping timeout"). Ogni
+                # pezzo va in un thread, e fra un pezzo e l'altro il ciclo respira.
+                dove = await asyncio.to_thread(nome_libero, self.cartella_caricamenti, nome_sicuro(file.filename or ""))
+                peso, massimo = 0, MAX_UPLOAD_MB * 1024 * 1024
                 try:
-                    fout = await asyncio.to_thread(open, dest, "wb")
+                    uscita = await asyncio.to_thread(open, dove, "wb")
                     try:
-                        while True:
-                            chunk = await file.read(PEZZO_UPLOAD)
-                            if not chunk:
+                        while pezzo := await file.read(PEZZO_UPLOAD):
+                            peso += len(pezzo)
+                            if peso > massimo:
                                 break
-                            size += len(chunk)
-                            if size > max_bytes:
-                                troppo_grande = True
-                                break
-                            await asyncio.to_thread(fout.write, chunk)
+                            await asyncio.to_thread(uscita.write, pezzo)
                     finally:
-                        await asyncio.to_thread(fout.close)
-                    if troppo_grande:
-                        await asyncio.to_thread(lambda: dest.unlink(missing_ok=True))
-                        return JSONResponse(
-                            {"error": f"File too large (max {MAX_UPLOAD_MB} MB)"},
-                            status_code=413,
-                        )
-                except Exception as exc:
-                    try:
-                        await asyncio.to_thread(lambda: dest.unlink(missing_ok=True))
-                    except Exception:
-                        pass
-                    return JSONResponse({"error": str(exc)}, status_code=500)
-
-                in_sottofondo(self.broadcast({
-                    "type": "file_received",
-                    "name": dest.name,
-                    "size": size,
-                    "saved_to": str(self._uploads_dir),
-                }))
-                return JSONResponse({"ok": True, "name": dest.name, "size": size})
+                        await asyncio.to_thread(uscita.close)
+                except OSError as e:
+                    await asyncio.to_thread(dove.unlink, missing_ok=True)
+                    return JSONResponse({"error": f"non riesco a salvarlo: {e}"}, status_code=500)
+                if peso > massimo:
+                    await asyncio.to_thread(dove.unlink, missing_ok=True)
+                    return JSONResponse({"error": f"troppo grande (al massimo {MAX_UPLOAD_MB} MB)"}, status_code=413)
+                in_sottofondo(self.annuncia({"type": "file_received", "name": dove.name, "size": peso,
+                                             "saved_to": str(self.cartella_caricamenti)}))
+                return JSONResponse({"ok": True, "name": dove.name, "size": peso})
         else:
             @app.post("/api/upload")
-            async def upload_unavailable(req: Request):
-                return JSONResponse(
-                    {"error": "File uploads require: pip install python-multipart"},
-                    status_code=503,
-                )
+            async def senza_caricamenti() -> JSONResponse:
+                return JSONResponse({"error": "per ricevere file serve: pip install python-multipart"},
+                                    status_code=503)
+
+        def elenco() -> list[dict]:
+            file = [p for p in self.cartella_caricamenti.iterdir() if p.is_file()]
+            file.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            return [{"name": p.name, "size": p.stat().st_size} for p in file]
 
         @app.get("/api/files")
-        async def list_files(req: Request):
-            if not _auth(req):
-                return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            files = []
+        async def file_ricevuti(req: Request) -> JSONResponse:
+            if not entrato(req):
+                return fuori()
             try:
-                for f in sorted(
-                    (p for p in self._uploads_dir.iterdir() if p.is_file()),
-                    key=lambda p: p.stat().st_mtime,
-                    reverse=True,
-                ):
-                    files.append({"name": f.name, "size": f.stat().st_size})
-            except Exception:
-                pass
-            return JSONResponse({"files": files})
+                trovati = await asyncio.to_thread(elenco)
+            except OSError:
+                trovati = []
+            return JSONResponse({"files": trovati})
 
-        @app.get("/uploads/{filename}")
-        async def download_file(filename: str, token: str = ""):
-            # Auth via query param — browser <a download> can't send custom headers
-            tok = token.strip()
-            if not self._token_valido(tok):
-                return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            safe = re.sub(r'[/\\]', '', filename)
-            path = self._uploads_dir / safe
-            if not path.exists() or not path.is_file():
-                return JSONResponse({"error": "Not found"}, status_code=404)
-            return FileResponse(str(path), filename=safe)
+        @app.get("/uploads/{nome}")
+        async def riscarica(nome: str, token: str = "") -> Any:
+            # Il gettone sta nell'indirizzo: un <a download> non porta intestazioni.
+            if self._chiave_di(token.strip()) is None:
+                return fuori()
+            cartella = self.cartella_caricamenti.resolve()
+            percorso = (cartella / nome_sicuro(nome)).resolve()
+            if percorso.parent != cartella or not percorso.is_file():
+                return JSONResponse({"error": "File non trovato"}, status_code=404)
+            return FileResponse(percorso, filename=percorso.name)
+
+        # ── il canale in tempo reale ──────────────────────────────────
 
         @app.websocket("/ws")
-        async def ws_ep(websocket: WebSocket, token: str = ""):
-            tok = token.strip()
-            if not self._token_valido(tok):
+        async def canale(websocket: WebSocket, token: str = "") -> None:
+            gettone = token.strip()
+            if self._chiave_di(gettone) is None:
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
-            self._clients.add(websocket)
-            for entry in self._history[-50:]:
-                try:
-                    await websocket.send_json(entry)
-                except Exception:
-                    break
+            self._collegati.add(websocket)
             try:
+                for passato in self.storia[-50:]:
+                    await websocket.send_json(passato)
                 while True:
-                    data = await websocket.receive_json()
-                    if data.get("type") == "command":
-                        enc = data.get("enc", "")
-                        t   = self._decrypt(tok, enc) if enc else (data.get("text") or "").strip()
-                        if t:
-                            await self._command_queue.put(t)
-                            if self._wake_callback:
-                                self._wake_callback()
-            except WebSocketDisconnect:
+                    dati = await websocket.receive_json()
+                    if isinstance(dati, dict) and dati.get("type") == "command":
+                        testo = testo_del_comando(gettone, dati)
+                        if testo:
+                            await self._comando(testo)
+            except (WebSocketDisconnect, RuntimeError):
                 pass
             finally:
-                self._clients.discard(websocket)
+                self._collegati.discard(websocket)
 
         return app
 
-    # ── serve ─────────────────────────────────────────────────────────────
+    # ── in servizio ───────────────────────────────────────────────────
 
-    async def _serve_alias(self) -> None:
-        """Second HTTPS server on PORT+1 sharing the same app and in-memory state.
-        Chrome HTTPS-upgrades any bare IP:PORT the user types, so this port also needs TLS.
-        User types IP:8001 → Chrome tries https → self-signed cert warning → accept once → done."""
-        ssl_key  = BASE_DIR / "config" / "certs" / "void.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "void.crt"
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT + 1)
-        cfg = uvicorn.Config(
-            self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
-            ssl_keyfile=str(ssl_key), ssl_certfile=str(ssl_cert),
-        )
-        print(f"[Dashboard] Manual entry:  {self._ip}:{PORT + 1}  (type in browser, accept cert once)")
-        await uvicorn.Server(cfg).serve()
+    async def _servi_accanto(self) -> None:
+        """Una seconda porta (PORT + 1), in https, per chi scrive l'indirizzo a mano.
 
-    async def serve(self) -> None:
-        if not _DEPS_OK:
-            print("[Dashboard] fastapi/uvicorn not installed — dashboard disabled.")
-            print("[Dashboard] Run:  pip install fastapi 'uvicorn[standard]' cryptography")
-            return
+        Chrome trasforma in https un indirizzo IP:porta scritto a mano: con
+        il certificato anche questa porta deve parlare TLS, e il primo
+        avviso sul certificato si accetta una volta.
+        """
+        asyncio.get_running_loop().run_in_executor(None, apri_il_firewall, PORT + 1)
+        print(f"[Dashboard] A mano: {self.indirizzo_a_mano()} (accetta il certificato la prima volta)")
+        await uvicorn.Server(uvicorn.Config(self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
+                                            ssl_keyfile=str(CERTIFICATI / "void.key"),
+                                            ssl_certfile=str(CERTIFICATI / "void.crt"))).serve()
 
-        # Firewall setup runs in a thread — uvicorn starts immediately,
-        # no waiting for UAC dialogs or subprocess timeouts.
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
-
-        use_ssl  = self._ssl_enabled()
-        ssl_key  = BASE_DIR / "config" / "certs" / "void.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "void.crt"
-
-        if use_ssl:
-            in_sottofondo(self._serve_alias(), "dashboard-alias")
-
-        cfg = uvicorn.Config(
+    async def servi(self) -> None:
+        ciclo = asyncio.get_running_loop()
+        # Firewall e CryptoJS nei thread: uvicorn parte subito, senza aspettare la finestra di Windows.
+        ciclo.run_in_executor(None, apri_il_firewall, PORT)
+        ciclo.run_in_executor(None, _scarica_cryptojs)
+        certificato = self._con_certificato()
+        if certificato:
+            in_sottofondo(self._servi_accanto(), "dashboard-accanto")
+        print(f"[Dashboard] {self.indirizzo()} — CONTROLLO REMOTO sull'HUD per il QR.")
+        await uvicorn.Server(uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT, log_level="warning",
-            ssl_keyfile=str(ssl_key) if use_ssl else None,
-            ssl_certfile=str(ssl_cert) if use_ssl else None,
-        )
+            ssl_keyfile=str(CERTIFICATI / "void.key") if certificato else None,
+            ssl_certfile=str(CERTIFICATI / "void.crt") if certificato else None)).serve()
 
-        proto = "https" if use_ssl else "http"
-        print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
-        print("[Dashboard] Press 'Remote Control' in V.O.I.D. UI to get the QR code.")
-        await uvicorn.Server(cfg).serve()
+
+def _lampo(corpo: str, script: str = "") -> str:
+    """Le pagine di passaggio del QR: nere, col nome al centro."""
+    codice = f"<script>{script}</script>" if script else ""
+    return ('<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8">'
+            '<meta name="viewport" content="width=device-width"><meta name="theme-color" content="#000000">'
+            f"<style>{_STILE_PAGINA_LAMPO}</style></head><body>{codice}"
+            f'<div><div class="m">V.O.I.D.</div>{corpo}</div></body></html>')

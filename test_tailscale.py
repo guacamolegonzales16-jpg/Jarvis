@@ -116,13 +116,13 @@ class UIFinta:
 
 
 class DashboardFinta:
-    def new_key(self) -> str:
+    def nuova_chiave(self) -> str:
         return "K7P3QX"
 
-    def get_url(self) -> str:
+    def indirizzo(self) -> str:
         return "http://192.168.1.50:8000"
 
-    def get_manual_url(self) -> str:
+    def indirizzo_a_mano(self) -> str:
         return "192.168.1.50:8000"
 
 
