@@ -128,8 +128,9 @@ def _risposta_o_file(p: Path, risultato: str, suffisso: str, salva: bool) -> str
 
 
 def _numero(par: dict[str, Any], chiave: str, predefinito: float) -> float:
+    grezzo = par.get(chiave)
     try:
-        return float(par.get(chiave) if par.get(chiave) not in (None, "") else predefinito)
+        return predefinito if grezzo is None or grezzo == "" else float(grezzo)
     except (TypeError, ValueError):
         raise ElaboraError(f"«{chiave}» deve essere un numero") from None
 
