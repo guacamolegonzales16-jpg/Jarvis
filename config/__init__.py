@@ -1,7 +1,10 @@
-# config/__init__.py
+"""La configurazione di V.O.I.D.: i segreti in .env, le impostazioni in config/api_keys.json.
+
+Si legge solo con get_config() e si scrive solo con salva_segreto() e
+salva_impostazioni(): vedi la sezione Configurazione di CLAUDE.md.
+"""
 import json
 import os
-import platform
 import shutil
 import tempfile
 import threading
@@ -22,7 +25,8 @@ ASSISTANT_NAME = "V.O.I.D."
 #   "Charon"      (Informative)   la voce originale del progetto
 VOICE_NAME = "Algenib"
 
-_CONFIG_PATH = Path(__file__).parent / "api_keys.json"
+# Le prove lo spostano in una cartella usa e getta, e con lui si sposta anche .env.
+_CONFIG_PATH = Path(__file__).resolve().parent / "api_keys.json"
 
 # ── I segreti stanno in .env, le impostazioni in api_keys.json ────────
 #
@@ -60,13 +64,6 @@ def _percorso_env() -> Path:
     return _CONFIG_PATH.parent.parent / ".env"
 
 
-def _platform_os() -> str:
-    """Auto-detect OS when config file is absent."""
-    return {"Windows": "windows", "Darwin": "mac", "Linux": "linux"}.get(
-        platform.system(), "linux"
-    )
-
-
 # La configurazione viene chiesta di continuo — a ogni incolla, a ogni
 # azione — e ogni volta significava aprire e analizzare il file. Si tiene
 # in memoria e si rilegge solo se cambia davvero: la data di modifica
@@ -80,14 +77,10 @@ def _leggi_json() -> dict:
     global _cache
     try:
         modificato = _CONFIG_PATH.stat().st_mtime
-    except OSError:
-        return {}
-    if _cache is None or _cache[0] != modificato:
-        try:
-            with open(_CONFIG_PATH, encoding="utf-8") as f:
-                _cache = (modificato, json.load(f))
-        except Exception:
-            return {}
+        if _cache is None or _cache[0] != modificato:
+            _cache = (modificato, json.loads(_CONFIG_PATH.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}          # assente o rovinato: come se non ci fosse
     return dict(_cache[1])
 
 
@@ -103,7 +96,7 @@ def _leggi_env() -> dict:
         try:
             from dotenv import dotenv_values
             valori = {k: v for k, v in dotenv_values(percorso).items() if v}
-        except Exception:
+        except Exception:  # noqa: BLE001 — senza python-dotenv, o un .env che non si legge
             return {}
         _cache_env = (str(percorso), modificato, valori)
     return dict(_cache_env[2])
@@ -256,12 +249,3 @@ def migra_segreti() -> list[str]:
         _scrivi_json(rimasto)
         _dimentica_cache()
         return da_spostare
-
-
-def get_os() -> str:
-    """Returns: 'windows' | 'mac' | 'linux'"""
-    return get_config().get("os_system", _platform_os()).lower()
-
-def is_windows() -> bool: return get_os() == "windows"
-def is_mac()     -> bool: return get_os() == "mac"
-def is_linux()   -> bool: return get_os() == "linux"

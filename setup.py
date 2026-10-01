@@ -1,20 +1,32 @@
+"""La prima installazione di V.O.I.D. su un computer nuovo.
+
+Uso: python setup.py   (con il Python del venv del progetto)
+
+Tre passi: le librerie di requirements.txt, i browser che Playwright
+pilota (Chromium e Firefox, per browser_control) e il modello offline del
+richiamo «ok void». Gli altri collegamenti (Spotify, Gmail, Calendar,
+ClasseViva, itch.io) hanno ognuno il suo setup_*.py.
+"""
+
 import subprocess
 import sys
+
 from core.console import assicura_utf8
 
-# Prima di qualunque print: i messaggi hanno emoji.
-assicura_utf8()
+assicura_utf8()   # prima di qualunque print: ci sono le emoji
 
-print("Installing requirements...")
-subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True)
 
-print("Installing Playwright browsers...")
-subprocess.run([sys.executable, "-m", "playwright", "install"], check=True)
+def passo(titolo: str, comando: list[str], obbligatorio: bool = True) -> None:
+    print(f"\n▶ {titolo}")
+    esito = subprocess.run(comando, check=False)
+    if esito.returncode != 0:
+        if obbligatorio:
+            sys.exit(f"✗ {titolo}: non riuscito (codice {esito.returncode}).")
+        print(f"⚠ {titolo}: non riuscito, ma V.O.I.D. parte lo stesso.")
 
-# Il modello del richiamo vocale: senza, V.O.I.D. resta sempre in ascolto
-# invece di aspettare di essere chiamato. Non è fatale, quindi qui un
-# fallimento non ferma l'installazione.
-print("Downloading wake-word model...")
-subprocess.run([sys.executable, "setup_wakeword.py"], check=False)
 
-print("\n✅ Setup complete! Run 'python main.py' to start V.O.I.D.")
+passo("Le librerie", [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"])
+passo("I browser di Playwright", [sys.executable, "-m", "playwright", "install", "chromium", "firefox"])
+# Senza il modello V.O.I.D. resta sempre in ascolto invece di aspettare «ok void».
+passo("Il modello del richiamo vocale", [sys.executable, "setup_wakeword.py"], obbligatorio=False)
+print("\n✅ Fatto. V.O.I.D. si avvia con: python main.py")

@@ -48,9 +48,9 @@ from pathlib import Path
 
 
 def _base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
+    """Dove sta models/: la radice del progetto, o accanto all'eseguibile se e' impacchettato."""
+    impacchettato = getattr(sys, "frozen", False)
+    return Path(sys.executable).parent if impacchettato else Path(__file__).resolve().parents[1]
 
 
 BASE_DIR = _base_dir()
