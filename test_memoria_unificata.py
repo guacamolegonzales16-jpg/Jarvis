@@ -96,7 +96,7 @@ print("\n2. Una categoria inventata dai tool MCP arriva comunque al prompt")
 memory_set(key="rituale_serale", value="tea at 11pm", category="patterns")
 prompt = format_memory_for_prompt(load_memory())
 controlla(
-    "la categoria libera 'patterns' compare in Other notes",
+    "la categoria libera 'patterns' compare fra le altre note",
     "tea at 11pm" in prompt,
     prompt,
 )
@@ -191,12 +191,12 @@ controlla(
 # ── 8. Dimenticare funziona ──────────────────────────────────────────────────
 print("\n8. forget() cancella davvero")
 
-controlla("forget su una chiave esistente", "Forgotten" in forget("e_bike", "preferences"))
+controlla("forget su una chiave esistente", "Tolto" in forget("e_bike", "preferences"))
 controlla(
     "dopo forget il ricordo non c'e' piu'",
     "Nessun ricordo" in memory_get(key="e_bike", category="preferences"),
 )
-controlla("forget su una chiave assente non esplode", "Not found" in forget("mai_esistita", "notes"))
+controlla("forget su una chiave assente non esplode", "Non c'era" in forget("mai_esistita", "notes"))
 
 # ── Pulizia ──────────────────────────────────────────────────────────────────
 memory_db._shared_db.close()

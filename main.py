@@ -3027,7 +3027,7 @@ class VoidLive:
                 "la stessa cosa con tutti e due. Quello che l'utente ti dice senza chiederti di "
                 "ricordarlo salvalo in silenzio, senza annunciarlo.\n"
                 "Quello che salvi adesso te lo ritrovi scritto qui sopra, in "
-                "[WHAT YOU KNOW ABOUT THIS PERSON], alla prossima connessione.\n\n"
+                "[COSA SAI DI QUESTA PERSONA], alla prossima connessione.\n\n"
             )
 
         parts.append(sys_prompt)
