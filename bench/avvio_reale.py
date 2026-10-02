@@ -31,9 +31,9 @@ from _comune import RADICE, riassunto, salva, stampa_tabella
 
 SEGNALI = {
     "connected": "[VOID] Connected.",
-    "microfono": "Mic stream open",
-    "ricezione": "Recv started",
-    "riproduzione": "Play started",
+    "microfono": "Microfono aperto",
+    "ricezione": "Ricezione avviata",
+    "riproduzione": "Voce pronta",
 }
 
 

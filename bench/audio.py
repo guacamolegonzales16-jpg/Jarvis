@@ -105,7 +105,7 @@ def prova_api(api: str, prove: int) -> dict[str, Any]:
                 blocchi.clear()
             time.sleep(0.25)
             # Il write parte da un buffer vuoto: si misura da quando il
-            # programma consegna il suono, come fa _play_audio.
+            # programma consegna il suono, come fa _voce.
             t_write = time.perf_counter()
             uscita.write(fischio.tobytes())
             uscita.write(silenzio.tobytes())

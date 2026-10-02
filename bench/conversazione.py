@@ -8,7 +8,7 @@ Tutto il programma com'e': la finestra (VoidUI), VoidLive, la sessione
 Gemini Live vera, i tool, la dashboard, il pannello di sistema. Cambiano
 solo le due estremita':
   - il MICROFONO e' una voce italiana sintetizzata da Windows, consegnata
-    alla callback di _listen_audio a blocchi di 512 campioni, a tempo reale,
+    alla callback di _ascolta_microfono a blocchi di 512 campioni, a tempo reale,
     come farebbe la scheda audio;
   - l'ALTOPARLANTE e' finto e muto (con --audio-vero si sente davvero):
     accetta i blocchi al ritmo di una scheda con 64 ms di buffer e annota
@@ -20,7 +20,7 @@ bench_wake_word.py).
 I PUNTI CRONOMETRATI (tutti con lo stesso orologio)
   fine_voce       l'ultimo blocco con voce e' arrivato al programma
   primo_audio     il primo pezzo di risposta arriva dalla rete
-  primo_chunk     _play_audio lo passa all'inviluppo, subito prima di write()
+  primo_chunk     _voce lo passa all'inviluppo, subito prima di write()
   primo_write     la scheda (finta) riceve il primo blocco
   turn_complete   Gemini ha finito di generare
 Dentro "fine_voce → primo_audio" ci sono i 500 ms di silenzio che Gemini
@@ -319,7 +319,7 @@ class UscitaFinta:
     """Sostituisce sd.RawOutputStream: muta, ma con i tempi di una scheda.
 
     write() torna subito finche' nel buffer c'e' posto (64 ms, quanto MME
-    dichiara) e poi aspetta, come una scheda vera: cosi' _play_audio vede
+    dichiara) e poi aspetta, come una scheda vera: cosi' _voce vede
     lo stesso ritmo e il ciclo asyncio lo stesso carico.
     """
 

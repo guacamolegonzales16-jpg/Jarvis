@@ -269,7 +269,10 @@ live._disarm()
 check("il disarmo richiude", live._is_armed() is False)
 
 sorgente = open("main.py", encoding="utf-8").read()
-check("il microfono passa solo da svegli", "if not self._is_armed():" in sorgente)
+# Il blocco va a Gemini solo da svegli (lo prova dal vivo test_microfono.py).
+_ascoltato = sorgente.split("def _blocco_ascoltato", 1)[1].split("\n    def ", 1)[0]
+check("il microfono passa solo da svegli",
+      "elif self._is_armed():" in _ascoltato and _ascoltato.count("_enqueue_audio") == 1)
 check("l'ascolto dura otto secondi", M.LISTEN_WINDOW_S == 8.0,
       f"({M.LISTEN_WINDOW_S}s)")
 check("e' un tetto: niente proroghe mentre si parla",
@@ -344,12 +347,12 @@ print("--- 6c. com'e' scritto in main.py ---")
 # Il conto deve partire quando l'ULTIMO campione e' stato riprodotto,
 # non quando il modello ha finito di generare: in mezzo ci sono i secondi
 # in cui V.O.I.D. sta ancora parlando.
-# Le occorrenze sono due: la prima azzera il segnale quando arriva
-# nuovo audio, la seconda e' quella in fondo alla riproduzione. Serve
-# la seconda, quindi si taglia dall'ultima.
-dopo_clear = sorgente.rsplit("self._turno_finito.clear()", 1)[1][:400]
+# Lo fa _se_la_frase_e_finita, che la voce chiama a coda vuota; non la
+# fine del turno, che arriva quando il modello ha finito di generare.
+_fine_frase = sorgente.split("def _se_la_frase_e_finita", 1)[1].split("\n    def ", 1)[0]
+_fine_turno = sorgente.split("async def _fine_turno", 1)[1].split("\n    def ", 1)[0]
 check("la finestra riparte a fine riproduzione, non a fine generazione",
-      "self._riapri_dopo_risposta()" in dopo_clear)
+      "self._riapri_dopo_risposta()" in _fine_frase and "self._riapri_dopo_risposta()" not in _fine_turno)
 check("a fine turno non si disarma piu'",
       "V.O.I.D. non ascolta piu'." not in sorgente)
 check("il guardiano non chiude mentre V.O.I.D. parla",

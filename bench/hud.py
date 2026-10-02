@@ -11,7 +11,7 @@ lavorare in cinque situazioni, qualche secondo ciascuna:
   ascolto         LISTENING
   parlato         la voce di V.O.I.D.: tre valori d'inviluppo ogni 50 ms
                   da un thread a parte, e un set_state("SPEAKING") a ogni
-                  blocco — esattamente come fa oggi _play_audio
+                  blocco — esattamente come fa oggi _voce
   parlato_1stato  la stessa voce, ma lo stato detto una volta sola: la
                   differenza con "parlato" e' il costo dei segnali ripetuti
   volto           modalita' umana accesa (trasformazione compresa), con voce
@@ -108,7 +108,7 @@ def main() -> int:
     spam_stato = threading.Event()
 
     def voce() -> None:
-        """Il thread di _play_audio: un blocco ogni 50 ms."""
+        """Il thread di _voce: un blocco ogni 50 ms."""
         import math
         k = 0
         while True:

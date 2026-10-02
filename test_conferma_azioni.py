@@ -524,7 +524,7 @@ INTERROTTO = T.LiveServerMessage(server_content=T.LiveServerContent(interrupted=
 
 async def _ricezione() -> tuple[bool, bool]:
     w = void_in_ascolto(_Sessione([VOCE, 0.1, INTERROTTO]))
-    ricevi = asyncio.create_task(w._receive_audio())
+    ricevi = asyncio.create_task(w._ricevi())
     await asyncio.sleep(0.4)
     ricevi.cancel()
     r = CF.in_sospeso()

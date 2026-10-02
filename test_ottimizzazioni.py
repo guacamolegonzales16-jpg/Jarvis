@@ -353,7 +353,7 @@ def _sentito(t: str):  # type: ignore[no-untyped-def]
 async def _ascolta(v, secondi: float) -> float:  # type: ignore[no-untyped-def]
     t0 = time.monotonic()
     try:
-        await asyncio.wait_for(v._receive_audio(), timeout=secondi)
+        await asyncio.wait_for(v._ricevi(), timeout=secondi)
     except TimeoutError:
         pass
     return t0

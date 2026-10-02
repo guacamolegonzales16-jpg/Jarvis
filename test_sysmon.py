@@ -244,7 +244,15 @@ sorgente_main = Path("main.py").read_text(encoding="utf-8")
 compatto = " ".join(sorgente_main.split())
 check("main sa leggere le misure", "get_metrics_snapshot" in compatto)
 check("c'è l'attività che le manda", "_run_metrics_panel" in compatto)
-check("e viene avviata", "tg.create_task(self._run_metrics_panel())" in compatto)
+import main as _M  # noqa: E402
+
+_v_lavori = _M.VoidLive.__new__(_M.VoidLive)
+_v_lavori._salutato = True
+_lavori = _M.VoidLive._lavori_della_connessione(_v_lavori, None)
+_nomi_lavori = [c.cr_code.co_name for c in _lavori]
+for _c in _lavori:
+    _c.close()
+check("e viene avviata a ogni connessione", "_run_metrics_panel" in _nomi_lavori, str(_nomi_lavori))
 check("la lettura non blocca il loop",
       "await asyncio.to_thread(get_metrics_snapshot)" in compatto)
 check("il passaggio alla UI è thread-safe",

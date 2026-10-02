@@ -501,7 +501,7 @@ async def _turno_con_guasto() -> dict[str, Any]:
     ]))
     sessione = _Sessione([turno, 0.6, sentito("e adesso?"), 0.2, sentito("ci sei ancora?")])
     v = void_in_ascolto(sessione)
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     await asyncio.sleep(1.2)
     esito = {"sessione": sessione, "ricevi_vivo": not ricevi.done()}
     if ricevi.done() and ricevi.exception() is not None:

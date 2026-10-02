@@ -105,7 +105,7 @@ def prova(nome: str) -> dict[str, Any]:
         async def giro() -> dict[str, Any]:
             void._loop = asyncio.get_running_loop()
             void._turno_finito = asyncio.Event()
-            suona = asyncio.create_task(void._play_audio())
+            suona = asyncio.create_task(void._voce())
             await asyncio.sleep(0.3)
             if nome == "pool_saturo":
                 loop = asyncio.get_running_loop()

@@ -393,7 +393,7 @@ async def conversazione(messaggi: list, dopo: float = 0.8) -> _Sessione:
     L.azzera()
     sessione = _Sessione(messaggi)
     v = void_in_ascolto(sessione)
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     await asyncio.sleep(dopo)
     ricevi.cancel()
     return sessione

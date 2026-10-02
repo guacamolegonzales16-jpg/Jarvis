@@ -3,7 +3,7 @@ bench/profilo.py
 -----------------
 Il costo dei percorsi che girano di continuo, misurati uno per uno.
 
-  microfono   la callback di _listen_audio da dormiente: guadagno
+  microfono   la callback di _ascolta_microfono da dormiente: guadagno
               automatico, pre-rullo, riconoscitore del richiamo (vosk).
               Gira nel thread di PortAudio ogni 32 ms: se un blocco ci
               mette di piu', il blocco dopo arriva tardi e la scheda

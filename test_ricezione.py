@@ -197,7 +197,7 @@ CHIAMATA = T.LiveServerToolCall(function_calls=[T.FunctionCall(id="c1", name="me
 async def ricevi(v: Any, messaggi: list[Any], secondi: float = 0.2, rotta: BaseException | None = None) -> Any:
     """Fa girare _ricevi sui messaggi; torna l'eccezione con cui e' finita, o None."""
     v.session = _Sessione(messaggi, rotta)
-    compito = asyncio.create_task(v._receive_audio())
+    compito = asyncio.create_task(v._ricevi())
     await asyncio.sleep(secondi)
     if not compito.done():
         compito.cancel()

@@ -226,7 +226,7 @@ FINE_TURNO = T.LiveServerMessage(server_content=T.LiveServerContent(turn_complet
 
 
 def audio(n: int = 1) -> T.LiveServerMessage:
-    """n blocchi da 50 ms di voce (2400 byte l'uno, come li taglia _receive_audio)."""
+    """n blocchi da 50 ms di voce (2400 byte l'uno, come li taglia _ricevi)."""
     return T.LiveServerMessage(server_content=T.LiveServerContent(model_turn=T.Content(parts=[
         T.Part(inline_data=T.Blob(data=b"\x10\x00" * 1200 * n, mime_type="audio/pcm;rate=24000"))])))
 
@@ -321,13 +321,13 @@ async def _scambio_con_strumento() -> dict[str, bool]:
     v._tool_in_corsia = _strumento  # type: ignore[method-assign]
 
     esito: dict[str, bool] = {}
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     guarda = asyncio.create_task(v._watch_listen_window())
     await asyncio.sleep(2.2)                             # strumento finito, risposta non ancora
     esito["aperto_mentre_lavora"] = v._scambio_aperto and v._armed_until > 0
     await asyncio.sleep(0.4)                             # turn_complete arrivato
     esito["turno_chiude_l_attesa"] = v._attesa_fino == 0.0
-    v._riapri_dopo_risposta()                            # come a fine frase, da _play_audio
+    v._riapri_dopo_risposta()                            # come a fine frase, da _voce
     await asyncio.sleep(1.0)
     esito["poi_scade_come_sempre"] = not v._scambio_aperto and v.ui.stati[-1:] == ["DORMANT"]
     ricevi.cancel()
@@ -346,7 +346,7 @@ async def _turno_chiuso_sul_tool() -> dict[str, bool]:
 
     Con 3.1 il turno restava aperto fino alla risposta. Con 3.8 (misurato il
     2026-09-23) il turn_complete arriva un attimo dopo la tool_call, prima
-    che lo strumento finisca: preso per buono, _play_audio decideva che
+    che lo strumento finisca: preso per buono, _voce decideva che
     V.O.I.D. aveva finito di parlare e la finestra scadeva a strumento in
     corso.
     """
@@ -361,7 +361,7 @@ async def _turno_chiuso_sul_tool() -> dict[str, bool]:
     v._tool_in_corsia = _strumento  # type: ignore[method-assign]
 
     esito: dict[str, bool] = {}
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     guarda = asyncio.create_task(v._watch_listen_window())
     await asyncio.sleep(0.9)                  # turno chiuso sulla tool_call, strumento al lavoro
     esito["voce_non_finita"] = not v._turno_finito.is_set()
@@ -389,7 +389,7 @@ async def _turno_chiuso_e(annullato: bool) -> bool:
         await asyncio.sleep(2.0)
         return T.FunctionResponse(id=fc.id, name=fc.name, response={"result": "fatto"})
     v._tool_in_corsia = _strumento  # type: ignore[method-assign]
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     await asyncio.sleep(0.3)
     chiuso = v._turno_finito.is_set() and not v._turno_in_corso
     ricevi.cancel()
@@ -424,7 +424,7 @@ async def _televisione() -> bool:
     v._scambio_aperto = True
     v._armed_until = time.monotonic() + 0.3
     v.session = _Sessione([INIZIO])
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     guarda = asyncio.create_task(v._watch_listen_window())
     await asyncio.sleep(1.5)
     ricevi.cancel()
@@ -558,7 +558,7 @@ async def _voce_attraverso_la_chiusura() -> dict[str, object]:
     v._riapri_dopo_risposta = lambda: riaperture.append(time.monotonic())  # type: ignore[method-assign]
     for _ in range(5):
         v.coda_voce.put_nowait(b"\x10\x00" * 1200)
-    suona = asyncio.create_task(v._play_audio())
+    suona = asyncio.create_task(v._voce())
     await asyncio.sleep(0.02)
     v._chiudi_connessione()          # la connessione muore a meta' frase
     await asyncio.sleep(0.6)
@@ -602,7 +602,7 @@ async def _chiusura_a_meta_turno() -> tuple[bool, bool]:
     v._uscita_audio = ThreadPoolExecutor(max_workers=1)
     v._send_voice_envelope = lambda _c: None  # type: ignore[method-assign]
     v._riapri_dopo_risposta = lambda: None  # type: ignore[method-assign]
-    suona = asyncio.create_task(v._play_audio())
+    suona = asyncio.create_task(v._voce())
     v.coda_voce.put_nowait(b"\x10\x00" * 1200)
     await asyncio.sleep(0.4)
     prima = v._sta_parlando          # senza turn_complete resta alzato: e' giusto
@@ -640,12 +640,12 @@ async def _esc(durante: bool) -> tuple[int, bool]:
         # Esc mentre Gemini sta ancora mandando: il resto si scarta, fino
         # al turn_complete; la risposta dopo si sente.
         v.session = _Sessione([audio(), 0.3, audio(), 0.1, FINE_TURNO, 0.2, audio(2), FINE_TURNO])
-        ricevi = asyncio.create_task(v._receive_audio())
+        ricevi = asyncio.create_task(v._ricevi())
         await asyncio.sleep(0.1)
     else:
         # Frase tutta arrivata (turn_complete), ancora in coda: Esc.
         v.session = _Sessione([audio(3), FINE_TURNO, 0.3, audio(2), FINE_TURNO])
-        ricevi = asyncio.create_task(v._receive_audio())
+        ricevi = asyncio.create_task(v._ricevi())
         await asyncio.sleep(0.1)
     v.interrompi_voce()
     await asyncio.sleep(0.7)
@@ -854,7 +854,7 @@ async def _tace() -> dict[str, object]:
     v = nuovo_void()
     v.SILENZIO_SOSPETTO_S = 0.4
     v.session = _Sessione([FINE])            # l'utente ha finito, e poi niente
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     guarda = asyncio.create_task(v._watch_listen_window())
     await asyncio.sleep(1.4)
     righe = [r for r in v.ui.righe if "non risponde" in r]
@@ -862,7 +862,7 @@ async def _tace() -> dict[str, object]:
     w = nuovo_void()
     w.SILENZIO_SOSPETTO_S = 0.4
     w.session = _Sessione([FINE, 0.1, audio(), FINE_TURNO])
-    ricevi2 = asyncio.create_task(w._receive_audio())
+    ricevi2 = asyncio.create_task(w._ricevi())
     guarda2 = asyncio.create_task(w._watch_listen_window())
     await asyncio.sleep(1.4)
     for t in (ricevi, guarda, ricevi2, guarda2):
@@ -917,7 +917,7 @@ async def _microfono(vivo: bool, rotto: bool, secondi: float) -> int:
     v = nuovo_void()
     v.MIC_MUTO_S = 0.3
     v.ui.muted = True              # i blocchi arrivano e si scartano: conta solo che arrivino
-    ascolta = asyncio.create_task(v._listen_audio())
+    ascolta = asyncio.create_task(v._ascolta_microfono())
     await asyncio.sleep(secondi)
     ascolta.cancel()
     await asyncio.sleep(0.05)
@@ -989,7 +989,7 @@ async def _detto_e_chiamato(messaggi: list, lento: float = 0.05,
         return T.FunctionResponse(id=fc.id, name=fc.name,
                                   response=dict(risultato or {"result": "Modalita' umana attiva."}))
     v._tool_in_corsia = _strumento  # type: ignore[method-assign]
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     await asyncio.sleep(lento + 0.4)
     ricevi.cancel()
     return v, sessione
@@ -1069,7 +1069,7 @@ async def _turno_muto() -> tuple[list[str], bool]:
     attesa: asyncio.Future = asyncio.get_running_loop().create_future()
     v._risposta_testo = attesa
     v.session = _Sessione([detto("..."), audio(1), FINE_TURNO])
-    ricevi = asyncio.create_task(v._receive_audio())
+    ricevi = asyncio.create_task(v._ricevi())
     await asyncio.sleep(0.2)
     ricevi.cancel()
     return v.ui.righe, attesa.done()

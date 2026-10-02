@@ -64,7 +64,7 @@ TOOL_A_ROTAZIONE = [
 
 
 class SessioneFinta:
-    """Quello che fa la Live API vista da _receive_audio, senza la rete."""
+    """Quello che fa la Live API vista da _ricevi, senza la rete."""
 
     def __init__(self) -> None:
         from google.genai import types

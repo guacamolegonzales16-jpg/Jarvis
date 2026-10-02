@@ -158,22 +158,8 @@ print("--- il saluto d'avvio ---")
 # Due modi in cui "veniva male": letto ad alta voce come istruzione, e
 # detto in inglese quando la lingua non era in memoria.
 
-_main = _P("main.py").read_text(encoding="utf-8")
-_saluto = _main.split("_send_startup_greeting", 1)[1][:2200]
-check("il saluto è etichettato come messaggio di servizio",
-      "[STARTUP_GREETING]" in _saluto)
-# La frase compare ancora, ma solo nel commento che spiega perché era
-# sbagliata: quello che conta è che non venga più SPEDITA.
-_spedito = _saluto.split("greeting = (", 1)[1].split(")", 1)[0]
-check("non è più un'istruzione in inglese da leggere",
-      "Greet the user" not in _spedito, _spedito[:60])
-check("la lingua ha un valore di riserva",
-      'lang or "Italian"' in _saluto)
-check("e non chiama strumenti", "Nessuno strumento" in _saluto)
-
-# E parte subito: c'era un sleep(0.3) arrivato col primo commit, 300 ms in
-# piu' prima di sentire la voce a ogni accensione.
 import asyncio as _asyncio  # noqa: E402
+import re as _re  # noqa: E402
 import time as _time  # noqa: E402
 
 
@@ -190,19 +176,35 @@ async def _saluta() -> tuple[list[tuple[float, str]], float]:
     v.session = _SessioneSaluto()
     v.ui = type("U", (), {"write_log": lambda self, t: None})()
     t0 = _time.perf_counter()
-    await v._send_startup_greeting()
+    await v._saluto_d_avvio()
     return v.session.mandati, t0
 
 
-_memoria_vera = M.load_memory
-M.load_memory = lambda: {}  # type: ignore[assignment]
-try:
-    _mandati, _t0 = _asyncio.run(_saluta())
-finally:
-    M.load_memory = _memoria_vera  # type: ignore[assignment]
+def _saluto_con(memoria: dict) -> tuple[list[tuple[float, str]], float]:
+    vera = M.load_memory
+    M.load_memory = lambda: memoria  # type: ignore[assignment]
+    try:
+        return _asyncio.run(_saluta())
+    finally:
+        M.load_memory = vera  # type: ignore[assignment]
+
+
+_mandati, _t0 = _saluto_con({})
+_testo = _mandati[0][1] if _mandati else ""
+check("il saluto è etichettato come messaggio di servizio", _testo.startswith("[STARTUP_GREETING]"), _testo[:60])
+check("non è un'istruzione in inglese da leggere", "Greet the user" not in _testo)
+check("senza lingua in memoria, l'italiano", "Lingua: italiano." in _testo, _testo[:80])
+check("dice l'ora", _re.search(r"Ora: \d\d:\d\d\.", _testo) is not None, _testo[:60])
+check("e non chiama strumenti", "Nessuno strumento" in _testo)
+# E parte subito: c'era un sleep(0.3) arrivato col primo commit, 300 ms in
+# piu' prima di sentire la voce a ogni accensione.
 check("il saluto parte subito, senza attese fisse",
-      len(_mandati) == 1 and _mandati[0][0] - _t0 < 0.1 and "[STARTUP_GREETING]" in _mandati[0][1],
+      len(_mandati) == 1 and _mandati[0][0] - _t0 < 0.1,
       f"({(_mandati[0][0] - _t0) * 1000:.0f} ms)" if _mandati else "(niente mandato)")
+_inglese, _ = _saluto_con({"identity": {"language": {"value": "English"}}})
+check("la lingua salvata vince", bool(_inglese) and "Lingua: English." in _inglese[0][1])
+_testo_semplice, _ = _saluto_con({"identity": {"language": " Deutsch "}})
+check("anche scritta come testo semplice", bool(_testo_semplice) and "Lingua: Deutsch." in _testo_semplice[0][1])
 
 _prompt = _P("core/prompt.txt").read_text(encoding="utf-8")
 _unito = " ".join(_prompt.split())

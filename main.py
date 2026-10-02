@@ -185,7 +185,7 @@ FILE_PROMPT = RADICE / "core" / "prompt.txt"
 NOMI_SPOTIFY_PATH = RADICE / ".cache" / "nomi_spotify.json"
 # Dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il turno
 # subito dopo una tool_call e risponde in un turno nuovo: vedi
-# _turno_fermo_sul_tool in _receive_audio. Anche le immagini dello schermo
+# _turno_fermo_sul_tool in _ricevi. Anche le immagini dello schermo
 # e della webcam le guarda questa sessione (actions/cattura.py scatta e basta).
 LIVE_MODEL = "gemini-3.8-live"
 # Il formato dell'audio della Live API: mono, PCM 16 bit, 16 kHz verso
@@ -202,6 +202,19 @@ HZ_VOCE = 24000
 # riconoscitore ha piu' occasioni di decidere, e decide meglio.
 CHUNK_SIZE          = 512
 VIS_WINDOW          = 512   # campioni per punto dell'inviluppo vocale
+
+# Un pezzo di microfono per coda_verso_gemini: lo stesso dal PC, dal
+# telefono e dal recupero dopo il richiamo.
+MIME_MICROFONO = f"audio/pcm;rate={HZ_MICROFONO}"
+
+
+def pacchetto_audio(pcm: bytes) -> dict[str, Any]:
+    return {"data": pcm, "mime_type": MIME_MICROFONO}
+
+
+def formato_scheda(hz: int) -> dict[str, Any]:
+    """Come si apre una scheda audio, in entrata e in uscita: PCM a 16 bit, mono, a blocchi di CHUNK_SIZE."""
+    return {"samplerate": hz, "channels": CANALI, "dtype": "int16", "blocksize": CHUNK_SIZE}
 
 
 def _regolazione(nome: str, predefinito: float) -> float:
@@ -386,6 +399,18 @@ def _errore_fatale(testo: str) -> bool:
         "unknown field", "cannot find field",
         "unexpected keyword argument", "invalid json",
     ))
+
+
+def _chiave_rifiutata(testo: str) -> bool:
+    """Gemini non accetta la chiave API (1007 e' il websocket chiuso per lo stesso motivo)."""
+    return "API key not valid" in testo or "1007" in testo
+
+
+def _errore_di_rete(testo: str) -> bool:
+    """La rete o il server che non rispondono: si riprova, aspettando ogni volta il doppio."""
+    return any(segno in testo for segno in (
+        "TimeoutError", "timed out", "getaddrinfo", "CancelledError", "ConnectionRefusedError",
+        "OSError", "Cannot connect"))
 
 
 _GIORNI = ("lunedi'", "martedi'", "mercoledi'", "giovedi'", "venerdi'", "sabato", "domenica")
@@ -1850,7 +1875,7 @@ class VoidLive:
         self._turno_in_corso       = False
         # Vero se l'ultima cosa arrivata nel turno e' una tool_call: il
         # turn_complete che la segue non chiude la risposta, che arrivera' a
-        # strumento finito (vedi _receive_audio).
+        # strumento finito (vedi _ricevi).
         self._turno_fermo_sul_tool = False
         # Fino a quando la finestra d'ascolto non scade perche' qualcosa e'
         # in corso: l'utente sta parlando, o una risposta sta arrivando
@@ -1859,7 +1884,7 @@ class VoidLive:
         # Quando l'utente ha finito di parlare senza che sia ancora arrivato
         # niente in risposta (zero: niente in sospeso). Vedi _watch_listen_window.
         self._domanda_da           = 0.0
-        # L'ultimo blocco arrivato dal microfono (vedi _listen_audio).
+        # L'ultimo blocco arrivato dal microfono (vedi _ascolta_microfono).
         self._mic_ultimo_blocco    = 0.0
         # L'ultimo audio mandato a Gemini (vedi _rinnova_a_riposo).
         self._ultimo_audio_inviato = time.monotonic()
@@ -1918,8 +1943,9 @@ class VoidLive:
         # Messo quando la dashboard e' pronta, o quando si sa che non ci
         # sara' (vedi _avvia_dashboard e _audio_dal_telefono).
         self._dashboard_decisa = asyncio.Event()
-        self._greeting_sent    = False          # il saluto parte una volta per avvio
-        self._sys_monitor      = AllarmiSistema()   # vive quanto V.O.I.D.: le pause fra gli avvisi restano
+        self._salutato         = False          # il saluto parte una volta per accensione
+        self._allarmi          = AllarmiSistema()   # vive quanto V.O.I.D.: le pause fra gli avvisi restano
+        self._connessa_da: float | None = None  # quando si e' aperta la connessione di adesso
         self._memory_bridge    = MemoryMCPBridge()  # tool MCP di memoria persistente
         # Il thread che consegna la voce alla scheda audio: uno, tutto suo.
         # Prima usava il gruppo di thread dei tool (asyncio.to_thread), e
@@ -2281,7 +2307,7 @@ class VoidLive:
         interrompi_voce() svuota una coda asyncio e cambia lo stato della voce, e
         asyncio.Queue non e' fatta per essere toccata da un altro thread:
         chiamata direttamente da Qt (com'era, misurato con bench/ciclo.py)
-        poteva lasciare _play_audio addormentato su una coda che intanto si
+        poteva lasciare _voce addormentato su una coda che intanto si
         riempiva. Si chiede al ciclo di farlo lui, al prossimo giro: costa
         meno di un millisecondo.
         """
@@ -3233,7 +3259,7 @@ class VoidLive:
 
         La risposta dello strumento dice solo che la foto c'e': il modello
         annuncia la scansione, e l'immagine arriva nel turno dopo, quando la
-        sessione puo' riceverla (vedi _receive_audio).
+        sessione puo' riceverla (vedi _ricevi).
         """
         if _e_solo_richiamo(self._ascoltato_ora):
             # Lo dice anche il prompt, ma sul prompt il modello puo' sbagliare: qui no.
@@ -3341,7 +3367,7 @@ class VoidLive:
         """Esegue le chiamate di un turno in sottofondo e poi risponde.
 
         `detto_prima` e' quello che V.O.I.D. ha detto nel turno della chiamata:
-        da qui in poi _receive_audio ci aggiunge ogni frase che dice mentre i
+        da qui in poi _ricevi ci aggiunge ogni frase che dice mentre i
         tool lavorano, e la risposta se lo porta dietro (_con_gia_detto).
         """
         if not chiamate:
@@ -3609,7 +3635,8 @@ class VoidLive:
                 return False
             await asyncio.sleep(0.2)
 
-    async def _send_realtime(self):
+    async def _verso_gemini(self) -> None:
+        """Svuota coda_verso_gemini nella connessione: l'audio del microfono (o del telefono) e il testo."""
         while True:
             msg = await self.coda_verso_gemini.get()
             if msg.get("mime_type", "").startswith("text"):
@@ -3779,10 +3806,7 @@ class VoidLive:
         # registrati: riapplicarlo qui, per giunta fuori sequenza,
         # falserebbe la misura del livello.
         for _, pcm in blocchi[da:]:
-            loop.call_soon_threadsafe(self._enqueue_audio, {
-                "data": pcm,
-                "mime_type": f"audio/pcm;rate={HZ_MICROFONO}",
-            })
+            loop.call_soon_threadsafe(self._enqueue_audio, pacchetto_audio(pcm))
         print(f"[VOID] 👂 Recuperati {len(blocchi) - da} blocchi dal richiamo")
 
     def _disarm(self) -> None:
@@ -3856,7 +3880,7 @@ class VoidLive:
     # Senza blocchi dal microfono per tanto, il flusso si riapre.
     MIC_MUTO_S = 3.0
 
-    async def _listen_audio(self):
+    async def _ascolta_microfono(self) -> None:
         """Il microfono. Vive quanto il programma, non quanto la connessione.
 
         Prima si chiudeva e si riapriva a ogni connessione, e la Live API ne
@@ -3871,113 +3895,97 @@ class VoidLive:
         compito adesso e' esplicito: se la scheda smette di mandare blocchi
         per MIC_MUTO_S, o il flusso si rompe, lo si riapre.
         """
-        print("[VOID] 🎤 Mic started")
-        loop = asyncio.get_event_loop()
-
-        def callback(indata, frames, time_info, status):
-            # Prima di ogni altra cosa: anche un blocco scartato (muto,
-            # telefono, V.O.I.D. che parla) dice che la scheda e' viva.
-            self._mic_ultimo_blocco = time.monotonic()
-            if status:
-                print(f"[VOID] Audio status: {status}")
-
-            with self._lucchetto_parla:
-                void_speaking = self._sta_parlando
-
-            if self.ui.muted or self._telefono_attivo:
-                return
-
-            data = indata.tobytes()
-            if not data:
-                return
-
-            adesso = time.monotonic()
-
-            if void_speaking:
-                # Mentre V.O.I.D. parla il microfono sente soprattutto
-                # V.O.I.D.: mandare quell'audio a Gemini vorrebbe dire
-                # farlo interrompere da se stesso a ogni frase. Fuori
-                # dalla modalita' umana quindi non si guarda nemmeno.
-                if not self._umano:
-                    return
-                # Grezzo, non amplificato: il guadagno automatico si
-                # misura sul parlato, e darle in pasto l'eco della
-                # propria voce le falserebbe la taratura.
-                self._preroll.push(data, adesso)
-                if self._sentinella.blocco(rms(data), adesso):
-                    loop.call_soon_threadsafe(self._interruzione_parlata, adesso)
-                return
-
-            # Il guadagno si applica una volta sola, qui, su ogni
-            # blocco e in ordine. Prima veniva applicato solo da
-            # svegli, e ai blocchi del pre-rullo fuori sequenza.
-            # Misurato: dare al riconoscitore l'audio riportato a
-            # livello invece che grezzo porta i richiami riconosciuti
-            # dal 65% al 75%. Un microfono lontano non e' un microfono
-            # sordo, e' solo un microfono basso.
-            udito = self._gain.process(data)
-
-            # Si registra SEMPRE, anche da dormienti: è l'unico modo di
-            # recuperare quello che viene detto subito dopo il richiamo,
-            # mentre il riconoscitore lo sta ancora confermando.
-            self._preroll.push(udito, adesso)
-
-            # In modalita' umana il richiamo non si ascolta: l'ascolto e'
-            # gia' aperto, e far girare il riconoscitore su ogni blocco
-            # sarebbe CPU spesa per una domanda la cui risposta e' sempre
-            # la stessa.
-            if (self._wake is not None and not self._umano
-                    and self._wake.feed(udito, now=adesso)):
-                loop.call_soon_threadsafe(self._on_wake)
-                return
-
-            if self._recupero_fino:
-                # Appena chiamato: si aspetta un attimo per vedere se
-                # dopo "void" c'e' una pausa. Il blocco e' gia' nel
-                # pre-rullo, e partira' con gli altri.
-                if adesso >= self._recupero_fino:
-                    self._consegna_recupero(loop)
-                return
-
-            if not self._is_armed():
-                return          # non e' stato chiamato: audio scartato
-
-            loop.call_soon_threadsafe(
-                self._enqueue_audio,
-                {"data": udito,
-                 "mime_type": f"audio/pcm;rate={HZ_MICROFONO}"}
-            )
-                
-        pausa = 1.0
-        ultimo_errore = ""
+        print("[VOID] 🎤 Microfono avviato")
+        # I blocchi arrivano nel thread di sounddevice, e da li' passano a
+        # questo ciclo con call_soon_threadsafe.
+        self._ciclo_mic = asyncio.get_running_loop()
+        pausa, guasto_detto = 1.0, ""
         while True:
             try:
-                with sd.InputStream(
-                    samplerate=HZ_MICROFONO,
-                    channels=CANALI,
-                    dtype="int16",
-                    blocksize=CHUNK_SIZE,
-                    latency="low",
-                    callback=callback
-                ):
-                    print("[VOID] 🎤 Mic stream open")
+                with sd.InputStream(**formato_scheda(HZ_MICROFONO), latency="low",
+                                    callback=self._dal_microfono):
+                    print("[VOID] 🎤 Microfono aperto")
                     self._mic_ultimo_blocco = time.monotonic()
-                    pausa, ultimo_errore = 1.0, ""
-                    while True:
-                        await asyncio.sleep(min(1.0, self.MIC_MUTO_S))
-                        if time.monotonic() - self._mic_ultimo_blocco > self.MIC_MUTO_S:
-                            print(f"[VOID] 🎤 Nessun blocco dal microfono da {self.MIC_MUTO_S:.0f}s: lo riapro")
-                            break
+                    pausa, guasto_detto = 1.0, ""
+                    await self._finche_il_microfono_manda()
             except Exception as e:
                 # Una volta per guasto, non a ogni tentativo: una cuffia
                 # staccata riempirebbe il registro.
-                if str(e) != ultimo_errore:
+                if str(e) != guasto_detto:
+                    guasto_detto = str(e)
                     print(f"[VOID] Errore microfono: {e}")
-                    ultimo_errore = str(e)
             await asyncio.sleep(pausa)
-            pausa = min(pausa * 2, 30.0)
+            pausa = min(2 * pausa, 30.0)
 
-    async def _receive_audio(self):
+    async def _finche_il_microfono_manda(self) -> None:
+        """Torna quando la scheda non manda blocchi da MIC_MUTO_S: allora il microfono si riapre."""
+        while True:
+            await asyncio.sleep(min(1.0, self.MIC_MUTO_S))
+            if time.monotonic() - self._mic_ultimo_blocco > self.MIC_MUTO_S:
+                print(f"[VOID] 🎤 Nessun blocco dal microfono da {self.MIC_MUTO_S:.0f}s: lo riapro")
+                return
+
+    def _dal_microfono(self, indata: Any, _campioni: int, _tempo: Any, stato: Any) -> None:
+        """Un blocco dalla scheda, nel thread di sounddevice: dove va, se va da qualche parte."""
+        adesso = time.monotonic()
+        # Prima di ogni altra cosa: anche un blocco scartato (muto,
+        # telefono, V.O.I.D. che parla) dice che la scheda e' viva.
+        self._mic_ultimo_blocco = adesso
+        if stato:
+            print(f"[VOID] Stato del microfono: {stato}")
+        if self.ui.muted or self._telefono_attivo:
+            return
+        pcm = indata.tobytes()
+        with self._lucchetto_parla:
+            parla = self._sta_parlando
+        if pcm and parla:
+            self._mentre_void_parla(pcm, adesso)
+        elif pcm:
+            self._blocco_ascoltato(pcm, adesso)
+
+    def _mentre_void_parla(self, pcm: bytes, adesso: float) -> None:
+        # Mentre V.O.I.D. parla il microfono sente soprattutto V.O.I.D.:
+        # mandare quell'audio a Gemini vorrebbe dire farlo interrompere da
+        # se stesso a ogni frase. Fuori dalla modalita' umana quindi non si
+        # guarda nemmeno.
+        if not self._umano:
+            return
+        # Grezzo, non amplificato: il guadagno automatico si misura sul
+        # parlato, e darle in pasto l'eco della propria voce le falserebbe
+        # la taratura.
+        self._preroll.push(pcm, adesso)
+        if self._sentinella.blocco(rms(pcm), adesso):
+            self._ciclo_mic.call_soon_threadsafe(self._interruzione_parlata, adesso)
+
+    def _blocco_ascoltato(self, pcm: bytes, adesso: float) -> None:
+        # Il guadagno si applica una volta sola, qui, su ogni blocco e in
+        # ordine. Prima veniva applicato solo da svegli, e ai blocchi del
+        # pre-rullo fuori sequenza. Misurato: dare al riconoscitore l'audio
+        # riportato a livello invece che grezzo porta i richiami
+        # riconosciuti dal 65% al 75%. Un microfono lontano non e' un
+        # microfono sordo, e' solo un microfono basso.
+        udito = self._gain.process(pcm)
+        # Si registra SEMPRE, anche da dormienti: è l'unico modo di
+        # recuperare quello che viene detto subito dopo il richiamo,
+        # mentre il riconoscitore lo sta ancora confermando.
+        self._preroll.push(udito, adesso)
+        ciclo = self._ciclo_mic
+        # In modalita' umana il richiamo non si ascolta: l'ascolto e' gia'
+        # aperto, e far girare il riconoscitore su ogni blocco sarebbe CPU
+        # spesa per una domanda la cui risposta e' sempre la stessa.
+        if self._wake is not None and not self._umano and self._wake.feed(udito, now=adesso):
+            ciclo.call_soon_threadsafe(self._on_wake)
+        elif self._recupero_fino:
+            # Appena chiamato: si aspetta un attimo per vedere se dopo
+            # "void" c'e' una pausa. Il blocco e' gia' nel pre-rullo, e
+            # partira' con gli altri.
+            if adesso >= self._recupero_fino:
+                self._consegna_recupero(ciclo)
+        elif self._is_armed():
+            ciclo.call_soon_threadsafe(self._enqueue_audio, pacchetto_audio(udito))
+        # Altrimenti non e' stato chiamato: il blocco resta solo nel pre-rullo.
+
+    async def _ricevi(self):
         """Tutto quello che Gemini manda su questa connessione, un messaggio alla volta, finche' vive."""
         print("[VOID] 👂 Ricezione avviata")
         # Quello che l'utente ha detto e quello che V.O.I.D. ha detto nel turno
@@ -4125,7 +4133,7 @@ class VoidLive:
         # gemini-3.8-live chiude il turno subito dopo la tool_call, e la
         # risposta arriva in un turno nuovo, a strumento finito (3.1 teneva il
         # turno aperto: tool_call, risposta, voce, turn_complete). Preso per
-        # buono, quel turn_complete diceva a _play_audio che V.O.I.D. aveva
+        # buono, quel turn_complete diceva a _voce che V.O.I.D. aveva
         # finito di parlare: l'HUD passava a IN ASCOLTO mentre lo strumento
         # lavorava, e la finestra d'ascolto ripartiva e scadeva a strumento in
         # corso. Qui il turno resta aperto finche' la risposta non arriva, come
@@ -4138,7 +4146,7 @@ class VoidLive:
         self._turno_fermo_sul_tool = False
         if self._turno_finito:
             self._turno_finito.set()
-        # La risposta e' tutta arrivata: la finestra la riapre _play_audio,
+        # La risposta e' tutta arrivata: la finestra la riapre _voce,
         # quando ha finito di suonarla (_riapri_dopo_risposta).
         self._turno_in_corso = False
         self._attesa_fino = 0.0
@@ -4239,7 +4247,7 @@ class VoidLive:
         except Exception as e:
             print(f"[VOID] Inviluppo voce non calcolato: {e}")
 
-    async def _play_audio(self):
+    async def _voce(self) -> None:
         """La voce di V.O.I.D. Vive quanto il programma, non quanto la connessione.
 
         Prima moriva con la connessione, e con lei la coda: se la Live API
@@ -4249,7 +4257,7 @@ class VoidLive:
         dice fino in fondo (vedi _chiudi_connessione). Se la scheda audio
         si rompe (una cuffia staccata), l'uscita si riapre.
         """
-        print("[VOID] 🔊 Play started")
+        print("[VOID] 🔊 Voce pronta")
         pausa = 1.0
         while True:
             try:
@@ -4257,7 +4265,7 @@ class VoidLive:
                     return          # l'esecutore si e' chiuso: si sta uscendo
                 pausa = 1.0
             except Exception as e:
-                print(f"[VOID] ❌ Play: {type(e).__name__}: {e} — riapro l'uscita audio fra {pausa:.0f}s")
+                print(f"[VOID] ❌ Voce: {type(e).__name__}: {e} — riapro l'uscita audio fra {pausa:.0f}s")
                 await asyncio.sleep(pausa)
                 pausa = min(pausa * 2, 30.0)
 
@@ -4268,63 +4276,63 @@ class VoidLive:
         # risposta, prima ancora che si senta la prima sillaba. La scheda
         # ne accetta 85 (e arriverebbe a 43, ma un buffer di un solo
         # blocco non perdona il minimo ritardo e si sentirebbe crepitare).
-        stream = sd.RawOutputStream(
-            samplerate=HZ_VOCE,
-            channels=CANALI,
-            dtype="int16",
-            blocksize=CHUNK_SIZE,
-            latency=LATENZA_USCITA_S,
-        )
-        stream.start()
-
+        scheda = sd.RawOutputStream(**formato_scheda(HZ_VOCE), latency=LATENZA_USCITA_S)
+        scheda.start()
         try:
             while True:
-                try:
-                    chunk = await asyncio.wait_for(
-                        self.coda_voce.get(),
-                        timeout=0.1
-                    )
-                except asyncio.TimeoutError:
-                    if (
-                        self._turno_finito
-                        and self._turno_finito.is_set()
-                        and self.coda_voce.empty()
-                    ):
-                        self.imposta_parla(False)
-                        self.ui.silence_voice()
-                        self._turno_finito.clear()
-                        # Ultimo campione riprodotto: la frase e' finita
-                        # davvero, non solo generata. E' questo l'istante
-                        # da cui contare.
-                        self._riapri_dopo_risposta()
-                        if conferma.voce_finita():
-                            # Era una domanda di conferma: l'ascolto resta
-                            # aperto finche' la risposta puo' arrivare,
-                            # o il sì cadrebbe a finestra chiusa.
-                            self._tieni_aperto(conferma.ATTESA_RISPOSTA_S)
-                    continue
-                self.imposta_parla(True)
-                self._send_voice_envelope(chunk)
-                try:
-                    await asyncio.get_running_loop().run_in_executor(
-                        self._uscita_audio, stream.write, chunk)
-                except (RuntimeError, asyncio.CancelledError):
-                    return True   # executor shutting down — exit cleanly
+                pezzo = await self._prossimo_pezzo()
+                if pezzo is not None and not await self._suona(scheda, pezzo):
+                    return True     # l'esecutore si sta chiudendo: si esce
         finally:
             self.imposta_parla(False)
             self.ui.silence_voice()
             # Su una scheda gia' rotta anche chiudere puo' fallire: non deve
-            # coprire il guasto vero, che _play_audio stampa.
+            # coprire il guasto vero, che _voce stampa.
             try:
-                stream.stop()
-                stream.close()
+                scheda.stop()
+                scheda.close()
             except Exception:
                 pass
 
+    async def _prossimo_pezzo(self) -> bytes | None:
+        """Il prossimo blocco di voce; None dopo un decimo di secondo di coda vuota."""
+        try:
+            async with asyncio.timeout(0.1):
+                return await self.coda_voce.get()
+        except TimeoutError:
+            self._se_la_frase_e_finita()
+            return None
+
+    def _se_la_frase_e_finita(self) -> None:
+        """Coda vuota e turno chiuso: l'ultimo campione e' stato suonato, la frase e' finita davvero."""
+        fine = self._turno_finito
+        if fine is None or not fine.is_set() or not self.coda_voce.empty():
+            return
+        self.imposta_parla(False)
+        self.ui.silence_voice()
+        fine.clear()
+        # Finita di suonare, non solo di generare: e' questo l'istante da
+        # cui conta la finestra d'ascolto.
+        self._riapri_dopo_risposta()
+        if conferma.voce_finita():
+            # Era una domanda di conferma: l'ascolto resta aperto finche' la
+            # risposta puo' arrivare, o il sì cadrebbe a finestra chiusa.
+            self._tieni_aperto(conferma.ATTESA_RISPOSTA_S)
+
+    async def _suona(self, scheda: Any, pezzo: bytes) -> bool:
+        """Un blocco alla scheda. Falso se l'esecutore si sta chiudendo."""
+        self.imposta_parla(True)
+        self._send_voice_envelope(pezzo)
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._uscita_audio, scheda.write, pezzo)
+        except (RuntimeError, asyncio.CancelledError):
+            return False
+        return True
+
     # ── Saluto d'avvio ──────────────────────────────────────────────────────────
 
-    async def _send_startup_greeting(self) -> None:
-        """Saluto immediato all'avvio: una frase, nessun tool, nessuna attesa.
+    async def _saluto_d_avvio(self) -> None:
+        """Il saluto all'accensione: una frase con l'ora, nessuno strumento, nessuna attesa.
 
         Qui c'era un `sleep(0.3)` arrivato col primo commit, senza un perche':
         il ricevitore e' gia' partito (run() lo crea prima di questo), e il
@@ -4333,42 +4341,19 @@ class VoidLive:
         """
         if not self.session:
             return
-
-        # ── memory ───────────────────────────────────────────────────────────
-        # In un thread: e' una lettura di SQLite, e il ciclo non si blocca.
-        memory   = await asyncio.to_thread(load_memory)
-        identity = memory.get("identity", {})
-
-        def _val(k: str) -> str:
-            e = identity.get(k, {})
-            return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
-
-        lang = _val("language")
-
-        from datetime import datetime
-        time_str = datetime.now().strftime("%H:%M")
-
-        # La lingua: quella salvata, e in mancanza l'italiano. Senza
-        # indicazione il modello saluta in inglese, che e' uno dei modi in
-        # cui il saluto "viene male".
-        lingua = lang or "Italian"
-
+        # La lingua salvata, e in mancanza l'italiano: senza indicazione il
+        # modello saluta in inglese, che e' uno dei modi in cui il saluto
+        # "viene male". In un thread: e' una lettura di SQLite.
+        lingua = await asyncio.to_thread(_lingua_salvata) or "italiano"
         # Il testo arriva come se lo avesse detto l'utente. Un'istruzione
-        # scritta cosi' ("Greet the user and mention...") ogni tanto non
-        # viene eseguita ma LETTA AD ALTA VOCE: si sente V.O.I.D. che
-        # recita il proprio compito invece di salutare.
-        #
-        # Per questo si usa la stessa forma degli altri messaggi di
-        # servizio — [SYSTEM_ALERT], [INIZIATIVA] — che il prompt
-        # dichiara di non leggere mai. L'etichetta e' il segnale che
-        # quella riga non e' una frase dell'utente.
-        greeting = (
-            f"[STARTUP_GREETING] Ora: {time_str}. Lingua: {lingua}. "
-            "Saluta l'utente in una frase breve, nella sua lingua, "
-            "dicendo che ore sono. Nessuno strumento."
-        )
-
-        await self.session.send_realtime_input(text=greeting)
+        # scritta come una frase qualunque ogni tanto non viene eseguita ma
+        # LETTA AD ALTA VOCE: si sente V.O.I.D. che recita il proprio
+        # compito invece di salutare. Per questo ha l'etichetta degli altri
+        # messaggi di servizio ([SYSTEM_ALERT], [INIZIATIVA]), che il prompt
+        # dichiara di non leggere mai.
+        await self.session.send_realtime_input(text=(
+            f"[STARTUP_GREETING] Ora: {datetime.now():%H:%M}. Lingua: {lingua}. "
+            "Saluta l'utente in una frase breve, nella sua lingua, dicendo che ore sono. Nessuno strumento."))
         self.ui.write_log("SYS: Saluto d'avvio inviato.")
 
     # Ogni quanto si aggiornano le barre del pannello. Due secondi: le
@@ -4392,17 +4377,22 @@ class VoidLive:
                 print(f"[VOID] ⚠️  Pannello di sistema: {e}")
                 await asyncio.sleep(10)      # se e' rotto, non insistere
 
-    async def _run_system_monitor(self) -> None:
+    # Ogni quanto si guarda se CPU, RAM, temperatura o GPU sono al limite.
+    ALLARMI_OGNI_S = 10.0
+
+    async def _sorveglia_il_sistema(self) -> None:
         """In sottofondo: un avviso a voce quando CPU, RAM, temperatura o GPU restano al limite."""
         while True:
-            await asyncio.sleep(10)
-            alert = await asyncio.to_thread(self._sys_monitor.controlla)
-            if alert and self.session:
-                try:
-                    self._autonomous_context = True
-                    await self.session.send_realtime_input(text=alert)
-                except Exception as e:
-                    print(f"[Monitor] ⚠ Could not send alert: {e}")
+            await asyncio.sleep(self.ALLARMI_OGNI_S)
+            avviso = await asyncio.to_thread(self._allarmi.controlla)
+            if not avviso or not self.session:
+                continue
+            # Non l'ha chiesto l'utente: V.O.I.D. parla da se'.
+            self._autonomous_context = True
+            try:
+                await self.session.send_realtime_input(text=avviso)
+            except Exception as e:
+                print(f"[Allarmi] ⚠️ Avviso non mandato: {e}")
 
     # ── L'iniziativa: parlare dopo un lungo silenzio ────────────────────────────
 
@@ -4480,45 +4470,63 @@ class VoidLive:
             # questo NON va anche nel gruppo di attività della sessione.
             in_sottofondo(self._comandi_dalla_dashboard(), "comandi-dashboard")
         except Exception as e:
-            print(f"[Dashboard] Disabled: {e}")
+            print(f"[Dashboard] non partita: {e}")
             self._dashboard = None
         finally:
             self._dashboard_decisa.set()
 
-    # ── Phone audio relay ────────────────────────────────────────────────────────
+    # ── Il microfono del telefono ───────────────────────────────────────────────
 
     async def _audio_dal_telefono(self) -> None:
-        """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
+        """Il microfono del telefono: i blocchi che manda la dashboard vanno a Gemini come quelli del PC.
+
+        Finche' ne arrivano il microfono del PC tace (_telefono_attivo); dopo
+        un secondo senza blocchi il telefono ha chiuso il suo, e torna quello
+        del PC.
+        """
         # La dashboard puo' essere ancora in preparazione alla prima
         # connessione (vedi _avvia_dashboard): si aspetta che sia decisa.
         await self._dashboard_decisa.wait()
         if self._dashboard is None:
             return
-        q = self._dashboard.audio_telefono
+        arrivi = self._dashboard.audio_telefono
         while True:
             try:
-                chunk = await asyncio.wait_for(q.get(), timeout=1.0)
-            except asyncio.TimeoutError:
-                # No audio for 1 s → phone mic inactive, give PC mic back
+                async with asyncio.timeout(1.0):
+                    pcm = await arrivi.get()
+            except TimeoutError:
                 self._telefono_attivo = False
                 continue
-            self._telefono_attivo = True   # phone is streaming — silence PC mic
-            with self._lucchetto_parla:
-                speaking = self._sta_parlando
-            if not speaking and not self.ui.muted:
-                try:
-                    self.coda_verso_gemini.put_nowait({
-                        "data": chunk,
-                        "mime_type": f"audio/pcm;rate={HZ_MICROFONO}"
-                    })
-                except asyncio.QueueFull:
-                    pass
+            self._telefono_attivo = True
+            if self._telefono_da_sentire():
+                # La dashboard mette in coda i byte cosi' come arrivano dal
+                # telefono (gia' controllati: PCM 16 bit, 16 kHz, mono). Il
+                # pacchetto per Gemini si fa qui, una volta sola, uguale a
+                # quello del microfono del PC; e come per il PC, a coda piena
+                # si perde il pezzo piu' vecchio, non quello appena detto.
+                self._enqueue_audio(pacchetto_audio(pcm))
+
+    def _telefono_da_sentire(self) -> bool:
+        if self.ui.muted:
+            return False
+        with self._lucchetto_parla:
+            parla = self._sta_parlando
+        # Mentre V.O.I.D. parla il telefono si ignora: il suo microfono
+        # sentirebbe la voce che esce dalle casse del PC.
+        return not parla
+
 
     def _telefono_collegato(self) -> None:
-        self.ui.write_log("SYS: Phone connected via Remote Dashboard.")
+        """La dashboard ha visto entrare un telefono: lo dicono il registro dell'HUD e il tasto del remoto."""
+        self.ui.write_log("SYS: telefono collegato al controllo remoto.")
         self.ui.notify_phone_connected()
 
-    # ── dashboard command relay ─────────────────────────────────────────────
+    async def _sessione_entro(self, secondi: float) -> bool:
+        """Vero se c'e' una connessione, aspettandola al massimo `secondi` (si riapre a ogni ricollegamento)."""
+        scadenza = time.monotonic() + secondi
+        while not self.session and time.monotonic() < scadenza:
+            await asyncio.sleep(0.1)
+        return bool(self.session)
 
     # ── il canale testuale, condiviso da dashboard e Discord ────────
     # La dashboard spara e ascolta: mette il testo in coda e poi legge
@@ -4542,11 +4550,7 @@ class VoidLive:
         async with self._canale_testo_lock:
             # La sessione si riapre a ogni riconnessione: se in questo
             # istante non c'e', le si da' il tempo di tornare.
-            for _ in range(80):
-                if self.session:
-                    break
-                await asyncio.sleep(0.1)
-            if not self.session:
+            if not await self._sessione_entro(8.0):
                 return ("Non sono connesso a Gemini in questo momento: "
                         "riprova fra poco.")
 
@@ -4573,35 +4577,30 @@ class VoidLive:
                 self._risposta_testo = None
 
     async def _comandi_dalla_dashboard(self) -> None:
+        """Il testo scritto nella casella della dashboard va a Gemini come se l'utente l'avesse detto."""
         while True:
+            testo = await self._dashboard.comandi.get()
+            if not testo:
+                continue
             try:
-                text = await asyncio.wait_for(
-                    self._dashboard.comandi.get(), timeout=0.5
-                )
-                if not text:
-                    continue
-                # L'altro canale fidato per le conferme: la casella della
-                # dashboard la scrive l'utente, non il modello.
-                conferma.concedi(text, "dashboard")
-                lezioni.voce_utente()
-                # Wait up to 8s for session to become ready after a wake
-                for _ in range(80):
-                    if self.session:
-                        break
-                    await asyncio.sleep(0.1)
-                if self.session:
-                    print(f"[DEBUG] Invio testo: {text!r} (lunghezza {len(text)})")
-                    await self.session.send_realtime_input(text=text)
-                    self.ui.write_log(f"[Web]: {text}")
-                else: 
-                    print(f"[Dashboard] Dropped command (no session): {text}")
-            except asyncio.TimeoutError:
-                pass
+                await self._dalla_casella(testo)
             except Exception as e:
-                print(f"[Dashboard] Command error: {e}")
+                print(f"[Dashboard] ⚠️ Comando non mandato: {e}")
                 await asyncio.sleep(0.5)
 
-    # ── main loop ───────────────────────────────────────────────────────────
+    async def _dalla_casella(self, testo: str) -> None:
+        # L'altro canale fidato per le conferme: la casella della dashboard
+        # la scrive l'utente, non il modello.
+        conferma.concedi(testo, "dashboard")
+        lezioni.voce_utente()
+        # Dopo un SVEGLIA dal telefono la connessione puo' essere in cambio.
+        if not await self._sessione_entro(8.0):
+            print(f"[Dashboard] Nessuna connessione in 8 s, comando perso: {testo}")
+            return
+        await self.session.send_realtime_input(text=testo)
+        self.ui.write_log(f"[Web]: {testo}")
+
+    # ── Le connessioni ──────────────────────────────────────────────────────────
 
     # Dopo go_away: quanto prima della scadenza si chiude comunque, anche a
     # meta' di qualcosa.
@@ -4674,8 +4673,9 @@ class VoidLive:
             return 0.0
         return getattr(self, "_conn_backoff", 3)
 
-    async def run(self):
-        self._loop = asyncio.get_event_loop()
+    async def run(self) -> None:
+        """La vita di V.O.I.D. nel suo ciclo: prima quello che dura quanto il programma, poi le connessioni."""
+        self._loop = asyncio.get_running_loop()
 
         # QUELLO CHE NON SERVE PER PARLARE ASPETTA LA PRIMA CONNESSIONE.
         # L'indice dei programmi (~1,7 s in un thread), la dashboard (import
@@ -4716,13 +4716,17 @@ class VoidLive:
         # programma: una connessione che si chiude — la Live API ne chiude
         # una ogni ~188 s quando non riceve audio — non deve troncare una
         # frase, perdere quello che l'utente dice nel frattempo o chiudergli
-        # l'ascolto. Vedi _play_audio, _listen_audio, _apri_connessione.
+        # l'ascolto. Vedi _voce, _ascolta_microfono, _apri_connessione.
         self._turno_finito = asyncio.Event()
-        in_sottofondo(self._play_audio(), "voce")
-        in_sottofondo(self._listen_audio(), "microfono")
+        in_sottofondo(self._voce(), "voce")
+        in_sottofondo(self._ascolta_microfono(), "microfono")
         in_sottofondo(self._watch_listen_window(), "finestra-ascolto")
         in_sottofondo(self._ripasso_quotidiano(), "ripasso")
 
+        await self._tieni_collegato()
+
+    async def _tieni_collegato(self) -> None:
+        """Una connessione dopo l'altra: finita una (fine vita, guasto, rinnovo) se ne apre un'altra."""
         # Vero quando la connessione di prima e' finita normalmente e si
         # riapre subito: all'utente non si dice e non si mostra niente.
         silenziosa = False
@@ -4731,154 +4735,160 @@ class VoidLive:
         # connessione (che "pensa") da quelle dopo una caduta.
         tentativi = 0
         while True:
-            connessa_da: float | None = None
-            self._go_away = False
-            usava_handle = self._handle_ripresa is not None
             tentativi += 1
+            usava_handle = self._handle_ripresa is not None
+            self._go_away = False
+            self._connessa_da = None
+            dopo = "aspetta"
             try:
-                print("[VOID] Connecting...")
-                if not silenziosa:
-                    # La prima connessione "sta pensando"; quelle dopo una
-                    # caduta si stanno RICONNETTENDO, ed e' l'unico posto in
-                    # cui questo stato dice il vero. Il rinnovo di fine vita
-                    # resta silenzioso (vedi `silenziosa`, in fondo al ciclo).
-                    if tentativi == 1:
-                        self.ui.set_state("THINKING")
-                    else:
-                        print(f"[LIVE] riconnessione n.{tentativi - 1} "
-                              f"{'con' if usava_handle else 'senza'} handle")
-                        self.ui.set_state("RECONNECTING")
-                        if self._dashboard:
-                            await self._dashboard.annuncia(
-                                {"type": "status", "state": "reconnecting"})
-                # In un thread: legge memoria e diario e, alla prima
-                # connessione, puo' aspettare i nomi di Spotify. Nel ciclo
-                # fermerebbe la dashboard e Discord che intanto lavorano.
-                config = await asyncio.to_thread(self._configurazione_live)
-
-                # Fresh client on every reconnect — avoids stale HTTP session state
-                client = genai.Client(
-                    api_key=chiave_gemini(),
-                )
-
-                async with client.aio.live.connect(
-                    model=LIVE_MODEL,
-                    config=config,
-                ) as session, asyncio.TaskGroup() as tg:
-
-                    self.session          = session
-                    connessa_da           = time.monotonic()
-                    self._apri_connessione(usava_handle, silenziosa)
-                    print(f"[LIVE] connesso{' (sessione ripresa)' if usava_handle else ''}")
-
-                    if self._dashboard:
-                        await self._dashboard.annuncia({"type": "status", "state": "active"})
-
-                    tg.create_task(self._send_realtime())
-                    tg.create_task(self._receive_audio())
-                    tg.create_task(self._rinnova_a_riposo(session))
-                    tg.create_task(self._run_system_monitor())
-                    tg.create_task(self._run_metrics_panel())
-                    tg.create_task(self._prendi_iniziativa())
-                    tg.create_task(self._audio_dal_telefono())
-                    # Solo se VOID_DEBUG_DROP_SECONDS e' impostata: senza,
-                    # questo task ritorna subito e non cambia niente.
-                    tg.create_task(self._debug_drop(session))
-                    # Saluto d'avvio — una volta sola per lancio del processo
-                    if not self._greeting_sent:
-                        self._greeting_sent = True
-                        tg.create_task(self._send_startup_greeting())
-
-            except KeyboardInterrupt:
-                raise
-            except SystemExit:
-
+                await self._una_connessione(tentativi, usava_handle, silenziosa)
+            except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException as e:
-                # Catches both Exception and BaseExceptionGroup (Python 3.11+
-                # TaskGroup raises BaseExceptionGroup when tasks are cancelled
-                # externally, which `except Exception` would miss, letting the
-                # exception escape the while-loop and causing asyncio.run() to
-                # start shutdown — resulting in "executor after shutdown" errors).
-                if self._spegnendo:
-                    # Non e' un guasto: la sessione l'abbiamo chiusa noi
-                    # (spegni_ordinato). Chiuderla fa arrivare qui la fine
-                    # normale del websocket, e stampare un errore mentre
-                    # V.O.I.D. saluta sembrerebbe un guasto all'utente.
-                    print("[VOID] sessione chiusa per lo spegnimento")
-                    return
-                # Il testo degli errori veri, non quello del gruppo: il
-                # TaskGroup li avvolge in "unhandled errors in a TaskGroup",
-                # e i controlli qui sotto non trovavano mai niente.
-                err_str = _testo_errore(e)
-                if self._go_away or _chiusura_normale(err_str):
-                    # Fine vita della connessione: succede ogni ~188 s, e
-                    # una traccia completa ogni volta coprirebbe i guasti veri.
-                    print(f"[VOID] 🔄 Connessione finita: {err_str[:160]}")
-                else:
-                    print(f"[VOID] Error ({type(e).__name__}): {err_str}")
-                    traceback.print_exc()
-                if _quota_finita(err_str):
-                    self.ui.write_log("SYS: Gemini ha finito la quota di questo minuto: "
-                                      "riprendo da solo appena la rinnova.")
-
-                # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
-                    self.ui.write_log("ERR: API key invalid — please re-enter your key.")
-                    self.ui.set_state("SLEEPING")
-                    self.ui.prompt_reconfig()
-                    while not self.ui._win._ready:
-                        await asyncio.sleep(1)
-                    print("[VOID] New API key saved — reconnecting...")
-                    self._conn_backoff = 3
-                    continue
-
-                # Config o schema rifiutati: riprovare non cambierebbe niente,
-                # quindi si ferma e lo dice invece di girare a vuoto per
-                # sempre. La chiave API e i 1007 hanno gia' la loro strada qui
-                # sopra; la rete ha il backoff qui sotto.
-                if _errore_fatale(err_str):
-                    print(f"[LIVE] errore fatale: {err_str[:300]}")
-                    self.ui.write_log("ERR: config o schema della sessione rifiutati "
-                                      "da Gemini — V.O.I.D. si ferma (vedi logs/void.log).")
-                    self.ui.set_state("SLEEPING")
-                    if self._dashboard:
-                        await self._dashboard.annuncia({"type": "status", "state": "error"})
-                    return
-
-                # Network / timeout errors — log clearly and back off
-                is_net_err = any(k in err_str for k in (
-                    "TimeoutError", "timed out", "getaddrinfo", "CancelledError",
-                    "ConnectionRefusedError", "OSError", "Cannot connect",
-                ))
-                if is_net_err:
-                    _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
-                    self._conn_backoff = _conn_backoff
-                    self.ui.write_log(
-                        f"NET: Connessione a Gemini non riuscita — riprovo fra {_conn_backoff} secondi."
-                    )
-                else:
-                    self._conn_backoff = 3
+                # BaseException e non Exception: quando i compiti del gruppo
+                # vengono annullati da fuori, il TaskGroup solleva un
+                # BaseExceptionGroup, che uscirebbe dal ciclo — e asyncio.run()
+                # comincerebbe a chiudere tutto ("executor after shutdown").
+                dopo = await self._dopo_un_errore(e)
             finally:
                 self.session = None
                 self._chiudi_connessione()
-
-            durata = time.monotonic() - connessa_da if connessa_da is not None else None
-            delay = self._attesa_prima_di_riconnettersi(durata, usava_handle)
+            if dopo == "spento":
+                return
+            if dopo == "fermo":
+                # Dopo _chiudi_connessione, che rimette lo stato di riposo:
+                # V.O.I.D. non si ricollega piu', e l'HUD non deve dire «di' ok void».
+                self.ui.set_state("SLEEPING")
+                return
+            if dopo == "subito":
+                continue
+            durata = None if self._connessa_da is None else time.monotonic() - self._connessa_da
+            attesa = self._attesa_prima_di_riconnettersi(durata, usava_handle)
             # Una fine normale si riapre subito e l'utente non se ne deve
             # accorgere: niente DORMIENTE lampeggiante ogni tre minuti.
-            silenziosa = delay == 0 and connessa_da is not None
-            if silenziosa:
-                if self._dashboard:
-                    await self._dashboard.annuncia({"type": "status", "state": "sleeping"})
-            else:
+            silenziosa = attesa == 0 and self._connessa_da is not None
+            if not silenziosa:
                 # Questa si vede: un guasto, o un'attesa che cresce. E' lo
                 # stato vero del supervisore, non un indicatore finto.
                 self.ui.set_state("RECONNECTING")
-                if self._dashboard:
-                    await self._dashboard.annuncia({"type": "status", "state": "reconnecting"})
-            print(f"[VOID] Reconnecting in {delay}s...")
-            await asyncio.sleep(delay)
+            await self._stato_alla_dashboard("sleeping" if silenziosa else "reconnecting")
+            print(f"[VOID] Mi ricollego fra {attesa}s...")
+            await asyncio.sleep(attesa)
+
+    async def _una_connessione(self, tentativi: int, usava_handle: bool, silenziosa: bool) -> None:
+        """Apre una connessione a Gemini Live e la tiene finche' vive: torna, o solleva, quando finisce."""
+        print("[VOID] Mi collego...")
+        if not silenziosa:
+            await self._si_sta_collegando(tentativi, usava_handle)
+        # In un thread: legge memoria e diario e, alla prima connessione,
+        # puo' aspettare i nomi di Spotify. Nel ciclo fermerebbe la
+        # dashboard e Discord che intanto lavorano.
+        configurazione = await asyncio.to_thread(self._configurazione_live)
+        # Un client nuovo a ogni connessione: niente stato HTTP rimasto da quella prima.
+        client = genai.Client(api_key=chiave_gemini())
+        async with client.aio.live.connect(model=LIVE_MODEL, config=configurazione) as sessione:
+            self.session = sessione
+            self._connessa_da = time.monotonic()
+            self._apri_connessione(usava_handle, silenziosa)
+            print(f"[LIVE] connesso{' (sessione ripresa)' if usava_handle else ''}")
+            await self._stato_alla_dashboard("active")
+            async with asyncio.TaskGroup() as gruppo:
+                for lavoro in self._lavori_della_connessione(sessione):
+                    gruppo.create_task(lavoro)
+
+    async def _si_sta_collegando(self, tentativi: int, usava_handle: bool) -> None:
+        """Lo stato mentre ci si collega: la prima volta V.O.I.D. "pensa", dopo una caduta si ricollega.
+
+        E' l'unico posto in cui RICONNESSIONE dice il vero; il rinnovo di
+        fine vita resta silenzioso (vedi _tieni_collegato).
+        """
+        if tentativi == 1:
+            self.ui.set_state("THINKING")
+            return
+        print(f"[LIVE] riconnessione n.{tentativi - 1} {'con' if usava_handle else 'senza'} handle")
+        self.ui.set_state("RECONNECTING")
+        await self._stato_alla_dashboard("reconnecting")
+
+    def _lavori_della_connessione(self, sessione: Any) -> list[Any]:
+        """Quello che vive quanto una connessione: finita lei, il TaskGroup li chiude tutti."""
+        lavori = [
+            self._verso_gemini(),
+            self._ricevi(),
+            self._rinnova_a_riposo(sessione),
+            self._sorveglia_il_sistema(),
+            self._run_metrics_panel(),
+            self._prendi_iniziativa(),
+            self._audio_dal_telefono(),
+            # Solo se VOID_DEBUG_DROP_SECONDS e' impostata: senza, ritorna subito.
+            self._debug_drop(sessione),
+        ]
+        if not self._salutato:
+            # Il saluto parte una volta per accensione, non a ogni ricollegamento.
+            self._salutato = True
+            lavori.append(self._saluto_d_avvio())
+        return lavori
+
+    async def _dopo_un_errore(self, e: BaseException) -> str:
+        """Dopo una connessione finita con un'eccezione: "spento" (si sta uscendo), "fermo" (riprovare
+        non serve), "subito" (si riprova senza aspettare) o "aspetta" (quanto dice
+        _attesa_prima_di_riconnettersi)."""
+        if self._spegnendo:
+            # Non e' un guasto: la sessione l'abbiamo chiusa noi
+            # (spegni_ordinato). Chiuderla fa arrivare qui la fine normale
+            # del websocket, e stampare un errore mentre V.O.I.D. saluta
+            # sembrerebbe un guasto all'utente.
+            print("[VOID] sessione chiusa per lo spegnimento")
+            return "spento"
+        # Il testo degli errori veri, non quello del gruppo: il TaskGroup li
+        # avvolge in "unhandled errors in a TaskGroup", e i controlli qui
+        # sotto non trovavano mai niente.
+        testo = _testo_errore(e)
+        if self._go_away or _chiusura_normale(testo):
+            # Fine vita della connessione: succede ogni ~188 s, e una
+            # traccia completa ogni volta coprirebbe i guasti veri.
+            print(f"[VOID] 🔄 Connessione finita: {testo[:160]}")
+        else:
+            print(f"[VOID] Errore della connessione ({type(e).__name__}): {testo}")
+            traceback.print_exception(e)
+        if _quota_finita(testo):
+            self.ui.write_log("SYS: Gemini ha finito la quota di questo minuto: "
+                              "riprendo da solo appena la rinnova.")
+        if _chiave_rifiutata(testo):
+            await self._chiedi_chiave_nuova()
+            return "subito"
+        # Config o schema rifiutati: riprovare non cambierebbe niente, quindi
+        # si ferma e lo dice invece di girare a vuoto per sempre. La chiave
+        # API ha la sua strada qui sopra; la rete ha l'attesa qui sotto.
+        if _errore_fatale(testo):
+            print(f"[LIVE] errore fatale: {testo[:300]}")
+            self.ui.write_log("ERR: config o schema della sessione rifiutati "
+                              "da Gemini — V.O.I.D. si ferma (vedi logs/void.log).")
+            await self._stato_alla_dashboard("error")
+            return "fermo"
+        if _errore_di_rete(testo):
+            # La rete: l'attesa raddoppia a ogni guasto di fila, fino a un minuto.
+            self._conn_backoff = min(2 * getattr(self, "_conn_backoff", 3), 60)
+            self.ui.write_log(f"NET: Connessione a Gemini non riuscita — riprovo fra {self._conn_backoff} secondi.")
+        else:
+            self._conn_backoff = 3
+        return "aspetta"
+
+    async def _chiedi_chiave_nuova(self) -> None:
+        """Gemini rifiuta la chiave: la finestra della configurazione la richiede, e si aspetta la nuova.
+
+        Riprovare con la stessa chiave martellerebbe l'API per niente.
+        """
+        self.ui.write_log("ERR: Gemini rifiuta la chiave API: rimettila nella finestra.")
+        self.ui.set_state("SLEEPING")
+        self.ui.prompt_reconfig()
+        await asyncio.to_thread(self.ui.wait_for_api_key)
+        print("[VOID] Chiave nuova salvata: mi ricollego")
+        self._conn_backoff = 3
+
+    async def _stato_alla_dashboard(self, stato: str) -> None:
+        """Lo stato della connessione anche al telefono, se la dashboard c'e'."""
+        if self._dashboard:
+            await self._dashboard.annuncia({"type": "status", "state": stato})
 
     def _apri_connessione(self, ripresa: bool, silenziosa: bool) -> None:
         """Una connessione nuova: cosa si azzera, e cosa invece continua.
@@ -4929,7 +4939,7 @@ class VoidLive:
         """La connessione e' finita: quello che doveva concludersi non si concludera'.
 
         Il turno che Gemini stava mandando non avra' mai il suo
-        turn_complete. Senza dirlo a _play_audio, finita la coda V.O.I.D.
+        turn_complete. Senza dirlo a _voce, finita la coda V.O.I.D.
         resterebbe "sta parlando" per sempre — e con lui il microfono
         chiuso. Quello che e' gia' in coda si dice fino in fondo.
         """
@@ -4945,7 +4955,7 @@ class VoidLive:
         else:
             self.imposta_parla(False)
 
-def main():
+def main() -> None:
     # Una volta sola: i segreti rimasti in config/api_keys.json passano in
     # .env (vedi config.SEGRETI), con una copia del JSON com'era. Prima
     # della finestra, che controlla la chiave per decidere se chiederla.
@@ -4959,23 +4969,35 @@ def main():
     ui = VoidUI("face.png")
     # Le parti dell'HUD tolte o rimesse dall'ingranaggio in alto a destra.
     ui.carica_interfaccia()
-    vivo: list[VoidLive] = []
-
-    def runner():
-        ui.wait_for_api_key()
-        void = VoidLive(ui)
-        vivo.append(void)
-        void.tailscale_all_avvio()
-        try:
-            asyncio.run(void.run())
-        except KeyboardInterrupt:
-            print("\n🔴 Shutting down...")
-
-    threading.Thread(target=runner, daemon=True).start()
+    # V.O.I.D. vive in un thread suo, col suo ciclo asyncio: il thread
+    # principale e' di Qt.
+    acceso: list[VoidLive] = []
+    threading.Thread(target=_vita_di_void, args=(ui, acceso), name="void", daemon=True).start()
     ui.root.mainloop()
     # Finestra chiusa: il controllo remoto non resta collegato senza V.O.I.D.
-    if vivo:
-        vivo[0].tailscale_alla_chiusura()
+    if acceso:
+        acceso[0].tailscale_alla_chiusura()
+
+
+def _vita_di_void(ui: VoidUI, acceso: list[VoidLive]) -> None:
+    """Il thread di V.O.I.D.: aspetta la chiave di Gemini, poi le connessioni fino alla fine."""
+    ui.wait_for_api_key()
+    void = VoidLive(ui)
+    acceso.append(void)
+    void.tailscale_all_avvio()
+    try:
+        asyncio.run(void.run())
+    except KeyboardInterrupt:
+        print("\n[VOID] Interrotto da tastiera: chiudo")
+
+
+def _lingua_salvata() -> str:
+    """La lingua che l'utente ha detto di parlare, dalla memoria ("" se non l'ha mai detto)."""
+    voce = load_memory().get("identity", {}).get("language", "")
+    if isinstance(voce, dict):
+        voce = voce.get("value", "")
+    return str(voce).strip()
+
 
 if __name__ == "__main__":
     main()
