@@ -84,7 +84,7 @@ check("blocco corto gestito col padding", len(levels_captured) == 1,
       f"({len(levels_captured)})")
 
 print("--- 3. la mesh consuma l'inviluppo ---")
-jui = U.VoidUI("face.png")
+jui = U.VoidUI()
 app, win = jui._app, jui._win
 win.resize(1000, 760)
 win.show()

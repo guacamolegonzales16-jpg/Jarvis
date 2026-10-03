@@ -73,7 +73,7 @@ def aspetta(condizione: Any, entro: float = 2.0) -> bool:
 
 
 app = QApplication.instance() or QApplication(sys.argv)
-win: Any = U.MainWindow("")
+win: Any = U.MainWindow()
 win.resize(1180, 820)
 win.show()
 app.processEvents()

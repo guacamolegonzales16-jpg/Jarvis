@@ -132,7 +132,7 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 import ui as U  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
-win: Any = U.MainWindow("")
+win: Any = U.MainWindow()
 win.resize(1180, 820)
 win.show()
 app.processEvents()
@@ -179,7 +179,7 @@ print("--- 3. la barra delle applicazioni ---")
 # all'applicazione l'icona, prima di aprire la finestra: senza l'ID Windows
 # raggruppa la finestra sotto pythonw.exe, con l'icona di Python.
 prima_id = ICONA.id_del_processo()
-facciata = U.VoidUI("")
+facciata = U.VoidUI()
 check("il processo ha l'ID applicazione di V.O.I.D.", ICONA.id_del_processo() == ICONA.ID_APP,
       f"(prima: {prima_id!r}, dopo: {ICONA.id_del_processo()!r})")
 icona_app = QApplication.windowIcon()

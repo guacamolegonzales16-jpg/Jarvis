@@ -4966,14 +4966,14 @@ def main() -> None:
             print(f"[VOID] 🔐 Segreti spostati in .env: {', '.join(spostati)}")
     except Exception as e:
         print(f"[VOID] ⚠️  Segreti non spostati in .env ({e}): restano dove sono e funzionano lo stesso")
-    ui = VoidUI("face.png")
+    ui = VoidUI()
     # Le parti dell'HUD tolte o rimesse dall'ingranaggio in alto a destra.
     ui.carica_interfaccia()
     # V.O.I.D. vive in un thread suo, col suo ciclo asyncio: il thread
     # principale e' di Qt.
     acceso: list[VoidLive] = []
     threading.Thread(target=_vita_di_void, args=(ui, acceso), name="void", daemon=True).start()
-    ui.root.mainloop()
+    ui.mainloop()
     # Finestra chiusa: il controllo remoto non resta collegato senza V.O.I.D.
     if acceso:
         acceso[0].tailscale_alla_chiusura()

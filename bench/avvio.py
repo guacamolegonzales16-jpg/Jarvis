@@ -62,7 +62,7 @@ def figlio(con_rete: bool) -> None:
         import main as M
         t = fase("import_main", t)
 
-        ui = M.VoidUI("face.png")
+        ui = M.VoidUI()
         t = fase("finestra", t)
 
         # Il primo fotogramma della sfera: e' quando l'utente vede qualcosa.

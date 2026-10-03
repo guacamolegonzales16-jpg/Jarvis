@@ -59,7 +59,7 @@ def aspetta(condizione, entro: float = 3.0) -> bool:
 
 
 app = QApplication.instance() or QApplication(sys.argv)
-win: Any = U.MainWindow("")
+win: Any = U.MainWindow()
 comandi: list[str] = []
 win.on_text_command = comandi.append
 win.resize(1180, 820)

@@ -54,7 +54,7 @@ def _prepara() -> tuple[Any, Any, Any]:
     import main as M
     M.sd.RawOutputStream = C.UscitaFinta()  # type: ignore[assignment]
     M.sd.InputStream = C.MicFinto()  # type: ignore[assignment]
-    ui = M.VoidUI("face.png")
+    ui = M.VoidUI()
     return M, C, ui
 
 

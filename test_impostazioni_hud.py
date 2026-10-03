@@ -90,7 +90,7 @@ def salvato() -> dict:
 
 
 app = QApplication.instance() or QApplication(sys.argv)
-win: Any = U.MainWindow("")
+win: Any = U.MainWindow()
 cambi: list[dict] = []
 win.on_interfaccia = cambi.append
 interruzioni: list[int] = []
@@ -440,7 +440,7 @@ check("due salvataggi svelti: si scrive solo l'ultima scelta, una volta",
 # ══════════════════════════════════════════════════════════════════════
 print("--- 12. VoidUI ricarica le scelte, e salva i cambi ---")
 CFG.salva_impostazioni({"interfaccia": {"chat": False, "statistiche": False}})
-fabbrica: Any = U.VoidUI("")
+fabbrica: Any = U.VoidUI()
 check("appena creata e' come di fabbrica (le prove non vedono le scelte dell'utente)",
       not fabbrica._win._tasto_chat.isHidden() and not fabbrica._win._left_panel.isHidden())
 fabbrica.carica_interfaccia()
@@ -456,7 +456,7 @@ check("un interruttore del menu si salva da se'",
 fw.close()
 sorgente = Path("main.py").read_text(encoding="utf-8")
 check("main.py le carica subito dopo aver creato l'HUD",
-      re.search(r'ui = VoidUI\("face\.png"\)\n(?:\s*#.*\n)*\s*ui\.carica_interfaccia\(\)', sorgente) is not None)
+      re.search(r'ui = VoidUI\(\)\n(?:\s*#.*\n)*\s*ui\.carica_interfaccia\(\)', sorgente) is not None)
 
 print(f"\n{ok} superati, {fail} falliti")
 sys.exit(1 if fail else 0)

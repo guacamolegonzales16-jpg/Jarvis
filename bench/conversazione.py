@@ -1025,7 +1025,7 @@ def main() -> int:
         from PySide6.QtCore import QObject, QTimer, Signal
         from PySide6.QtWidgets import QApplication
 
-        ui = M.VoidUI("face.png")
+        ui = M.VoidUI()
         app = QApplication.instance()
         assert app is not None
 

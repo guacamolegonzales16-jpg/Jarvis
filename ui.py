@@ -21,8 +21,8 @@ Composizione:
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
-L'API pubblica di VoidUI è identica alla versione precedente: main.py
-non richiede modifiche.
+main.py vede l'HUD solo attraverso VoidUI, in fondo al file: quasi tutto
+passa dai segnali di Qt, e si puo' chiamare da qualunque thread.
 
 Scorciatoie:  F2 chiave remota · F3 modalità umana · F4 muto
               F11 schermo intero · Esc interrompi
@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import ctypes
 import math
-import platform
 import sys
 import textwrap
 import threading
@@ -81,7 +80,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFileDialog,
     QLabel,
     QLineEdit,
@@ -94,20 +92,6 @@ from PySide6.QtWidgets import (
 
 from ui_sfera import SferaAngolo
 from ui_volto import VoltoUmano
-
-_OS = platform.system()
-
-
-def _base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent
-
-
-BASE_DIR   = _base_dir()
-CONFIG_DIR = BASE_DIR / "config"
-API_FILE   = CONFIG_DIR / "api_keys.json"
-
 
 # ══════════════════════════════════════════════════════════════════════
 #  Palette — una sola scala: bianco ad alpha su nero puro.
@@ -1152,7 +1136,7 @@ class RemoteVeil(Veil):
 
         self._qr = QLabel()
         self._qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._qr.setFixedSize(190, 190)
+        self._qr.setFixedSize(LATO_QR, LATO_QR)
 
         self._info = QLabel("")
         self._info.setFont(mono(10, QFont.Weight.Light))
@@ -1198,28 +1182,47 @@ class RemoteVeil(Veil):
 
     @staticmethod
     def _make_qr(data: str) -> QPixmap:
-        """QR bianco su nero. Se qrcode manca, il pannello resta senza codice."""
+        """Il QR, bianco su nero. Se qrcode manca, il pannello resta senza codice."""
         try:
-            import io
-
-            import qrcode
-
-            qr = qrcode.QRCode(box_size=5, border=2)
-            qr.add_data(data)
-            qr.make(fit=True)
-            img = qr.make_image(fill_color="white", back_color="black")
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")  # pyright: ignore[reportCallIssue]
-            px = QPixmap()
-            px.loadFromData(buf.getvalue())
-            return px.scaled(
-                190, 190,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            return disegna_qr(moduli_qr(data), LATO_QR)
         except Exception as e:
             print(f"[UI] QR non disponibile: {e}")
             return QPixmap()
+
+
+# Il lato del QR nel riquadro del controllo remoto, in pixel.
+LATO_QR = 190
+
+
+def moduli_qr(testo: str) -> list[list[bool]]:
+    """I moduli del QR di `testo`, riga per riga (True = modulo scuro), con due moduli di margine."""
+    import qrcode
+
+    codice = qrcode.QRCode(border=2)
+    codice.add_data(testo)
+    codice.make(fit=True)
+    return codice.get_matrix()
+
+
+def disegna_qr(moduli: list[list[bool]], lato: int) -> QPixmap:
+    """Il QR disegnato da Qt: moduli bianchi su nero, che riempiono il riquadro.
+
+    Prima passava da un PNG di Pillow ingrandito con lo smussamento, che
+    sfumava i bordi dei moduli. Qui ogni modulo va da un pixel intero
+    all'altro (5 o 6 px su 190): netto, e il codice resta grande quanto prima.
+    """
+    bordi = [round(i * lato / max(1, len(moduli))) for i in range(len(moduli) + 1)]
+    bianco = QColor(255, 255, 255)
+    immagine = QPixmap(lato, lato)
+    immagine.fill(QColor(0, 0, 0))
+    p = QPainter(immagine)
+    for riga, fila in enumerate(moduli):
+        alto, basso = bordi[riga], bordi[riga + 1]
+        for colonna, scuro in enumerate(fila):
+            if scuro:
+                p.fillRect(bordi[colonna], alto, bordi[colonna + 1] - bordi[colonna], basso - alto, bianco)
+    p.end()
+    return immagine
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1582,18 +1585,9 @@ class EspansioneRemota(QWidget):
 
 
 def _scalda_qr() -> None:
-    """Un QR fatto e buttato, senza Qt (e' un thread): carica qrcode e il
-    PNG di Pillow, che al primo clic sul controllo remoto sono gia' pronti."""
+    """Un QR fatto e buttato in un thread: al primo clic sul controllo remoto qrcode e' gia' caricato."""
     try:
-        import io
-
-        import qrcode
-
-        qr = qrcode.QRCode(box_size=5, border=2)
-        qr.add_data("void")
-        qr.make(fit=True)
-        img = qr.make_image(fill_color="white", back_color="black")
-        img.save(io.BytesIO(), format="PNG")  # pyright: ignore[reportCallIssue]
+        moduli_qr("void")
     except Exception:
         pass                     # al clic lo dira' _make_qr, se non va
 
@@ -2357,49 +2351,35 @@ class MenuImpostazioni(QWidget):
 
 
 class SetupVeil(Veil):
-    """Primo avvio: chiave API e sistema operativo."""
+    """Primo avvio: la chiave API di Gemini.
 
-    done = Signal(str, str)
+    Chiedeva anche il sistema operativo; V.O.I.D. gira solo su Windows, e
+    la domanda non serviva piu' a niente.
+    """
+
+    done = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(30, 26, 30, 26)
-        lay.setSpacing(12)
+        colonna = QVBoxLayout(self)
+        colonna.setContentsMargins(30, 26, 30, 26)
+        colonna.setSpacing(12)
 
-        head = QLabel("CONFIGURAZIONE INIZIALE")
-        head.setFont(mono(9, QFont.Weight.Normal, 2.4))
-        head.setStyleSheet("color: rgba(255,255,255,97);")
+        titolo = QLabel("CONFIGURAZIONE INIZIALE")
+        titolo.setFont(mono(9, QFont.Weight.Normal, 2.4))
+        titolo.setStyleSheet("color: rgba(255,255,255,97);")
 
-        sub = QLabel("Incolla la chiave API di Google Gemini.")
-        sub.setFont(mono(10, QFont.Weight.Light))
-        sub.setStyleSheet("color: rgba(255,255,255,150);")
-
-        field_css = (
-            "background: transparent; border: 0;"
-            " border-bottom: 1px solid rgba(255,255,255,38);"
-            " color: rgba(255,255,255,235); padding: 6px 0;"
-        )
+        spiegazione = QLabel("Incolla la chiave API di Google Gemini.")
+        spiegazione.setFont(mono(10, QFont.Weight.Light))
+        spiegazione.setStyleSheet("color: rgba(255,255,255,150);")
 
         self._key = QLineEdit()
         self._key.setFont(mono(11, QFont.Weight.Light))
-        self._key.setStyleSheet(f"QLineEdit {{ {field_css} }}")
+        self._key.setStyleSheet("QLineEdit { background: transparent; border: 0;"
+                                " border-bottom: 1px solid rgba(255,255,255,38);"
+                                " color: rgba(255,255,255,235); padding: 6px 0; }")
         self._key.setPlaceholderText("AIza...")
         self._key.returnPressed.connect(self._submit)
-
-        self._os = QComboBox()
-        self._os.addItems(["windows", "mac", "linux"])
-        self._os.setFont(mono(10, QFont.Weight.Light))
-        self._os.setStyleSheet(
-            "QComboBox { background: transparent; border: 0;"
-            " border-bottom: 1px solid rgba(255,255,255,38);"
-            " color: rgba(255,255,255,200); padding: 6px 0; }"
-            "QComboBox QAbstractItemView { background: #000000;"
-            " color: rgba(255,255,255,220);"
-            " selection-background-color: rgba(255,255,255,30); }"
-        )
-        detected = {"darwin": "mac", "windows": "windows"}.get(_OS.lower(), "linux")
-        self._os.setCurrentText(detected)
 
         self._go = QPushButton("AVVIA")
         self._go.setFont(mono(9, QFont.Weight.Normal, 2.4))
@@ -2416,15 +2396,18 @@ class SetupVeil(Veil):
         self._err.setFont(mono(9, QFont.Weight.Light))
         self._err.setStyleSheet("color: rgba(255,255,255,150);")
 
-        for wdg in (head, sub, self._key, self._os, self._go, self._err):
-            lay.addWidget(wdg)
+        for parte in (titolo, spiegazione, self._key, self._go, self._err):
+            colonna.addWidget(parte)
+
+    # Le chiavi di Gemini sono lunghe 39 caratteri: sotto i 20 e' un incollato a meta'.
+    CHIAVE_MINIMA = 20
 
     def _submit(self) -> None:
-        key = self._key.text().strip()
-        if len(key) < 20:
+        chiave = self._key.text().strip()
+        if len(chiave) < self.CHIAVE_MINIMA:
             self._err.setText("Chiave troppo corta — controlla e riprova.")
-            return
-        self.done.emit(key, self._os.currentText())
+        else:
+            self.done.emit(chiave)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -2436,7 +2419,7 @@ class MainWindow(QMainWindow):
     _log_sig        = Signal(str)
     _content_sig    = Signal(str, str)
     _reconfig_sig   = Signal()
-    _camera_sig     = Signal(bytes)
+    _camera_sig     = Signal(QImage)
     _cam_stream_sig = Signal(bool)
     _phone_sig      = Signal()
     _metrics_sig    = Signal(dict)
@@ -2493,7 +2476,7 @@ class MainWindow(QMainWindow):
                 f"QPushButton:hover {{ color: rgba(255,255,255,{TASTO_REMOTO_SOPRA}); }}"
                 "QPushButton:pressed { background: rgba(255,255,255,20); }")
 
-    def __init__(self, face_path: str = ""):
+    def __init__(self) -> None:
         super().__init__()
         self._k = 1.0
         self.setWindowTitle("V.O.I.D. — ABYSS VII")
@@ -2660,7 +2643,7 @@ class MainWindow(QMainWindow):
         self._log_sig.connect(self._append_log)
         self._content_sig.connect(self._content_veil.show_content)
         self._reconfig_sig.connect(self._show_setup)
-        self._camera_sig.connect(self._show_frame)
+        self._camera_sig.connect(self._mostra_fotogramma)
         self._cam_stream_sig.connect(self._cam.setVisible)
         self._metrics_sig.connect(self.set_metrics)
         self._phone_sig.connect(
@@ -2702,7 +2685,7 @@ class MainWindow(QMainWindow):
         self._prompt.setFocus()
 
         # --- primo avvio ----------------------------------------------
-        self._ready = self._check_config()
+        self._ready = self._chiave_presente()
         if not self._ready:
             QTimer.singleShot(120, self._show_setup)
 
@@ -3420,16 +3403,16 @@ class MainWindow(QMainWindow):
             self._prompt.setFocus()
 
     def _show_remote(self) -> None:
-        if not callable(self.on_remote_clicked):
-            return
-        result = self.on_remote_clicked()
-        if not result:
-            return
-        url = result[0]
-        key = result[1]
-        auto = result[2] if len(result) >= 3 else url
-        manual = result[3] if len(result) >= 4 else url
-        self._remote_veil.prepara(key, auto, manual)
+        """Il riquadro del controllo remoto, con la chiave e il QR che da' on_remote_clicked."""
+        chiedi = self.on_remote_clicked
+        risposta: Any = chiedi() if callable(chiedi) else None
+        if not risposta:
+            return                      # niente dashboard: il riquadro non si apre
+        # (indirizzo, chiave[, indirizzo del QR[, indirizzo da scrivere a mano]]):
+        # quelli che mancano sono l'indirizzo stesso.
+        indirizzo, chiave, *altri = risposta
+        dal_qr, a_mano = (*altri, indirizzo, indirizzo)[:2]
+        self._remote_veil.prepara(chiave, dal_qr, a_mano)
         # Prima di cambiare la scritta del tasto: il riquadro esce dal tasto
         # che e' stato premuto, non da quello che diventa.
         self._espansione.apri()
@@ -3493,56 +3476,35 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ camera
 
-    def _show_frame(self, data: bytes) -> None:
-        img = QImage()
-        if not img.loadFromData(data):
-            return
-        self._cam.setPixmap(
-            QPixmap.fromImage(img).scaled(
-                self._cam.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        )
+    def _mostra_fotogramma(self, fotogramma: QImage) -> None:
+        self._cam.setPixmap(QPixmap.fromImage(fotogramma).scaled(
+            self._cam.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         self._cam.show()
 
     def start_camera_stream(self) -> None:
+        """L'anteprima della webcam nell'angolo, finche' stop_camera_stream non la chiude."""
         self._cam_stop.clear()
         self._cam_stream_sig.emit(True)
-        threading.Thread(target=self._cam_loop, daemon=True,
-                         name="cam-stream").start()
+        threading.Thread(target=self._anteprima, name="anteprima-webcam", daemon=True).start()
 
     def stop_camera_stream(self) -> None:
         self._cam_stop.set()
 
-    def _cam_loop(self) -> None:
+    def _anteprima(self) -> None:
+        """Il thread dell'anteprima: i fotogrammi della webcam all'HUD.
+
+        Passano gia' come immagini di Qt: prima ognuno diventava un JPEG
+        qui e tornava un'immagine nel thread della finestra, due conversioni
+        trenta volte al secondo per una figurina di 240 pixel.
+        """
         try:
-            import cv2
-
-            cam_idx = 0
-            try:
-                from config import get_config
-                cam_idx = int(get_config().get("camera_index", 0))
-            except Exception:
-                pass
-            backend = getattr(cv2, "CAP_DSHOW", 0) if _OS == "Windows" else 0
-
-            cap = cv2.VideoCapture(cam_idx, backend)
-            if not cap.isOpened():
-                cap = cv2.VideoCapture(0)
-            if not cap.isOpened():
-                return
-            for _ in range(5):
-                cap.read()
-            while not self._cam_stop.wait(0.033) and cap.isOpened():
-                ret, frame = cap.read()
-                if ret and frame is not None:
-                    _, buf = cv2.imencode(".jpg", frame,
-                                          [cv2.IMWRITE_JPEG_QUALITY, 65])
-                    self._camera_sig.emit(buf.tobytes())
-            cap.release()
+            from actions.cattura import anteprima
+            for bgr in anteprima(self._cam_stop):
+                alto, largo = bgr.shape[:2]
+                self._camera_sig.emit(QImage(bgr.tobytes(), largo, alto, 3 * largo,
+                                             QImage.Format.Format_BGR888).copy())
         except Exception as e:
-            print(f"[Camera] Stream error: {e}")
+            print(f"[Camera] Anteprima interrotta: {e}")
         finally:
             self._cam_stream_sig.emit(False)
 
@@ -3603,12 +3565,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ setup
 
     @staticmethod
-    def _check_config() -> bool:
-        # Da config: la chiave sta in .env, il sistema operativo nel JSON.
+    def _chiave_presente() -> bool:
+        """C'e' la chiave di Gemini (in .env): senza, si apre la configurazione iniziale."""
         try:
             from config import get_config
-            d = get_config()
-            return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
+            return bool(get_config().get("gemini_api_key"))
         except Exception:
             return False
 
@@ -3617,50 +3578,65 @@ class MainWindow(QMainWindow):
         self._setup_veil.raise_()
         self._setup_veil._key.setFocus()
 
-    def _on_setup_done(self, key: str, os_name: str) -> None:
-        # La chiave va in .env, il sistema operativo si aggiunge al JSON.
-        # Prima il JSON veniva riscritto da capo con queste due voci sole:
-        # se la schermata ricompariva (chiave rifiutata) si perdevano Gmail,
-        # ClasseViva e il calendario.
-        from config import salva_impostazioni, salva_segreto
-        salva_segreto("gemini_api_key", key)
-        salva_impostazioni({"os_system": os_name})
+    def _on_setup_done(self, chiave: str) -> None:
+        """La chiave della configurazione iniziale: in .env, e V.O.I.D. parte (wait_for_api_key la aspetta)."""
+        # salva_segreto aggiunge: le altre impostazioni (Gmail, ClasseViva, il
+        # calendario) restano anche se la schermata ricompare per una chiave rifiutata.
+        from config import salva_segreto
+        salva_segreto("gemini_api_key", chiave)
         self._ready = True
         self._setup_veil.hide()
+        # Lo stato chiesto va allineato a quello applicato qui senza segnale,
+        # o il primo SPEAKING dopo verrebbe saltato.
         with self._stato_lucchetto:
             self._stato_chiesto = "LISTENING"
         self._apply_state("LISTENING")
-        self._append_log(f"SYS: Inizializzato. OS={os_name.upper()}.")
+        self._append_log("SYS: Chiave salvata.")
         self._prompt.setFocus()
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  Facciata pubblica — invariata rispetto alla versione precedente
+#  VoidUI: quello che main.py vede dell'HUD
 # ══════════════════════════════════════════════════════════════════════
-class _RootShim:
-    def __init__(self, app: QApplication):
-        self._app = app
+class _DellaFinestra:
+    """Un attributo di VoidUI che sta sulla finestra: le richiamate verso VoidLive (on_text_command...)."""
 
-    def mainloop(self):
-        self._app.exec()
+    def __set_name__(self, _classe: type, nome: str) -> None:
+        self._nome = nome
 
-    def protocol(self, *_):
-        pass
+    def __get__(self, ui: Any, _classe: type | None = None) -> Any:
+        return getattr(ui._win, self._nome)
+
+    def __set__(self, ui: Any, richiamata: Any) -> None:
+        setattr(ui._win, self._nome, richiamata)
 
 
 class VoidUI:
-    def __init__(self, face_path: str = "", size=None):
-        existing = QApplication.instance()
-        self._app = (existing if isinstance(existing, QApplication)
-                     else QApplication(sys.argv))
+    """L'HUD visto da main.py. Quasi tutto passa dai segnali di Qt: si puo' chiamare da qualunque thread."""
+
+    on_text_command = _DellaFinestra()
+    on_remote_clicked = _DellaFinestra()
+    on_remote_disconnect = _DellaFinestra()      # scollegare il remoto: VoidLive spegne Tailscale
+    on_interrupt = _DellaFinestra()
+    on_human_mode = _DellaFinestra()
+    on_allegati = _DellaFinestra()
+    on_allegati_tolti = _DellaFinestra()
+
+    def __init__(self) -> None:
+        # Una sola applicazione per processo: le prove spesso ne hanno gia' una.
+        gia_creata = QApplication.instance()
+        self._app = gia_creata if isinstance(gia_creata, QApplication) else QApplication(sys.argv)
         self._app.setStyle("Fusion")
         # Prima della finestra: la sfera anche nella barra delle applicazioni
         # (core/icona.py), non l'icona di Python.
         from core import icona
         icona.applica(self._app)
-        self._win = MainWindow(face_path)
+        self._win = MainWindow()
         self._win.show()
-        self.root = _RootShim(self._app)
+
+    def mainloop(self) -> None:
+        """Il ciclo di Qt, nel thread principale, finche' la finestra non si chiude."""
+        self._app.exec()
 
     def carica_interfaccia(self) -> None:
         """Le parti dell'HUD come le ha lasciate l'utente nel menu delle
@@ -3674,121 +3650,60 @@ class VoidUI:
         self._win.applica_interfaccia(leggi_interfaccia())
         self._win.on_interfaccia = salva_interfaccia
 
-    # --- proprietà ---------------------------------------------------
+    # --- lo stato ----------------------------------------------------------
 
-    @property
-    def muted(self) -> bool:
-        return self._win._muted
-
-    @muted.setter
-    def muted(self, v: bool):
-        if v != self._win._muted:
+    def _metti_muto(self, muto: bool) -> None:
+        # Come il tasto F4: e' la finestra a sapere tutto quello che cambia col muto.
+        if muto != self._win._muted:
             self._win._toggle_mute()
 
-    @property
-    def current_file(self) -> str | None:
-        return self._win.current_file()
+    muted = property(lambda ui: ui._win._muted, _metti_muto)
+    current_file = property(lambda ui: ui._win.current_file(), doc="Il primo file allegato nel riquadro, se c'e'.")
+    volto_acceso = property(lambda ui: ui._win._volto.acceso)
 
-    @property
-    def on_text_command(self):
-        return self._win.on_text_command
+    def set_state(self, stato: str) -> None:
+        """LISTENING, SPEAKING, THINKING, DORMANT, SLEEPING...: la finestra lo applica nel suo thread."""
+        self._win.chiedi_stato(stato)
 
-    @on_text_command.setter
-    def on_text_command(self, cb):
-        self._win.on_text_command = cb
-
-    @property
-    def on_remote_clicked(self):
-        return self._win.on_remote_clicked
-
-    @on_remote_clicked.setter
-    def on_remote_clicked(self, cb):
-        self._win.on_remote_clicked = cb
-
-    @property
-    def on_remote_disconnect(self):
-        return self._win.on_remote_disconnect
-
-    @on_remote_disconnect.setter
-    def on_remote_disconnect(self, cb):
-        self._win.on_remote_disconnect = cb
-
-    @property
-    def on_interrupt(self):
-        return self._win.on_interrupt
-
-    @on_interrupt.setter
-    def on_interrupt(self, cb):
-        self._win.on_interrupt = cb
-
-    @property
-    def on_human_mode(self):
-        return self._win.on_human_mode
-
-    @on_human_mode.setter
-    def on_human_mode(self, cb):
-        self._win.on_human_mode = cb
-
-    @property
-    def on_allegati(self):
-        return self._win.on_allegati
-
-    @on_allegati.setter
-    def on_allegati(self, cb):
-        self._win.on_allegati = cb
-
-    @property
-    def on_allegati_tolti(self):
-        return self._win.on_allegati_tolti
-
-    @on_allegati_tolti.setter
-    def on_allegati_tolti(self, cb):
-        self._win.on_allegati_tolti = cb
-
-    # --- metodi thread-safe -----------------------------------------
-
-    def notify_phone_connected(self) -> None:
-        self._win.notify_phone_connected()
-
-    def wake_ack(self) -> None:
-        """Thread-safe: segnala alla mesh che V.O.I.D. e' stato chiamato."""
-        self._win.wake_ack()
-
-    def set_metrics(self, misure: dict) -> None:
-        """Thread-safe: nuove misure per il pannello di sistema."""
-        self._win._metrics_sig.emit(misure)
-
-    def set_state(self, state: str):
-        self._win.chiedi_stato(state)
-
-    def mostra_volto(self, acceso: bool) -> None:
-        """Thread-safe: accende o spegne il volto della modalità umana."""
-        self._win._volto_sig.emit(bool(acceso))
-
-    @property
-    def volto_acceso(self) -> bool:
-        return self._win._volto.acceso
-
-    def write_log(self, text: str):
-        self._win._log_sig.emit(text)
-
-    def stato_allegati(self, stato: str, nomi: list[str] | None = None, perche: str = "") -> None:
-        """Thread-safe: cosa dice il riquadro degli allegati (vuoto, analisi, pronto, errore)."""
-        self._win._allegati_sig.emit(stato, list(nomi or []), perche)
-
-    def wait_for_api_key(self):
+    def wait_for_api_key(self) -> None:
+        """Blocca finche' c'e' una chiave di Gemini (la configurazione iniziale la chiede). Non dal thread di Qt."""
         while not self._win._ready:
             time.sleep(0.1)
 
-    def show_content(self, title: str, text: str):
-        self._win._content_sig.emit(title[:48], text[:4000])
-
-    def prompt_reconfig(self):
+    def prompt_reconfig(self) -> None:
+        """Gemini ha rifiutato la chiave: la schermata iniziale ricompare, e wait_for_api_key torna ad aspettare."""
         self._win._ready = False
         self._win._reconfig_sig.emit()
 
-    def show_camera_frame(self, img_bytes: bytes):
-        self._win._camera_sig.emit(img_bytes)
+    # --- quello che si vede -----------------------------------------------
+
+    def write_log(self, riga: str) -> None:
+        self._win._log_sig.emit(riga)
+
+    def show_content(self, titolo: str, testo: str) -> None:
+        """Un testo lungo nel riquadro dei contenuti (ricerche, diagnosi, allegati)."""
+        self._win._content_sig.emit(titolo[:48], testo[:4000])
+
+    def set_metrics(self, misure: dict) -> None:
+        """Nuove misure per il pannello di sistema."""
+        self._win._metrics_sig.emit(misure)
+
+    def stato_allegati(self, stato: str, nomi: list[str] | None = None, perche: str = "") -> None:
+        """Cosa dice il riquadro degli allegati (vuoto, analisi, pronto, errore)."""
+        self._win._allegati_sig.emit(stato, list(nomi or []), perche)
+
+    def mostra_volto(self, acceso: bool) -> None:
+        """Accende o spegne il volto della modalita' umana."""
+        self._win._volto_sig.emit(bool(acceso))
+
+    # Questi la finestra li sa gia' fare da qualunque thread: segnali, o
+    # un thread suo per l'anteprima della webcam.
+    notify_phone_connected = _DellaFinestra()
+    wake_ack = _DellaFinestra()                  # «ok void» riconosciuto: la massa reagisce subito
+    start_camera_stream = _DellaFinestra()
+    stop_camera_stream = _DellaFinestra()
+
+    # --- la voce -------------------------------------------------------------
 
     def push_voice_envelope(self, levels: Sequence[float]) -> None:
         """Ampiezza dell'audio in uscita, una voce ogni ~21 ms.
@@ -3808,20 +3723,6 @@ class VoidUI:
         self._win._mesh.silence_voice()
         self._win._volto.silence_voice()
 
-    def start_camera_stream(self) -> None:
-        self._win.start_camera_stream()
-
-    def stop_camera_stream(self) -> None:
-        self._win.stop_camera_stream()
-
-    def start_speaking(self):
-        self.set_state("SPEAKING")
-
-    def stop_speaking(self):
-        if not self.muted:
-            self.set_state("LISTENING")
-
 
 if __name__ == "__main__":
-    ui = VoidUI()
-    ui.root.mainloop()
+    VoidUI().mainloop()

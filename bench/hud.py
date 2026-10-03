@@ -54,7 +54,7 @@ def main() -> int:
 
     import ui as U
 
-    vui = U.VoidUI("face.png")
+    vui = U.VoidUI()
     win = vui._win
     app = QApplication.instance()
     assert app is not None

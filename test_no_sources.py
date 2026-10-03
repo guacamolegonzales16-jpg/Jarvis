@@ -176,7 +176,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 import ui as U  # noqa: E402
 
 app = QApplication.instance() or QApplication(sys.argv)
-win = U.MainWindow("")
+win = U.MainWindow()
 win.resize(1280, 860)
 win.show()
 app.processEvents()

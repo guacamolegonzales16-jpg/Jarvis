@@ -250,7 +250,7 @@ try:
     import ui as U
 
     app = QApplication.instance() or QApplication([])
-    win: Any = U.MainWindow("")
+    win: Any = U.MainWindow()
     win.resize(1180, 820)
     win.show()
     app.processEvents()

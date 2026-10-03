@@ -585,7 +585,7 @@ from PySide6.QtCore import QTimer  # noqa: E402
 
 import ui as U  # noqa: E402
 
-jui = U.VoidUI("")
+jui = U.VoidUI()
 app, win = jui._app, jui._win
 win.resize(1000, 760)
 app.processEvents()

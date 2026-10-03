@@ -122,7 +122,7 @@ CFG._CONFIG_PATH = _tmp / "config" / "api_keys.json"
 CFG._dimentica_cache()
 try:
     win.chiedi_stato("SPEAKING")
-    win._on_setup_done("chiave-finta", "windows")
+    win._on_setup_done("chiave-finta")
     emessi.clear()
     win.chiedi_stato("SPEAKING")
     check("dopo la schermata iniziale SPEAKING passa ancora", emessi == ["SPEAKING"], str(emessi))

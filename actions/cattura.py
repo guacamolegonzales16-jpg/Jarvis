@@ -13,12 +13,17 @@ Qui si scatta e basta, e si prepara l'immagine per Gemini:
 Ogni immagine diventa un JPEG al massimo di 1920x1080: su uno schermo
 2560x1440 uno scatto a 1280x720 perdeva il testo piccolo, e la sessione
 chiede le immagini ad alta risoluzione (media_resolution in main.py).
+
+Mentre la vista usa la webcam, l'HUD ne mostra l'anteprima nell'angolo:
+i fotogrammi li da' `anteprima`, dalla stessa webcam delle fotografie.
 """
 
 from __future__ import annotations
 
 import io
 import sys
+import threading
+from collections.abc import Iterator
 from typing import Any
 
 from core.pigro import cv2
@@ -30,6 +35,9 @@ WEBCAM_DA_PROVARE = 6
 FOTOGRAMMI_DI_RISCALDO = 10
 # Sotto questa luminosita' media il fotogramma e' nero: coperchio, o webcam finta.
 LUCE_MINIMA = 8.0
+# L'anteprima nell'HUD: trenta fotogrammi al secondo, dopo qualche lettura buttata.
+ANTEPRIMA_OGNI_S = 1 / 30
+RISCALDO_ANTEPRIMA = 5
 
 
 class CatturaError(RuntimeError):
@@ -120,3 +128,28 @@ def webcam() -> tuple[bytes, str]:
         raise CatturaError(f"la webcam {indice} non dà immagini (è usata da un altro programma?)")
     colori = cv2.cvtColor(fotogramma, cv2.COLOR_BGR2RGB)
     return jpeg(Image.fromarray(colori)), "image/jpeg"
+
+
+def anteprima(basta: threading.Event) -> Iterator[Any]:
+    """I fotogrammi della webcam per l'anteprima dell'HUD (BGR, come li da' OpenCV), finche' `basta` non si alza.
+
+    La webcam e' quella delle fotografie, cosi' quella che si vede e'
+    quella che Gemini guardera'; se non si apre, la prima del sistema. Con
+    nessuna delle due non da' niente.
+    """
+    if not cv2:
+        raise CatturaError("manca OpenCV: pip install -r requirements.txt")
+    for indice in dict.fromkeys((indice_webcam(), 0)):
+        webcam = cv2.VideoCapture(indice, _via())
+        try:
+            if not webcam.isOpened():
+                continue
+            for _ in range(RISCALDO_ANTEPRIMA):
+                webcam.read()
+            while webcam.isOpened() and not basta.wait(ANTEPRIMA_OGNI_S):
+                riuscito, fotogramma = webcam.read()
+                if riuscito and fotogramma is not None:
+                    yield fotogramma
+            return
+        finally:
+            webcam.release()
