@@ -1,203 +1,105 @@
-# ⚙️ ABYSS VII (7)
-### The Ultimate Cross-Platform Personal AI Assistant — By FatihMakes
+# V.O.I.D.
 
-> 📺 **[Watch the full setup video on YouTube](https://www.youtube.com/@FatihMakes)**
+Un assistente vocale personale per Windows, in italiano e in tempo reale. Si chiama con **«ok void»**, risponde a voce, guarda lo schermo quando glielo si chiede e fa le cose sul computer: apre programmi, cerca sul web e fra i file, legge la posta e l'agenda, segue il registro di scuola, fa i compiti di matematica e di latino dal libro aperto, ricorda quello che gli si dice.
 
-A real-time voice AI that can hear, see, understand, and control your computer — on any OS. Supports Windows, macOS, and Linux. Built on the Gemini Live API for native audio streaming, delivering zero subscriptions and total digital autonomy.
-
----
-
-## ✨ Overview
-
-ABYSS VII is the local fork of Mark XLVIII, itself a direct evolution of Mark XLVII — sharper, faster, and more natural to talk to. This build focused entirely on removing every friction point: the silence while V.O.I.D. "thinks," the awkward double-responses, the interrupts that took four seconds to land, the news results that linked to homepages instead of articles. Everything that made the experience feel like software instead of an assistant has been addressed.
-
-It's not just an assistant — it's an extension of your digital life.
+La voce passa dalla Live API di Google Gemini (audio in streaming, nessuna sintesi vocale in mezzo); tutto il resto — il riconoscimento di «ok void», la memoria, il diario delle conversazioni, l'indice dei file, il testo letto nelle immagini — resta sul computer.
 
 ---
 
-## 🚀 Capabilities
+## Cosa sa fare
 
-### Core Features
-| Feature | Description |
+| | |
 |---|---|
-| 🎙️ Real-time Voice | Ultra-low latency conversation in any language via Gemini Live API |
-| 🖥️ System Control | Launch apps, adjust volume/brightness, WiFi, shortcuts, power — all by voice |
-| 🧩 Autonomous Tasks | High-level planning for complex multi-step goals via agent mode |
-| 👁️ Visual Awareness | Real-time screen capture and webcam vision piped into your main Gemini session |
-| 🧠 Persistent Memory | Deeply remembers projects, preferences, and personal context across sessions |
-| ⌨️ Hybrid Input | Seamlessly switch between keyboard typing and voice commands |
-| 🌅 Morning Briefing | On first boot: greets you, reads the time, fetches live news headlines, and checks weather |
-| 🔔 Proactive Check-ins | After 15 minutes of silence V.O.I.D. checks context and offers something genuinely useful — no hardcoded rules, Gemini decides |
-| 📊 Hardware Monitoring | Continuous CPU, RAM, GPU and temperature telemetry with localized voice alerts when thresholds are breached |
-| 🌤️ Weather Report | Live weather data for your city, personalized from memory |
-| 🗺️ Dynamic Content Panel | Scrollable display layer beneath the HUD that renders web results, news, and search data with timestamps |
-| 🔍 Multi-Mode Web Search | `news` / `research` / `price` / `compare` / `search` — Gemini Grounded first, DDG fallback |
-| ⏰ Smart Reminders | OS-native scheduled notifications (Windows Task Scheduler / macOS LaunchAgent / Linux systemd) |
-| ✈️ Flight Finder | Live flight price and availability lookup |
-| 🎮 Game Updater | Checks and triggers game updates on demand |
-| 📂 File Processor | Read, summarize, and answer questions about local files |
-| 💻 Code Helper | Inline code review, debugging, and generation |
-| 🌐 Browser Control | Open URLs, navigate tabs, and interact with the browser by voice |
-| 📨 Send Message | Compose and send messages through integrated messaging apps |
-| 🎬 YouTube Control | Search, play, and control YouTube playback by voice |
-| 🖱️ Desktop Control | Taskbar, window management, and desktop-level operations |
-| 🧑‍💻 Silent Language Memory | Detects spoken language on first use and saves it silently — all future sessions and briefings adapt automatically |
+| **Parlare** | Dopo «ok void» ascolta, risponde e resta in ascolto per la domanda dopo, senza doverlo richiamare. Esc lo interrompe a metà frase. |
+| **Il computer** | Apre programmi e siti, regola volume e luminosità, scrive testo (accenti compresi), clicca, scorre, gestisce finestre, sfondo e file sul desktop; alleggerisce Windows con modifiche che si possono annullare. |
+| **Vedere** | Guarda lo schermo o la webcam quando glielo si chiede, e la stessa voce descrive quello che vede. |
+| **Cercare** | Sul web (notizie, prezzi, confronti, ricerche approfondite) e fra i file: dal contenuto, dal nome, dalla data, dal sito da cui sono stati scaricati, anche dal testo scritto negli screenshot; trova i file più pesanti e i doppioni. |
+| **Ricordare** | Salva i fatti che gli si dicono («ricordati che…») e le correzioni sul suo modo di fare, e li usa nelle conversazioni dopo. |
+| **Posta e agenda** | Legge e cerca la posta di Gmail, la manda; legge, crea, sposta e cancella gli impegni di Google Calendar. |
+| **Scuola** | Voti, medie, compiti e verifiche dal registro ClasseViva, e «quanto devo prendere per avere 7»; dice da sé i voti nuovi. Fa i compiti di matematica e di latino dal libro aperto nel lettore (laZ Ebook, HUB Young), con ogni passaggio controllato, e prepara verifiche simulate con le soluzioni. |
+| **Altro** | Spotify, YouTube, meteo, voli, promemoria, timer, traduzioni, riassunti di video e pagine, messaggi, aggiornamento dei giochi di Steam ed Epic, le vendite su itch.io, un controllo remoto dal telefono e una porta su Discord. |
+
+**Quello che non si disfa chiede un sì a voce**: mandare una mail o un messaggio, cancellare un impegno, chiudere un programma, spegnere il computer, eseguire un programma. Il sì lo deve dire l'utente al microfono (o scriverlo nella casella del telefono): il modello non può darselo da solo.
 
 ---
 
-## 🆕 What's New in Abyss VII
+## Cosa serve
 
-### ✋ Instant Interrupt — ESC or Button
-Press **Escape** or click the `INTERRUPT` button to cut V.O.I.D. off mid-sentence and return to listening. Previously, cancelling a response required waiting for the full audio buffer to drain — sometimes four seconds. In Abyss VII, audio is split into ~50 ms chunks (2400 bytes each) so the interrupt fires within one slice. The interrupt drains the audio queue, sets a flag, and clears the turn — listening resumes in under 100 ms.
-
-### 👁️ Immediate Vision Acknowledgment
-When you ask V.O.I.D. to look at your screen or camera, it no longer goes silent while processing. The tool now instructs Gemini to immediately say a natural sentence ("Looking at your screen now, sir" / "Ekrana bakıyorum efendim") while the image capture runs. The actual analysis follows as a second response. No more awkward silence.
-
-### 📰 Parallel News Search — First Result Wins
-News queries now run **Gemini Grounded Search and DuckDuckGo news simultaneously** in two daemon threads. Whichever delivers a valid result first wins; the other is silently discarded. Previously, a Gemini 503 error would stall the search for several seconds before falling back to DDG. Now the fallback happens in parallel — total news fetch time drops to whichever backend is fastest at that moment.
-
-### 🗞️ Real News Articles (Not Homepages)
-DDG news search was previously using `ddgs.text()`, which returned website homepage URLs for news queries. Abyss VII switches to `ddgs.news()`, which returns actual article URLs, titles, snippets, and source names — exactly what you want in a news briefing.
-
-### 🌅 Two-Phase Startup Briefing — Runs Concurrently
-The startup briefing now sends Phase 2 (news fetch) while Phase 1 audio (the greeting) is still playing. Previously, Phase 2 waited for Phase 1 to fully complete. The 1.5-second overlap means the news headline is ready by the time V.O.I.D. finishes saying "Good morning."
-
-### 🔁 Smarter Reconnection — Exponential Backoff
-Network timeouts now use exponential backoff: 3s → 6s → 12s → 60s (capped). Each retry shows a Turkish-language status message in the UI ("Bağlantı kurulamadı — Xs sonra tekrar deneniyor"). Previously, a dropped connection would loop tightly and show no useful information.
-
-### 🛡️ Vision Cooldown & Echo Guard
-Screen capture is guarded against echo loops. If V.O.I.D. speaks about the screen and the microphone picks up its own voice, a secondary `screen_process` call can be triggered. Abyss VII blocks duplicate calls with a 4-second cooldown and a `_vision_busy` flag. Both are fully reset when a new session connects — fixing a bug where the cooldown would persist across reconnects and block legitimate requests.
-
-### 🌐 Language-Aware Address — Never Mixed
-The system prompt now enforces: **Turkish → efendim**, **English → sir**, never mixed. Mark XLVII's prompt said "Always call sir to user" which caused V.O.I.D. to say "sir" mid-Turkish sentence. Fixed.
-
-### 🪟 Zero Terminal Windows
-A subprocess monkey-patch at startup sets `CREATE_NO_WINDOW` on every child process launched by the app. No PowerShell, no CMD, no terminal flash — ever. Applies to all actions including reminders, system commands, and scheduler calls.
-
-### 🧰 PC Tweaks
-Ask V.O.I.D. to speed the computer up and it reports what it found, then
-applies it once you agree. It only removes work the machine does that
-nobody asked for — Start-menu advertising, background game recording,
-interface delays, months-old temporary files — and every change is
-written down before it is made, so "undo the tweaks" puts it all back.
-
-It deliberately never touches antivirus, firewall, UAC, Windows Update,
-SmartScreen, the recycle bin, or anything that raises power draw or
-temperature. The one setting that would (the power plan) is reported and
-left alone unless you ask for it by name.
-
-### 👂 Wake Word
-V.O.I.D. stays silent until you call it by name: say **"ok void"**, then
-speak. Nothing reaches Gemini before that — the phrase is recognised
-offline, on your machine, so a microphone left on all day sends nothing.
-The microphone then stays open for **8 seconds**. The clock restarts
-when V.O.I.D. *finishes answering*, not when you finished asking — so a
-follow-up needs no second wake phrase, however long the reply took. It is
-a hard limit, not an idle timeout: it does not extend while you talk, so
-V.O.I.D. can never sit listening indefinitely. Say nothing for 8 seconds
-and it goes back to sleep.
-
-Two words, not one: an English recogniser hears "void" inside the very
-common Italian words *vuoi*, *voi* and *poi*, so a single-word trigger
-would fire constantly in ordinary conversation. The pair does not.
-
-### 🔄 Session State Isolation
-All transient vision and interrupt flags (`_pending_vision`, `_vision_busy`, `_vision_cam_active`, `_vision_close_pending`, `_interrupted`) are fully reset whenever a new Gemini session connects. Previously, state from a crashed session could carry over and leave V.O.I.D. in a broken state until restart.
+| | |
+|---|---|
+| **Sistema** | Windows 10 o 11 |
+| **Python** | 3.12 o più recente |
+| **Microfono** | sì, e cuffie o casse |
+| **Chiave** | una chiave API di Google Gemini (gratuita su Google AI Studio) |
 
 ---
 
-## ⚡ Quick Start
+## Installazione
 
 ```bash
-git clone https://github.com/FatihMakes/Mark-XLVIII.git
-cd Mark-XLVIII
-pip install -r requirements.txt
-python setup_wakeword.py
-python main.py
+python -m venv venv
+venv\Scripts\python.exe setup.py
+venv\Scripts\python.exe main.py
 ```
 
-`setup_wakeword.py` downloads the offline speech model (~41 MB) used to
-spot the wake phrase. Run it once. If you skip it, V.O.I.D. still works —
-it just listens all the time instead of waiting to be called.
+`setup.py` installa le librerie di `requirements.txt`, i browser che V.O.I.D. pilota (Playwright) e il modello offline che riconosce «ok void» (~41 MB); senza quel modello V.O.I.D. funziona lo stesso, ma resta sempre in ascolto. Al primo avvio chiede la chiave di Gemini e la salva in `.env`.
 
-> ⚠️ **Installation Note:** Some OS-specific dependencies are not bundled in `requirements.txt` to keep the repo lightweight. If you hit a `ModuleNotFoundError`, install the missing package with `pip install <module_name>`.
+Il tasto in basso a destra dell'HUD crea il collegamento sul desktop, con l'icona di V.O.I.D. e senza finestra di console (il registro finisce in `logs/void.log`).
+
+### Collegamenti facoltativi
+
+Ognuno ha il suo programma, da lanciare una volta. I segreti vanno in `.env`, le impostazioni in `config/api_keys.json`: tutti e due restano sul computer e fuori da git.
+
+| | |
+|---|---|
+| Spotify | `setup_spotify.py` |
+| Gmail | `setup_gmail.py` (con una password per le app) |
+| Google Calendar | `setup_calendar_bridge.py` (consigliato, senza Google Cloud) oppure `setup_calendar.py` |
+| ClasseViva | `setup_classeviva.py` |
+| itch.io | `setup_itch.py` |
+| Discord | il token del bot in `.env` (vedi `.env.example`) |
 
 ---
 
-## 📋 Requirements
+## Uso
 
-| Requirement | Details |
-| --- | --- |
-| **OS** | Windows 10/11, macOS, or Linux |
-| **Python** | 3.11 or 3.12 |
-| **Microphone** | Required for voice interaction |
-| **API Key** | Free Gemini API key (`config/api_keys.json`) |
+- **«ok void»**, poi la domanda. Finita la risposta, per qualche secondo si può continuare senza richiamarlo.
+- **Esc** lo interrompe; **F4** spegne il microfono; **F3** accende la modalità umana (il volto al posto della sfera, ascolto sempre aperto); **F2** mostra il QR del controllo remoto; **F11** schermo intero.
+- Nella casella in basso si può anche scrivere. Comandi: `/remote`, `/mute`, `/clear`, `/umano`.
+- I file trascinati sulla finestra (PDF, immagini, Word, audio, video…) li legge e poi risponde alle domande su di loro.
+- L'ingranaggio in alto a destra toglie e rimette le parti dell'HUD.
 
 ---
 
-## 🗂️ Project Structure
+## Per chi lo modifica
+
+| | |
+|---|---|
+| Tutte le prove | `venv\Scripts\python.exe run_tests.py` |
+| Solo alcune | `venv\Scripts\python.exe run_tests.py nome` |
+| Lint | `venv\Scripts\python.exe -m ruff check .` |
+| Tipi | `venv\Scripts\python.exe -m pyright` |
+| Ambiente reale (microfono, sensori, voce) | `venv\Scripts\python.exe controlla_tutto.py` |
+
+Le prove non usano la rete e non scrivono mai nei file veri del programma: `run_tests.py` lo controlla. Le regole del progetto e le decisioni prese, con il perché, sono in `CLAUDE.md`.
 
 ```
-Abyss VII/
-├── main.py                  # Core loop — Gemini Live session, audio I/O, tool dispatch
-├── ui.py                    # PyQt6 HUD — waveform, log panel, interrupt button, camera feed
-├── setup.py                 # First-run configuration wizard
-├── setup_wakeword.py        # Downloads the offline wake-word model (run once)
-├── setup_spotify.py         # Links a Spotify account (run once)
-├── run_tests.py             # Runs every test_*.py suite and summarises
-├── bench_wake_word.py       # Measures wake-word recall against synthetic speech
-│
-├── actions/
-│   ├── web_search.py        # Gemini + DDG parallel search (news, research, price, compare)
-│   ├── screen_processor.py  # Screen capture & webcam vision via Gemini Live
-│   ├── reminder.py          # OS-native scheduled notifications
-│   ├── system_monitor.py    # CPU / RAM / GPU / temperature telemetry
-│   ├── computer_settings.py # Volume, brightness, WiFi, power
-│   ├── computer_control.py  # Keyboard shortcuts, mouse, window management
-│   ├── open_app.py          # Application launcher
-│   ├── browser_control.py   # Web browser control
-│   ├── file_controller.py   # File system operations
-│   ├── file_processor.py    # Document reading and summarization
-│   ├── send_message.py      # Messaging integration (focuses an already-open app)
-│   ├── pc_tweaks.py         # Reversible PC tuning — analyse, apply, undo
-│   ├── weather_report.py    # Live weather data
-│   ├── flight_finder.py     # Flight search
-│   ├── youtube_video.py     # YouTube playback control
-│   ├── game_updater.py      # Game update management
-│   ├── code_helper.py       # Code review and generation
-│   ├── dev_agent.py         # Developer task agent
-│   ├── desktop.py           # Desktop and taskbar control
-│   └── proactive.py        # Proactive silence-break suggestions
-├── memory_db.py             # Long-term memory: one SQLite store (FTS5 search)
-├── memory_mcp_server.py     # …exposed as MCP tools: memory_set/get/search/delete
-├── memory_bridge.py         # …wired into the Gemini Live session
-├── memory/
-│   └── memory_manager.py    # …and viewed by category, for the system prompt
-├── core/
-│   ├── prompt.txt           # V.O.I.D. personality and tool-routing rules
-│   ├── wake_word.py         # Offline "ok void" spotting (vosk)
-│   ├── mic_preprocess.py    # Pre-roll buffer and automatic gain
-│   ├── background.py        # Keeps fire-and-forget tasks from being collected
-│   └── console.py           # UTF-8 output, so an emoji cannot kill the process
-└── config/
-    └── api_keys.json        # API key and system configuration
+main.py           la sessione con Gemini Live: audio, strumenti, connessioni
+ui.py             l'HUD (PySide6)
+actions/          uno strumento per capacità, quelli che Gemini chiama
+core/             i pezzi condivisi: prompt, «ok void», microfono, conferme, diario, lezioni
+memory_db.py      la memoria, su SQLite
+dashboard/        il controllo remoto dal telefono
+discord_bot/      la porta su Discord
+bench/            le misure di avvio, latenza, CPU e memoria
 ```
 
 ---
 
-## ⚠️ License
+## I dati
 
-Personal and non-commercial use only.
-Licensed under **[Creative Commons BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)**.
+Restano sul computer, fuori da git: la memoria (`abyss_vii_memory.db`), il diario delle conversazioni (`memory/conversazioni.db`), il registro (`logs/`), il testo letto nelle immagini (`.cache/testo_immagini.db`), le chiavi (`.env`). A Gemini va quello che serve alla conversazione: la voce dopo «ok void», le immagini chieste, i risultati degli strumenti, i ricordi nel prompt.
 
 ---
 
-## 👤 Connect with the Creator
-
-Engineered by a developer building a real-world V.O.I.D.-style assistant.
-⭐ **Star the repository to support the journey to Mark 100.**
-
-| Platform | Link |
-| --- | --- |
-| YouTube | [@FatihMakes](https://www.youtube.com/@FatihMakes) |
-| Instagram | [@fatihmakes](https://www.instagram.com/fatihmakes) |
+Tutti i diritti riservati.
