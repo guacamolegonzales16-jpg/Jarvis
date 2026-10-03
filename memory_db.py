@@ -35,49 +35,50 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NOME_FILE = "abyss_vii_memory.db"
-_COLONNE = "id, category, key, value, created_at, updated_at"
 
-_TABELLE = """
-CREATE TABLE IF NOT EXISTS memories (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    category    TEXT NOT NULL,
-    key         TEXT NOT NULL,
-    value       TEXT NOT NULL,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL,
-    UNIQUE (category, key)
-);
-CREATE INDEX IF NOT EXISTS idx_memories_category ON memories (category);
-"""
+# Le colonne del file che c'e' gia', nell'ordine in cui le legge MemoryEntry.
+# Nomi e tipi non si cambiano: i ricordi salvati finora stanno li'.
+COLONNE = {
+    "id": "INTEGER PRIMARY KEY AUTOINCREMENT",
+    "category": "TEXT NOT NULL",
+    "key": "TEXT NOT NULL",
+    "value": "TEXT NOT NULL",
+    "created_at": "TEXT NOT NULL",
+    "updated_at": "TEXT NOT NULL",
+}
+_COLONNE = ", ".join(COLONNE)
+_TABELLE = (
+    f"CREATE TABLE IF NOT EXISTS memories ({', '.join(f'{nome} {tipo}' for nome, tipo in COLONNE.items())},"
+    " UNIQUE (category, key));"
+    " CREATE INDEX IF NOT EXISTS idx_memories_category ON memories (category);"
+)
 
 # L'indice di testo non tiene una copia dei ricordi (content='memories'):
-# i trigger gli dicono cosa e' entrato, uscito o cambiato.
-_INDICE_TESTO = """
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts
-    USING fts5(key, value, category, content='memories', content_rowid='id');
-CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-    INSERT INTO memories_fts (rowid, key, value, category) VALUES (new.id, new.key, new.value, new.category);
-END;
-CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-    INSERT INTO memories_fts (memories_fts, rowid, key, value, category)
-        VALUES ('delete', old.id, old.key, old.value, old.category);
-END;
-CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-    INSERT INTO memories_fts (memories_fts, rowid, key, value, category)
-        VALUES ('delete', old.id, old.key, old.value, old.category);
-    INSERT INTO memories_fts (rowid, key, value, category) VALUES (new.id, new.key, new.value, new.category);
-END;
-"""
+# tre trigger gli dicono cosa e' entrato, uscito o cambiato. Un cambio e'
+# un'uscita piu' un'entrata. I nomi dei trigger sono quelli del file che
+# c'e' gia': con un nome nuovo "IF NOT EXISTS" ne creerebbe un secondo, e
+# ogni ricordo finirebbe nell'indice due volte.
+_ENTRA = "INSERT INTO memories_fts (rowid, key, value, category) VALUES (new.id, new.key, new.value, new.category);"
+_ESCE = ("INSERT INTO memories_fts (memories_fts, rowid, key, value, category)"
+         " VALUES ('delete', old.id, old.key, old.value, old.category);")
+_INDICE_TESTO = " ".join([
+    "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts"
+    " USING fts5(key, value, category, content='memories', content_rowid='id');",
+    *(f"CREATE TRIGGER IF NOT EXISTS memories_{nome} AFTER {quando} ON memories BEGIN {cosa} END;"
+      for nome, quando, cosa in (("ai", "INSERT", _ENTRA), ("ad", "DELETE", _ESCE), ("au", "UPDATE", f"{_ESCE} {_ENTRA}"))),
+])
 
 
 @dataclass
 class MemoryEntry:
-    id: int
-    category: str
-    key: str
-    value: str
-    created_at: str
-    updated_at: str
+    """Un ricordo com'e' nel file: le colonne di COLONNE, nello stesso ordine."""
+
+    id: int             # il numero della riga, lo stesso nell'indice di testo
+    category: str       # "identity", "projects", "lezioni"...: la sceglie chi salva
+    key: str            # unica dentro la sua categoria
+    value: str          # il ricordo
+    created_at: str     # quando e' nato, ISO 8601 in UTC
+    updated_at: str     # l'ultima modifica, ISO 8601 in UTC
 
     def to_dict(self) -> dict:
         return asdict(self)

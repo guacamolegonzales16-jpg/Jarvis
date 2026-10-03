@@ -96,7 +96,7 @@ import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import sounddevice as sd
@@ -1842,8 +1842,6 @@ TOOL_DECLARATIONS = [
 # (ast.literal_eval in test_identity, test_spotify, test_studio_libro).
 TOOL_DECLARATIONS.append(lezioni.DICHIARAZIONE)
 
-# --- Plugin system ---
-
 
 class VoidLive:
     """La sessione con Gemini Live e tutto quello che le gira intorno: microfono, voce, strumenti, HUD."""
@@ -1853,7 +1851,7 @@ class VoidLive:
         self.session: Any = None                  # la connessione di adesso; None mentre se ne apre un'altra
         self.coda_voce: asyncio.Queue = asyncio.Queue()                       # la voce di Gemini, per le casse
         self.coda_verso_gemini: asyncio.Queue = asyncio.Queue(maxsize=200)    # microfono e testo, per Gemini
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         # Se V.O.I.D. sta parlando; lo si chiede anche da altri thread (il microfono).
         self._sta_parlando = False
         self._lucchetto_parla = threading.Lock()
