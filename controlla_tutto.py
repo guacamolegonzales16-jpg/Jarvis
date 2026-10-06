@@ -193,7 +193,7 @@ try:
         # Due casi diversi, come per Gmail: "non l'hai collegato" e
         # "l'hai collegato a metà" si risolvono in modi diversi. Qui si
         # indica la strada che non passa da Google Cloud, che è la più
-        # semplice: l'altra resta scritta in CLAUDE.md per chi la vuole.
+        # semplice: l'altra resta scritta in docs/collegamenti.md per chi la vuole.
         riporta(ATTENZIONE, "non collegato",
                 "lancia: python setup_calendar_bridge.py")
     else:

@@ -81,7 +81,7 @@ Ognuno ha il suo programma, da lanciare una volta. I segreti vanno in `.env`, le
 | Tipi | `venv\Scripts\python.exe -m pyright` |
 | Ambiente reale (microfono, sensori, voce) | `venv\Scripts\python.exe controlla_tutto.py` |
 
-Le prove non usano la rete e non scrivono mai nei file veri del programma: `run_tests.py` lo controlla. Le regole del progetto e le decisioni prese, con il perché, sono in `CLAUDE.md`.
+Le prove non usano la rete e non scrivono mai nei file veri del programma: `run_tests.py` lo controlla. Le regole del progetto sono in `CLAUDE.md`; le decisioni prese, con il perché, in `docs/`.
 
 ```
 main.py           la sessione con Gemini Live: audio, strumenti, connessioni
