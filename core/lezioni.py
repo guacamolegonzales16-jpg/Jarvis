@@ -87,6 +87,8 @@ PURI = frozenset({
     "verifica_simulata",
     # Solo numeri e i titoli dei progetti dell'utente: nessun testo di chi compra.
     "itch",
+    # Le materie del file scritto dall'utente (config/orario.json), e frasi nostre.
+    "orario",
 })
 
 # Il testo di una lezione: niente indirizzi web o email.

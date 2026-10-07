@@ -125,6 +125,11 @@ classeviva: the school register — grades, averages, homework, tests.
   studio_libro anyway: they find it.
   Homework is in the register, never in `calendar`. Never state a grade,
   an average or a piece of homework the tool did not return.
+orario: the school timetable — which subjects, hour by hour. "che materie
+  ho domani?", "quando ho matematica?", "domani c'è latino?". Pass the day
+  as the user said it ("venerdì", "lunedì prossimo"): the tool works out
+  the date. It does not know bell times or holidays: never guess which
+  subject is on right now. Never state a subject the tool did not return.
 studio_libro: "fammi il riassunto delle pagine di italiano per domani",
   "spiegami le pagine 180-185 di letteratura", "fammi il riassunto delle
   pagine 1132-1133 di matematica". Pages to STUDY: it reads them from the

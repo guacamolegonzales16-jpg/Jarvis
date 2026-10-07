@@ -128,6 +128,7 @@ from actions.calendar_control  import calendar_control
 from actions.classeviva_control import ClasseVivaError, classeviva_control
 from actions.classeviva_control import is_linked as registro_collegato
 from actions.voti_nuovi       import VotiNuovi
+from actions.orario            import orario
 from actions.itch_control      import ItchError, itch_control
 from actions.itch_control      import collegato as itch_collegato
 from actions.vendite_nuove     import VenditeNuove
@@ -866,7 +867,8 @@ TOOL_DECLARATIONS = [
             "Il registro elettronico ClasseViva dell'utente: voti, medie, compiti e verifiche. Usa questo tool per "
             "QUALSIASI domanda sulla scuola: 'che compiti ho per domani', 'che voti ho preso', 'com'è la media di "
             "matematica', 'ho verifiche questa settimana', 'quanto devo prendere per avere 7 in chimica'. Non usare "
-            "calendar per i compiti: quelli stanno nel registro, non nell'agenda di Google.\n"
+            "calendar per i compiti: quelli stanno nel registro, non nell'agenda di Google. Le materie che ha in un "
+            "giorno ('che materie ho domani?', 'quando ho latino?') non stanno qui: sono in `orario`.\n"
             "LE DATE LE TRADUCI TU in AAAA-MM-GG, partendo dalla data di oggi che trovi nel contesto. 'per domani' è "
             "dal=al=domani; 'questa settimana' è da oggi a domenica. Senza date, i compiti sono quelli dei prossimi "
             "7 giorni.\n"
@@ -901,6 +903,30 @@ TOOL_DECLARATIONS = [
             )},
             "prossimi": {"type": "INTEGER", "description": (
                 "Per obiettivo: in quanti prossimi voti ('nelle prossime due'). Predefinito 1."
+            )},
+        }},
+    },
+    {"name": "orario",
+        "description": (
+            "L'orario delle lezioni dell'utente: che materie ha in un giorno, ora per ora, e quando ha una materia. "
+            "'che materie ho domani?', 'cosa ho lunedì?', 'che ho alla terza ora?', 'quando ho matematica?', "
+            "'domani c'è latino?', 'dimmi l'orario della settimana'. Il giorno della settimana lo calcola il tool: "
+            "passagli il giorno come l'ha detto l'utente, non convertirlo tu. Se l'utente non dice il giorno e la "
+            "mattina di scuola è già passata, passa 'domani'.\n"
+            "L'orario è quello fisso della settimana: non sa di vacanze, scioperi o uscite anticipate, e non sa a "
+            "che ora suonano le campanelle — a 'che materia ho adesso?' di' le materie di oggi in ordine, senza "
+            "indovinare a che ora siamo. Per compiti, voti e verifiche c'è classeviva. Non dire mai una materia che "
+            "il tool non ha restituito."
+        ),
+        "parameters": {"type": "OBJECT", "properties": {
+            "giorno": {"type": "STRING", "description": (
+                "Il giorno come l'ha detto l'utente: 'oggi', 'domani', 'dopodomani', 'venerdì', 'lunedì prossimo', "
+                "oppure una data AAAA-MM-GG; 'settimana' per l'orario intero. Vuoto: oggi, o il prossimo giorno di "
+                "scuola se oggi non c'è."
+            )},
+            "materia": {"type": "STRING", "description": (
+                "Per 'quando ho matematica?' o 'domani c'è latino?': la materia come la dice l'utente "
+                "('mate', 'ginnastica', 'storia dell'arte'). Vuoto per tutte."
             )},
         }},
     },
@@ -3047,6 +3073,7 @@ class VoidLive:
             "spotify": lambda a: spotify_control(parameters=a, player=ui),
             "gmail": lambda a: gmail_control(parameters=a, player=ui),
             "classeviva": lambda a: classeviva_control(parameters=a, player=ui),
+            "orario": lambda a: orario(a, player=ui),
             "itch": lambda a: itch_control(parameters=a, player=ui),
             "calendar": lambda a: calendar_control(parameters=a, player=ui),
             "allegati": lambda a: allegati.strumento(a),

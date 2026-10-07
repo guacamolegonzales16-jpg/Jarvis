@@ -79,6 +79,7 @@ _SOLO_LETTURA = frozenset({
     "web_search", "deep_reasoning", "deep_investigation", "matematica",
     "conversazioni", "classeviva", "system_status", "get_detailed_diagnostics",
     "diagnose_slowdown", "leggi_appunti", "allegati", "itch", "trova_file",
+    "orario",
 })
 # Chi fa tante cose, di cui alcune solo leggere: si guarda l'azione.
 # (weather_report non c'e': apre una scheda del browser, e ripetuto ne

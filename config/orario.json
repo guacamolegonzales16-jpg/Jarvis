@@ -1,0 +1,17 @@
+{
+  "_come_si_compila": [
+    "Un elenco per giorno di scuola, con le materie in ordine d'ora: la prima dell'elenco e' la 1a ora.",
+    "Un giorno che manca (sabato, domenica) e' un giorno senza scuola.",
+    "Un'ora senza lezione in mezzo alla mattina si scrive \"\": resta al suo posto, cosi' le ore dopo tengono il loro numero.",
+    "Le materie si scrivono come le dici a voce ('matematica', 'motoria'): gli altri nomi ('mate', 'ginnastica', 'educazione fisica', 'storia dell'arte') V.O.I.D. li riconosce da se'.",
+    "Il file si rilegge a ogni domanda: cambiato l'orario, non serve riavviare."
+  ],
+  "_da_dove": "Trascritto dalla foto dell'orario settimanale il 2026-10-07.",
+  "giorni": {
+    "lunedi":    ["filosofia", "filosofia", "latino", "fisica", "matematica", "inglese"],
+    "martedi":   ["matematica", "matematica", "italiano", "latino", "arte", "storia"],
+    "mercoledi": ["filosofia", "religione", "scienze", "italiano", "italiano", "inglese"],
+    "giovedi":   ["fisica", "latino", "inglese", "storia", "motoria", "scienze"],
+    "venerdi":   ["matematica", "fisica", "arte", "scienze", "motoria", "italiano"]
+  }
+}
