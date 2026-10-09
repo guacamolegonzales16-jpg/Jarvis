@@ -63,6 +63,11 @@ _WINDOWS = sys.platform == "win32"
 _WM_CLOSE = 0x0010
 _GW_OWNER = 4
 _DWMWA_CLOAKED = 14
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+_WS_EX_NOACTIVATE = 0x08000000
 
 # Pezzi di Windows che hanno una finestra ma non sono app: chiuderli
 # vorrebbe dire rompere il desktop, o aprire la finestra di arresto.
@@ -108,6 +113,12 @@ class Finestra:
     classe: str
     pid: int
     processo: str       # nome dell'eseguibile, minuscolo
+    # Sta nella barra delle applicazioni e in Alt+Tab. Non ci stanno le
+    # "finestre strumento": l'overlay di NVIDIA e' una finestra visibile
+    # grande quanto lo schermo, che nessuno chiamerebbe un'app aperta.
+    in_barra: bool = True
+    sempre_davanti: bool = False    # WS_EX_TOPMOST: sopra tutte, anche quando non si usa
+    ridotta: bool = False           # ridotta a icona
 
 
 # Un'istanza privata di user32/dwmapi: le firme dichiarate qui non
@@ -127,6 +138,9 @@ if sys.platform == "win32":
     _user32.GetClassNameW.argtypes = [_wt.HWND, _wt.LPWSTR, ctypes.c_int]
     _user32.GetWindowThreadProcessId.argtypes = [_wt.HWND, ctypes.POINTER(_wt.DWORD)]
     _user32.GetForegroundWindow.restype = _wt.HWND
+    _user32.GetWindowLongW.argtypes = [_wt.HWND, ctypes.c_int]
+    _user32.GetWindowLongW.restype = ctypes.c_long
+    _user32.IsIconic.argtypes = [_wt.HWND]
     _user32.PostMessageW.argtypes = [_wt.HWND, _wt.UINT, _wt.WPARAM, _wt.LPARAM]
     _dwmapi.DwmGetWindowAttribute.argtypes = [_wt.HWND, _wt.DWORD, ctypes.c_void_p, _wt.DWORD]
 
@@ -173,8 +187,15 @@ def _finestre() -> list[Finestra]:
                 nomi[pid.value] = psutil.Process(pid.value).name().lower()
             except psutil.Error:
                 nomi[pid.value] = ""
+        # La regola di Alt+Tab: una finestra strumento ci sta solo se chiede
+        # apposta la barra, e una che non si lascia attivare non ci sta mai.
+        stile = _user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+        in_barra = not stile & _WS_EX_NOACTIVATE and (not stile & _WS_EX_TOOLWINDOW
+                                                      or bool(stile & _WS_EX_APPWINDOW))
         trovate.append(Finestra(int(hwnd), testo.value, classe.value,
-                                pid.value, nomi[pid.value]))
+                                pid.value, nomi[pid.value], in_barra=in_barra,
+                                sempre_davanti=bool(stile & _WS_EX_TOPMOST),
+                                ridotta=bool(_user32.IsIconic(hwnd))))
         return True
 
     _user32.EnumWindows(_ENUM_PROC(visita), 0)
@@ -351,17 +372,52 @@ def chiudi_app(nome: str, forza: bool = False) -> str:
     return esito
 
 
+def _hwnd_in_primo_piano() -> int:
+    """Le prove la sostituiscono."""
+    return int(_user32.GetForegroundWindow() or 0)
+
+
+def _pid_di(hwnd: int) -> int:
+    """Le prove la sostituiscono."""
+    pid = _wt.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def finestra_davanti() -> Finestra | None:
+    """La finestra dell'app che l'utente ha davanti: "chiudi questa", "minimizzala".
+
+    Di solito e' quella in primo piano. Ma se in primo piano c'e' V.O.I.D.
+    (l'utente ha appena cliccato l'HUD per parlargli), "questa" e' quella
+    subito sotto, l'ultima che guardava: prima V.O.I.D. chiedeva di chiudere
+    se stesso, «Vuoi che chiuda la finestra in primo piano, «V.O.I.D. —
+    ABYSS VII»?», due volte in logs/conferme.log (2026-09-27 e 2026-10-02),
+    e dopo il si' non chiudeva niente. Sotto si salta quello che sta sopra
+    a tutto senza essere usato (una finestra sempre in primo piano, ridotta,
+    o fuori dalla barra). Con il desktop o la barra in primo piano non c'e'
+    niente davanti: None.
+    """
+    hwnd = _hwnd_in_primo_piano()
+    if not hwnd:
+        return None
+    finestre = _finestre()
+    trovata = next((f for f in finestre if f.hwnd == hwnd), None)
+    if trovata is not None:
+        return trovata
+    if _pid_di(hwnd) != os.getpid():
+        return None
+    return next((f for f in finestre if f.in_barra and not f.sempre_davanti and not f.ridotta), None)
+
+
 def chiudi_finestra_in_primo_piano() -> str:
-    """La finestra attiva, se e' un'app: mai il desktop, mai V.O.I.D."""
+    """La finestra dell'app davanti (`finestra_davanti`): mai il desktop, mai V.O.I.D."""
     if not _WINDOWS:
         return "La chiusura sicura c'e' solo su Windows."
 
-    hwnd = _user32.GetForegroundWindow()
-    finestra = next((f for f in _finestre() if f.hwnd == hwnd), None) if hwnd else None
+    finestra = finestra_davanti()
     if finestra is None:
-        return ("In primo piano non c'e' un'app ma il desktop, la barra delle "
-                "applicazioni o V.O.I.D. stesso: non chiudo niente. Dimmi il "
-                "nome dell'app da chiudere.")
+        return ("In primo piano non c'e' un'app ma il desktop o la barra delle "
+                "applicazioni: non chiudo niente. Dimmi il nome dell'app da chiudere.")
     print(f"[app_closer] in primo piano: {finestra.titolo[:60]!r} ({finestra.processo})")
     if _chiedi_chiusura([finestra]):
         return (f"Ho chiesto a '{finestra.titolo[:50]}' di chiudersi, ma resta "

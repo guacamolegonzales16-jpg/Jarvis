@@ -136,6 +136,7 @@ from actions.meteo             import meteo
 from actions.messaggi          import send_message
 from actions.promemoria        import promemoria
 from actions.impostazioni_pc   import computer_settings
+from actions.gestione_finestre import finestre
 from actions.cattura           import schermo as foto_schermo
 from actions.cattura           import webcam as foto_webcam
 from actions.youtube           import youtube
@@ -1363,6 +1364,8 @@ TOOL_DECLARATIONS = [
             "Un comando al computer: volume, luminosità, finestre, schede, zoom, appunti, tasti, scrivere sullo "
             "schermo, tema scuro, Wi-Fi, bloccare, riavviare, spegnere, chiudere un'app. Usalo per QUALUNQUE comando "
             "singolo al computer; se non sai l'azione esatta, metti la frase dell'utente in 'description'.\n"
+            "Le finestre per nome non stanno qui: quali app sono aperte, portarne una davanti, ridurla, spostarla, "
+            "affiancarne due o chiuderne più insieme si fa con `finestre`.\n"
             "To close an app use action='close_app' with value = the app name (e.g. 'Discord'); with no value it "
             "closes the window in the foreground. Report exactly what the tool answers: it can say the app is still "
             "open or still running in the tray."
@@ -1385,6 +1388,46 @@ TOOL_DECLARATIONS = [
             "force": {"type": "BOOLEAN", "description": (
                 "Only for close_app: true only if the user explicitly asks to force-quit or kill the app. Never set "
                 "it on your own."
+            )},
+        }},
+    },
+    {"name": "finestre",
+        "description": (
+            "Le finestre aperte sul computer, chiamate per nome: quali app sono aperte, portarne una davanti, ridurla "
+            "a icona, ingrandirla, rimetterla com'era, metterla in una metà o in un angolo dello schermo, affiancarne "
+            "da due a quattro, chiuderne una o più insieme. 'che app ho aperte?', 'porta davanti Discord', "
+            "'minimizza Chrome', 'riduci tutto tranne Spotify', 'mostra il desktop', 'metti Obsidian in basso a "
+            "destra', 'metti Code a sinistra e Claude a destra', 'chiudi Discord e Spotify', 'chiudi tutto tranne "
+            "Chrome', 'chiudi questa'.\n"
+            "Senza app ('questa', 'la finestra') vale la finestra che l'utente ha davanti, mai quella di V.O.I.D.\n"
+            "Chiudere chiede conferma da solo: chiama lo strumento senza chiederla tu, e di' la sua domanda così "
+            "com'è. Riferisci esattamente quello che risponde: un'app può restare aperta perché chiede di salvare, o "
+            "restare attiva nell'area di notifica. Le finestre cambiano di continuo: a ogni domanda su cosa c'è "
+            "aperto richiama 'list', non ripetere un elenco di prima. Se l'elenco è lungo, di' le app e non tutti i "
+            "titoli."
+        ),
+        "parameters": {"type": "OBJECT", "required": ["action"], "properties": {
+            "action": {"type": "STRING", "enum": [
+                "list", "focus", "minimize", "maximize", "restore", "move", "side_by_side", "close",
+            ], "description": (
+                "list: le app aperte. focus: portarla davanti. minimize: ridurla a icona (con all: tutte, 'mostra il "
+                "desktop'). maximize: ingrandirla. restore: rimetterla com'era. move: in una metà o in un angolo, "
+                "detto in position. side_by_side: da due a quattro app affiancate, nell'ordine di apps. close: "
+                "chiuderla (con all: tutte)."
+            )},
+            "apps": {"type": "ARRAY", "items": {"type": "STRING"}, "description": (
+                "Le app come le dice l'utente: 'Chrome', 'Discord', 'Esplora file', 'YouTube'. Per side_by_side "
+                "nell'ordine: la prima va a sinistra. Vuoto = la finestra che l'utente ha davanti."
+            )},
+            "position": {"type": "STRING", "enum": [
+                "left", "right", "top_left", "top_right", "bottom_left", "bottom_right",
+            ], "description": "Solo per move: dove metterla."},
+            "all": {"type": "BOOLEAN", "description": (
+                "Per minimize e close: tutte le app ('riduci tutto', 'chiudi tutto'). Quelle da lasciare stare vanno "
+                "in except, non in apps."
+            )},
+            "except": {"type": "ARRAY", "items": {"type": "STRING"}, "description": (
+                "Con all: le app da lasciare stare ('tranne Spotify')."
             )},
         }},
     },
@@ -2722,6 +2765,9 @@ class VoidLive:
         "scorri_pagina": "schermo",
         "computer_control": "schermo",
         "computer_settings": "schermo",
+        # Sposta, riduce e chiude finestre: mentre i compiti fotografano il
+        # libro, toglierebbe la pagina da davanti.
+        "finestre": "schermo",
         "desktop_control": "schermo",
         "screen_process": "schermo",
         "homework_help": "schermo",
@@ -3067,6 +3113,7 @@ class VoidLive:
             "verifica_simulata": lambda a: verifica_simulata(parameters=a, player=ui),
             "pc_tweaks": lambda a: pc_tweaks(parameters=a, player=ui),
             "computer_settings": lambda a: computer_settings(a, player=ui),
+            "finestre": lambda a: finestre(a, player=ui),
             "desktop_control": lambda a: desktop_control(a, player=ui),
             "code_helper": lambda a: code_helper(a, player=ui),
             "dev_agent": lambda a: dev_agent(a, player=ui),

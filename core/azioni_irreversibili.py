@@ -99,6 +99,22 @@ def _in_primo_piano(cosa: str = "la finestra") -> tuple[str, str]:
     return nome, f"{h}|{processo}"
 
 
+def _app_davanti() -> tuple[int, str, str]:
+    """(finestra, processo, titolo) dell'app che l'utente ha davanti; (0, "", "") se non c'e'.
+
+    Non la finestra in primo piano: se li' c'e' V.O.I.D. (l'utente ha appena
+    cliccato l'HUD), quella subito sotto. E' quella che chiude close_app
+    senza nome (`app_closer.finestra_davanti`), e la domanda deve dire lei.
+    """
+    try:
+        from actions.app_closer import finestra_davanti
+
+        f = finestra_davanti()
+    except Exception:
+        return (0, "", "")
+    return (f.hwnd, f.processo, f.titolo) if f is not None else (0, "", "")
+
+
 # ── le voci ──────────────────────────────────────────────────────────
 
 
@@ -145,7 +161,9 @@ def _chiudi_app(_azione: str, a: dict) -> Azione:
     if nome:
         cosa, lega = nome, nome.lower()
     else:
-        cosa, lega = _in_primo_piano()
+        h, processo, titolo = _app_davanti()
+        cosa = f"la finestra «{titolo[:60]}»" if titolo else "la finestra in primo piano"
+        lega = f"{h}|{processo}"
     avviso = ", forzando la chiusura: il lavoro non salvato andrà perso" if forza else ""
     return Azione("computer_settings:close_app", f"chiudere {cosa}" + (" (forzata)" if forza else ""),
                   f"Vuoi che chiuda {cosa}{avviso}? Sì o no?", f"{lega}|{forza}")
@@ -289,6 +307,22 @@ def _spegni_dopo_i_download(_azione: str, a: dict) -> Azione | None:
                   f"Vuoi che spenga il computer quando è finito {dopo}? Sì o no?", gioco.lower())
 
 
+def _chiudi_finestre(_azione: str, a: dict) -> Azione | None:
+    """finestre close: una o piu' app, "tutte tranne", o quella davanti.
+
+    La domanda dice l'elenco esatto, e il si' vale per quelle finestre: se fra
+    la domanda e il si' se ne apre o se ne chiude una, si richiede. Senza
+    niente da chiudere non si chiede: lo strumento dice che non c'e'.
+    """
+    from actions.gestione_finestre import domanda_chiusura
+
+    trovata = domanda_chiusura(a)
+    if trovata is None:
+        return None
+    domanda, cosa, lega = trovata
+    return Azione("finestre:close", f"chiudere {cosa}", domanda, lega)
+
+
 def _risolvi_code_helper(args: dict) -> dict:
     """`auto` diventa l'azione vera, o un "run" chiesto a parole non si riconoscerebbe."""
     from actions.codice import azione_da
@@ -315,6 +349,7 @@ AZIONI: tuple[Voce, ...] = (
     Voce("computer_settings", frozenset({"type_text", "type", "write", "write_on_screen"}), _scrivi_e_invia,
          prepara=_risolvi_computer_settings),
     Voce("browser_control", frozenset({"close_tab", "close", "close_all"}), _chiudi_browser),
+    Voce("finestre", frozenset({"close"}), _chiudi_finestre),
     Voce("computer_control", frozenset({"hotkey"}), _tasti_che_chiudono),
     Voce("digita_testo", None, _digita_in_chat),
     Voce("verifica_simulata", frozenset({"cancella_scheda"}), _scheda_studente),

@@ -87,6 +87,8 @@ def check(label: str, cond: bool, extra: str = "") -> None:
 # La finestra in primo piano, finta e regolabile.
 DAVANTI = {"h": 42, "processo": "notepad.exe", "titolo": "appunti.txt - Blocco note"}
 AI._davanti = lambda: (DAVANTI["h"], DAVANTI["processo"], DAVANTI["titolo"])
+# "Questa" per close_app senza nome: la stessa finta (la vera salta V.O.I.D., vedi test_finestre.py).
+AI._app_davanti = lambda: (DAVANTI["h"], DAVANTI["processo"], DAVANTI["titolo"])
 
 
 def davanti(processo: str, titolo: str, h: int = 42) -> None:

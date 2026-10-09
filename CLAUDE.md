@@ -25,7 +25,7 @@ Questo file tiene solo quello che serve in ogni sessione. Come funziona ogni par
 | `classeviva_control`, `voti_nuovi`, `setup_classeviva.py`, `orario`, `config/orario.json` | `docs/registro.md` |
 | `itch_control`, `vendite_nuove`, `setup_itch.py` | `docs/itch.md` |
 | `trova_file`, `testo_immagini` | `docs/trova-file.md` |
-| `scrivania`, `apri_file`, `gestione_file`, `progetti`, `codice`, `input_sicuro`, `core/conferma.py`, `core/azioni_irreversibili.py`, lo spegnimento | `docs/sicurezza.md` |
+| `scrivania`, `apri_file`, `gestione_file`, `progetti`, `codice`, `input_sicuro`, `core/conferma.py`, `core/azioni_irreversibili.py`, `app_closer`, `gestione_finestre`, lo spegnimento | `docs/sicurezza.md` |
 | i `setup_*.py`, `calendar_control`, `calendar_bridge.gs`, Gmail, Spotify | `docs/collegamenti.md` |
 | Aider e il modello locale | `docs/aider.md` |
 | la storia della riscrittura, la licenza, il conto col `git blame` | `docs/riscrittura.md` |

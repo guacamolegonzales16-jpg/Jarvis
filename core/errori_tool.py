@@ -87,6 +87,8 @@ _SOLO_LETTURA = frozenset({
 _AZIONI_DI_LETTURA = {
     "gmail": frozenset({"inbox", "unread", "search", "count", "labels", "read"}),
     "calendar": frozenset({"list", "search", "calendars"}),
+    # Guardare le finestre si', spostarle o chiuderle no.
+    "finestre": frozenset({"list"}),
 }
 
 _NOMI_RETE = ("ConnectionError", "ConnectError", "ConnectionClosed", "NetworkError",
