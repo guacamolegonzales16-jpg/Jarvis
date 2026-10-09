@@ -15,6 +15,12 @@ Un Client ID gratuito da developer.spotify.com, con
     http://127.0.0.1:8888/callback
 registrato fra i Redirect URI dell'app. Poi `python setup_spotify.py`.
 
+LE REGOLE DI FEBBRAIO 2026
+Un'app in modalita' sviluppo (quella che si crea su developer.spotify.com)
+funziona solo se chi l'ha creata ha Premium, e /me non dice piu' il tipo di
+account: vedi tipo_account(). Preferiti e playlist hanno cambiato indirizzo
+(/me/library, /playlists/{id}/items) e la ricerca da' al massimo 10 risultati.
+
 LIMITE DI SPOTIFY, NON DI QUESTO CODICE
 SENZA PREMIUM
 L'API di Spotify rifiuta i comandi di riproduzione a chi ha l'account
@@ -76,6 +82,9 @@ SCOPES = " ".join([
     "playlist-modify-public",
     "user-library-read",
     "user-library-modify",
+    # Gli artisti che segui, per il vocabolario della voce (known_names):
+    # senza, /me/following rispondeva 403 e restavano fuori in silenzio.
+    "user-follow-read",
     "user-follow-modify",
     "user-top-read",
 ])
@@ -330,11 +339,23 @@ def perche_api_chiusa() -> str:
 
 
 def tipo_account() -> str:
-    """'premium', 'free', o '' se non si riesce a saperlo."""
+    """'premium', 'free', o '' se non si riesce a saperlo.
+
+    Da febbraio 2026 /me non dice piu' il tipo di account alle app in
+    modalita' sviluppo, come quella di V.O.I.D.: il campo `product` non c'e'
+    piu' (guida di Spotify alla migrazione di febbraio 2026). Da allora pero'
+    un'app in modalita' sviluppo risponde solo se chi l'ha creata ha
+    Premium: se /me risponde, e ad autorizzarla e' stato chi l'ha creata
+    (qui l'utente stesso, con setup_spotify.py), l'account e' Premium. Senza
+    questa deduzione ogni account risultava gratuito, e pausa, volume, coda
+    e casuale prendevano la strada dei tasti invece di quella dell'API. Se
+    il campo torna, vale lui.
+    """
     global _tipo_account
     if _tipo_account is None:
         try:
-            _tipo_account = str((_api("GET", "/me") or {}).get("product", ""))
+            prodotto = (_api("GET", "/me") or {}).get("product")
+            _tipo_account = str(prodotto) if prodotto else "premium"
         except Exception:
             _tipo_account = ""
     return _tipo_account
@@ -516,8 +537,10 @@ def _like(salva: bool) -> str:
     if not data or not data.get("item"):
         return "Non sta suonando niente da salvare."
     brano = data["item"]
-    _api("PUT" if salva else "DELETE", "/me/tracks",
-         json={"ids": [brano["id"]]})
+    # /me/tracks non c'e' piu' dal 2026: la libreria e' una sola, e vuole
+    # gli indirizzi spotify: invece degli id.
+    _api("PUT" if salva else "DELETE", "/me/library",
+         params={"uris": brano["uri"]})
     verbo = "Salvato nei preferiti" if salva else "Tolto dai preferiti"
     return f"{verbo}: {_descrivi(brano, 'track')}."
 
@@ -563,7 +586,8 @@ def _add_to_playlist(nome: str) -> str:
     data = _api("GET", "/me/playlists", params={"limit": 50}) or {}
     for p in (data.get("items") or []):
         if nome.lower() in str(p.get("name", "")).lower():
-            _api("POST", f"/playlists/{p['id']}/tracks",
+            # .../tracks e' diventato .../items nel 2026.
+            _api("POST", f"/playlists/{p['id']}/items",
                  json={"uris": [brano["uri"]]})
             return f"Aggiunto {_descrivi(brano, 'track')} a {p['name']}."
     return f"Non trovo una playlist che si chiami «{nome}»."

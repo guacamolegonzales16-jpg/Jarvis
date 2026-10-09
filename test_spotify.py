@@ -174,16 +174,26 @@ check("senza titolo chiede cosa", "Cosa" in esegui(action="queue"))
 
 r = esegui(action="like")
 check("salva nei preferiti", "preferiti" in r.lower(), r)
-check("usa PUT su /me/tracks",
-      any(c[0] == "PUT" and "/me/tracks" in c[1] for c in chiamate))
+# Dal 2026 /me/tracks non c'e' piu': la libreria e' /me/library, con gli
+# indirizzi spotify: al posto degli id.
+check("usa PUT su /me/library, con l'indirizzo del brano",
+      any(c[0] == "PUT" and c[1].endswith("/me/library")
+          and c[2].get("params", {}).get("uris") == "spotify:track:t1" for c in chiamate),
+      str([c[:2] for c in chiamate]))
 r = esegui(action="unlike")
 check("toglie dai preferiti", "Tolto" in r, r)
-check("usa DELETE su /me/tracks",
-      any(c[0] == "DELETE" and "/me/tracks" in c[1] for c in chiamate))
+check("usa DELETE su /me/library, con l'indirizzo del brano",
+      any(c[0] == "DELETE" and c[1].endswith("/me/library")
+          and c[2].get("params", {}).get("uris") == "spotify:track:t1" for c in chiamate))
+check("e mai il vecchio /me/tracks", not any("/me/tracks" in c[1] for c in chiamate))
 
 check("elenca le playlist", "Preferiti 2025" in esegui(action="playlists"))
 r = esegui(action="add_to_playlist", query="Preferiti")
 check("aggiunge alla playlist", "Preferiti 2025" in r, r)
+check("su /playlists/{id}/items (dal 2026; .../tracks non c'e' piu')",
+      any(c[0] == "POST" and c[1].endswith("/playlists/pl1/items")
+          and (c[2].get("json") or {}).get("uris") == ["spotify:track:t1"] for c in chiamate),
+      str([c[:2] for c in chiamate]))
 check("playlist inesistente lo dice",
       "Non trovo" in esegui(action="add_to_playlist", query="inventata"))
 
@@ -601,6 +611,27 @@ check("e dice cosa fare", "setup_spotify" in msg)
 
 check("il permesso per leggere il profilo è richiesto",
       "user-read-private" in S.SCOPES)
+check("e quello per gli artisti che segui (il vocabolario della voce legge /me/following)",
+      "user-follow-read" in S.SCOPES.split())
+
+print("--- Premium, ora che Spotify non lo dice piu' ---")
+# Da febbraio 2026 /me non ha piu' il campo `product` per le app in
+# modalita' sviluppo; e un'app cosi' risponde solo se chi l'ha creata ha
+# Premium. Senza dedurlo, ogni account risultava gratuito: pausa, volume e
+# coda finivano sui tasti invece che sull'API.
+profili = {"/me": {"id": "utente", "display_name": "Utente"}}
+S._api = lambda metodo, percorso, **kw: profili.get(percorso)  # type: ignore[assignment]
+S._tipo_account = None                            # type: ignore[assignment]
+S._api_viva = None                                # type: ignore[assignment]
+check("/me risponde senza `product`: Premium", S.tipo_account() == "premium", S.tipo_account())
+check("e i comandi di riproduzione passano dall'API", S._ha_premium())
+profili["/me"] = {"id": "utente", "product": "free"}
+S._tipo_account = None                            # type: ignore[assignment]
+check("se il campo torna, vale lui", S.tipo_account() == "free")
+S._api = _api_chiusa                              # type: ignore[assignment]
+S._tipo_account = None                            # type: ignore[assignment]
+check("se /me non risponde non si sa, e non e' Premium", S.tipo_account() == "")
+S._tipo_account = None                            # type: ignore[assignment]
 
 S.is_linked = _linked2                            # type: ignore[assignment]
 S._apri_uri = _apri2                              # type: ignore[assignment]

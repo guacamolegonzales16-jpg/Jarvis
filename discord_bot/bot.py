@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from typing import Any
 
 _RADICE = Path(__file__).resolve().parent.parent
 
@@ -41,6 +42,11 @@ _RADICE = Path(__file__).resolve().parent.parent
 # risponde: come per la sessione Live, si allunga invece di martellare.
 _ATTESA_INIZIALE_S = 5.0
 _ATTESA_MASSIMA_S = 300.0
+
+# Il bot di adesso, se ce n'e' uno acceso: lo guarda il menu dei
+# collegamenti dell'HUD (core/stato_collegamenti.py), da un altro thread e
+# solo per leggere.
+_bot_attuale: Any = None
 
 
 def _carica_env() -> None:
@@ -85,6 +91,21 @@ def _libreria_pronta() -> bool:
     return True
 
 
+def collegato() -> bool:
+    """Vero se il bot e' entrato in Discord e la connessione e' aperta adesso.
+
+    is_ready() da solo non basta: resta vero anche dopo la chiusura, e fra
+    una caduta e il tentativo dopo il bot vecchio e' chiuso ma pronto.
+    """
+    bot = _bot_attuale
+    if bot is None:
+        return False
+    try:
+        return bool(bot.is_ready()) and not bot.is_closed()
+    except Exception:  # noqa: BLE001 — un bot a meta' costruzione o a meta' chiusura: non e' collegato
+        return False
+
+
 async def avvia_bot(void) -> None:
     """
     Avvia il bot e lo tiene connesso finche' V.O.I.D. vive.
@@ -93,6 +114,7 @@ async def avvia_bot(void) -> None:
     testuale (chiedi_per_testo) e il log sulla HUD. Il bot non conosce
     altro del resto del sistema, ed e' voluto.
     """
+    global _bot_attuale
     _carica_env()
 
     token = token_bot()
@@ -125,6 +147,8 @@ async def avvia_bot(void) -> None:
         # coroutine. Qui non serve coprire i due casi: il controllo
         # sopra ha gia' stabilito che la libreria e' py-cord.
         bot.add_cog(CogTesto(bot, void))
+        # Resta anche quando cade: chiuso, collegato() dice di no.
+        _bot_attuale = bot
 
         try:
             print("[discord] connessione...")

@@ -105,7 +105,7 @@ from google.genai import types
 from config import VOICE_NAME
 from core import conferma, registro_tool
 from core import azioni_irreversibili, errori_tool
-from core import lezioni, ripasso
+from core import lezioni, ripasso, stato_collegamenti
 from core.background import in_sottofondo
 from core.console import assicura_utf8
 from core.diario import diario
@@ -1954,6 +1954,10 @@ class VoidLive:
     def __init__(self, ui: VoidUI):
         self.ui = ui
         self.session: Any = None                  # la connessione di adesso; None mentre se ne apre un'altra
+        # Il menu COLLEGAMENTI dell'HUD chiede da qui se la voce e' collegata a
+        # Gemini adesso (core/stato_collegamenti.py), dal thread del suo controllo.
+        stato_collegamenti.imposta_voce(lambda: stato_collegamenti.esito_voce(
+            self.session, getattr(self, "_modello_live", LIVE_MODEL)))
         self.coda_voce: asyncio.Queue = asyncio.Queue()                       # la voce di Gemini, per le casse
         self.coda_verso_gemini: asyncio.Queue = asyncio.Queue(maxsize=200)    # microfono e testo, per Gemini
         self._loop: asyncio.AbstractEventLoop | None = None

@@ -13,3 +13,27 @@ Google Calendar ha **due strade**, e `calendar_control.py` sceglie da sé guarda
 Le due finiscono nello stesso posto: `_api()` smista, e il ponte risponde con lo **stesso JSON dell'API ufficiale**, così date, elenchi, ricerca e messaggi d'errore non sanno quale delle due sia in uso.
 
 ⚠️ **Se si modifica `calendar_bridge.gs`, salvare non basta.** Il file nel repo è solo la copia sorgente: quella che risponde è l'implementazione installata dentro l'account Google dell'utente, ed è **congelata alla versione con cui è nata**. Dopo ogni modifica va reincollata (`setup_calendar_bridge.py` rimette il codice negli appunti) e poi pubblicata una **Nuova versione** dell'implementazione esistente — non una "Nuova implementazione", che cambierebbe l'indirizzo. Senza questo passaggio il repo dice una cosa e V.O.I.D. ne esegue un'altra, e il sintomo è un errore che parla d'altro: `Funzione script non trovata: doGet` quando il codice non è mai arrivato, `405` quando è il rimando ad essere seguito male.
+
+## Quali collegamenti funzionano adesso
+
+Lo dice l'indice **COLLEGAMENTI** del menu dell'ingranaggio dell'HUD (`docs/hud.md`), con `core/stato_collegamenti.py`. "Collegato" vuol dire che il servizio risponde adesso, non che la configurazione c'è: per quelli in rete si bussa con la richiesta più leggera che lo dice, gli altri si guardano in casa.
+
+- **ClasseViva**: una lettura autenticata (`/students/{id}/periods`), col token della sessione del modulo: niente login a ogni controllo, e la pausa dopo un login respinto (`in_pausa`) vale anche qui.
+- **Google Calendar**: l'elenco dei calendari, per la strada in uso (ponte o API).
+- **Gmail**: si entra nella casella in sola lettura e si richiude.
+- **Spotify**: `/me`, rinnovando il token se serve.
+- **itch.io**: l'elenco dei progetti, con la chiave.
+- **Gemini**: la sessione Live di adesso, che VoidLive presenta con `imposta_voce()`.
+- **Discord**: il bot connesso adesso (`discord_bot/bot.py`, `collegato()`: pronto e non chiuso). Il token si guarda senza `load_dotenv`, che metterebbe `.env` in `os.environ`, dove una variabile vince su `.env` per sempre.
+- Fuori **Claude Code**, che fa i compiti: l'unico modo di sapere se risponde è fargli una domanda, che si paga col piano.
+
+## Spotify dal 2026
+
+Dal febbraio 2026 Spotify ha cambiato le regole per le app in **modalità sviluppo**, cioè quella che si crea su developer.spotify.com per V.O.I.D. ([guida alla migrazione](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide)), e il 2026-10-09 il codice è stato adattato collegando l'account Premium dell'utente:
+
+- l'app funziona solo se **chi l'ha creata ha Premium**, e va autorizzata con lo stesso account;
+- `/me` può non dire più il tipo di account (il campo `product`): `tipo_account()` lo usa se c'è, e se manca deduce Premium dal fatto che l'API risponde. Senza, ogni account risultava gratuito, e pausa, volume, coda, casuale, ripeti e salto finivano sui tasti multimediali. Sull'account dell'utente, il 2026-10-09, `product` c'era ancora e diceva `premium`;
+- i preferiti sono `PUT`/`DELETE /me/library` con gli indirizzi `spotify:` (non più `/me/tracks` con gli id), l'aggiunta a una playlist è `POST /playlists/{id}/items`, la ricerca dà al massimo 10 risultati;
+- fra i permessi c'è `user-follow-read`: senza, `/me/following` (gli artisti seguiti, per il vocabolario della voce) rispondeva 403 e restavano fuori in silenzio.
+
+`setup_spotify.py` chiede il Client ID (32 cifre esadecimali; non è un segreto, con PKCE) e lo salva con `config.salva_impostazioni`; la Redirect URI dell'app deve essere esattamente `http://127.0.0.1:8888/callback` (Spotify non accetta più `localhost`).

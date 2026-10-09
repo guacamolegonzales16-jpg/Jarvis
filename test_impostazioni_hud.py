@@ -1,10 +1,11 @@
 """
 test_impostazioni_hud.py
 ------------------------
-L'ingranaggio in alto a destra dell'HUD e il suo menu: gli indici (per ora
-INTERFACCIA) e i sei interruttori ovali che tolgono e rimettono le parti
-dell'HUD — sfera, statistiche, riquadro degli allegati, tasto del
-controllo remoto, tasto del collegamento sul desktop, tasto della chat.
+L'ingranaggio in alto a destra dell'HUD e il suo menu: gli indici
+(INTERFACCIA e COLLEGAMENTI; il secondo lo prova test_stato_collegamenti.py)
+e i sei interruttori ovali che tolgono e rimettono le parti dell'HUD —
+sfera, statistiche, riquadro degli allegati, tasto del controllo remoto,
+tasto del collegamento sul desktop, tasto della chat.
 
 L'HUD vero (PySide6, fuori schermo), con clic veri. Si prova:
 - dove stanno ingranaggio e menu, e che il menu stia sopra a tutto;
@@ -177,8 +178,8 @@ m = menu.geometry()
 check("appeso sotto l'ingranaggio, allineato al suo bordo destro",
       m.right() == g.right() and m.top() > g.bottom() and m.top() - g.bottom() < 20,
       f"(menu {m.left()},{m.top()}..{m.right()} — ingranaggio fino a {g.right()},{g.bottom()})")
-check("gli indici: uno solo, INTERFACCIA",
-      menu.pagina == "" and [n for _, _, n in menu._righe()] == ["INTERFACCIA"])
+check("gli indici: INTERFACCIA, e COLLEGAMENTI (provato in test_stato_collegamenti.py)",
+      menu.pagina == "" and [n for _, _, n in menu._righe()] == ["INTERFACCIA", "COLLEGAMENTI"])
 check("alto quanto la pagina", menu.height() == round(menu._alto_di("")), f"({menu.height()})")
 check("l'ingranaggio acceso, e girato di un dente intero", tasto.isChecked() and abs(tasto.giro - 60.0) < 1e-6,
       f"(giro {tasto.giro})")

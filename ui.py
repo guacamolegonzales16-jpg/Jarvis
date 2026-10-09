@@ -15,9 +15,10 @@ Composizione:
     tendina la chat di lato (PannelloChat): registro e prompt lasciano il
     fondo e ci entrano, e ci tornano quando si richiude;
   - in alto a destra l'ingranaggio delle impostazioni: il suo menu
-    (MenuImpostazioni) ha gli indici, per ora INTERFACCIA, che toglie e
-    rimette sfera, statistiche, allegati, i due tasti degli angoli e il
-    tasto della chat;
+    (MenuImpostazioni) ha gli indici INTERFACCIA, che toglie e rimette
+    sfera, statistiche, allegati, i due tasti degli angoli e il tasto della
+    chat, e COLLEGAMENTI, che dice quali servizi rispondono adesso
+    (core/stato_collegamenti.py);
   - tutto il resto (log, contenuti, camera, chiave remota, primo setup)
     compare come strato effimero sul vuoto e sparisce quando non serve.
 
@@ -65,6 +66,7 @@ from PySide6.QtGui import (
     QFontDatabase,
     QFontMetrics,
     QFontMetricsF,
+    QHelpEvent,
     QImage,
     QKeyEvent,
     QKeySequence,
@@ -86,10 +88,13 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
+from core import stato_collegamenti
+from core.stato_collegamenti import COLLEGAMENTI, Esito
 from ui_sfera import SferaAngolo
 from ui_volto import VoltoUmano
 
@@ -1883,9 +1888,15 @@ PARTI_INTERFACCIA = (
     ("chat", "CHAT"),
 )
 
-# Gli indici del menu, per ora uno solo. Un indice nuovo e' una voce qui e
-# le sue righe in MenuImpostazioni._righe().
-INDICI_IMPOSTAZIONI = (("interfaccia", "INTERFACCIA"),)
+# Gli indici del menu. Un indice nuovo e' una voce qui e le sue righe in
+# MenuImpostazioni._righe(). Le righe di COLLEGAMENTI sono COLLEGAMENTI di
+# core/stato_collegamenti.py: chi aggiunge un servizio lo aggiunge li'.
+INDICI_IMPOSTAZIONI = (("interfaccia", "INTERFACCIA"), ("collegamenti", "COLLEGAMENTI"))
+
+# Gli unici colori dell'HUD, chiesti dall'utente il 2026-10-09: la spunta
+# verde di un collegamento che risponde, la x rossa di uno che no.
+VERDE_COLLEGATO = QColor(72, 214, 120)
+ROSSO_SCOLLEGATO = QColor(236, 74, 74)
 
 
 def leggi_interfaccia() -> dict[str, bool]:
@@ -1998,9 +2009,15 @@ class TastoImpostazioni(QPushButton):
 class MenuImpostazioni(QWidget):
     """Il menu che scende dall'ingranaggio: gli indici, e dentro ognuno le sue voci.
 
-    Per ora l'indice e' uno, INTERFACCIA: le sei parti dell'HUD, ognuna con
-    il suo interruttore ovale che la toglie e la rimette. Tutta la riga e'
-    cliccabile, non solo l'interruttore: e' largo trenta pixel.
+    Gli indici sono due. INTERFACCIA: le sei parti dell'HUD, ognuna con il
+    suo interruttore ovale che la toglie e la rimette; tutta la riga e'
+    cliccabile, non solo l'interruttore, che e' largo trenta pixel.
+    COLLEGAMENTI: i servizi di V.O.I.D. (core/stato_collegamenti.py), ognuno
+    con una spunta verde se risponde e una x rossa se no. Ogni volta che la
+    pagina si apre si controllano tutti di nuovo, per davvero e fuori dal
+    ciclo di Qt: finche' un esito non arriva al suo posto gira un cerchio
+    grigio, perche' ne' la spunta ne' la x sarebbero vere. Il perche' di
+    ognuno lo dice il suggerimento, col mouse sopra la riga.
 
     Disegnato a mano, con il filo e il nero degli altri riquadri (e' un
     pannello, non un tasto: il filo gli resta). Scende dall'alto come la chat di lato (stessa
@@ -2012,6 +2029,8 @@ class MenuImpostazioni(QWidget):
 
     cambiata = Signal(str, bool)     # una parte dell'interfaccia, accesa o spenta
     scorre = Signal(float)           # quanto e' aperto, da 0 a 1: l'ingranaggio gira con lui
+    # L'esito di un collegamento, dal thread del suo controllo a quello di Qt.
+    _esito_sig = Signal(str, object)
 
     APRI_MS = 240
     CHIUDI_MS = 180
@@ -2030,6 +2049,13 @@ class MenuImpostazioni(QWidget):
         # Dove sta disegnato il pomello di ogni interruttore: 0 a sinistra
         # (spento), 1 a destra (acceso). Insegue `valori`.
         self._pomelli = {chiave: 1.0 for chiave, _ in PARTI_INTERFACCIA}
+        # L'esito di ogni collegamento; None finche' il controllo e' in corso.
+        self.collegamenti: dict[str, Esito | None] = {chiave: None for chiave, _ in COLLEGAMENTI}
+        self._esito_sig.connect(self.segna_collegamento)
+        # Il cerchio che gira mentre si controlla: solo finche' serve.
+        self._attesa = QTimer(self)
+        self._attesa.setInterval(33)
+        self._attesa.timeout.connect(self._gira_attesa)
         self._sopra = -1                  # la riga sotto il mouse: 0 la testata, -1 nessuna
         self._ancora: tuple[int, int] | None = None   # l'angolo in alto a destra
         self._largo = 0
@@ -2064,7 +2090,7 @@ class MenuImpostazioni(QWidget):
         # Largo quanto serve alla voce piu' lunga di TUTTE le pagine: un
         # menu che cambia larghezza fra una pagina e l'altra sembra un altro.
         fm = QFontMetricsF(self._font_riga)
-        voci = max(fm.horizontalAdvance(nome) for _, nome in PARTI_INTERFACCIA + INDICI_IMPOSTAZIONI)
+        voci = max(fm.horizontalAdvance(nome) for _, nome in PARTI_INTERFACCIA + INDICI_IMPOSTAZIONI + COLLEGAMENTI)
         titolo = QFontMetricsF(self._font_titolo).horizontalAdvance("IMPOSTAZIONI")
         self._largo = round(max(voci + 18 * k + self._interruttore_largo(), titolo + 30 * k,
                                 220 * k) + 2 * margine)
@@ -2115,6 +2141,34 @@ class MenuImpostazioni(QWidget):
         self._allunga.start()
         # Sotto il mouse adesso c'e' un'altra riga.
         self._segna_sopra(self._riga_a(self.mapFromGlobal(QCursor.pos()).y()) if self.underMouse() else -1)
+        if pagina == "collegamenti":
+            self.controlla_collegamenti()
+        self.update()
+
+    def controlla_collegamenti(self) -> None:
+        """Tutti i collegamenti di nuovo in verifica, e i controlli veri in sottofondo.
+
+        Gli esiti arrivano uno alla volta, appena ognuno risponde, e si
+        mettono al loro posto (segna_collegamento). Quello di prima non
+        resta mentre si aspetta: potrebbe non essere piu' vero.
+        """
+        for chiave in self.collegamenti:
+            self.collegamenti[chiave] = None
+        self._attesa.start()
+        stato_collegamenti.verifica_tutti(self._esito_sig.emit)
+        self.update()
+
+    def segna_collegamento(self, chiave: str, esito: Esito) -> None:
+        """L'esito di un controllo: la spunta o la x, al posto del cerchio che gira."""
+        if chiave not in self.collegamenti or not isinstance(esito, Esito):
+            return
+        self.collegamenti[chiave] = esito
+        if all(e is not None for e in self.collegamenti.values()):
+            self._attesa.stop()
+        if self.pagina == "collegamenti" and self._sopra > 0 and QToolTip.isVisible():
+            # Col suggerimento aperto su "sto controllando": ora si sa.
+            QToolTip.showText(QCursor.pos(), self.perche_di(self._sopra - 1), self,
+                              self._riga_rect(self._sopra - 1).toRect())
         self.update()
 
     def cambia(self, chiave: str) -> None:
@@ -2141,6 +2195,8 @@ class MenuImpostazioni(QWidget):
         pagina = self.pagina if pagina is None else pagina
         if pagina == "interfaccia":
             return [("parte", chiave, nome) for chiave, nome in PARTI_INTERFACCIA]
+        if pagina == "collegamenti":
+            return [("collegamento", chiave, nome) for chiave, nome in COLLEGAMENTI]
         return [("indice", chiave, nome) for chiave, nome in INDICI_IMPOSTAZIONI]
 
     def _alto_di(self, pagina: str) -> float:
@@ -2173,6 +2229,24 @@ class MenuImpostazioni(QWidget):
         w, h = self._interruttore_largo(), 14 * self._k
         return QRectF(rr.right() - margine - w + 1, rr.center().y() - h / 2, w, h)
 
+    def zona_segno(self, i: int) -> QRectF:
+        """La spunta o la x della riga i, in coordinate del menu: un cerchio
+        alto quanto l'interruttore, allineato al suo bordo destro."""
+        z = self.zona_interruttore(i)
+        lato = z.height() + 2 * self._k
+        return QRectF(z.right() - lato, z.center().y() - lato / 2, lato, lato)
+
+    def perche_di(self, i: int) -> str:
+        """Il suggerimento della riga i di COLLEGAMENTI: cosa dice il controllo."""
+        righe = self._righe()
+        if self.pagina != "collegamenti" or not 0 <= i < len(righe):
+            return ""
+        esito = self.collegamenti.get(righe[i][1])
+        if esito is None:
+            return "Sto controllando…"
+        testo = esito.perche[:1].upper() + esito.perche[1:]
+        return textwrap.fill(testo, 64)
+
     # -------------------------------------------------------------- tempo
 
     def _anima(self, verso: float, ms: int, curva: QEasingCurve) -> None:
@@ -2195,7 +2269,15 @@ class MenuImpostazioni(QWidget):
     def _fine_apertura(self) -> None:
         if self._verso == 0.0 and self._m <= 0.0:
             self._sopra = -1
+            self._attesa.stop()
             self.hide()
+
+    def _gira_attesa(self) -> None:
+        """Il cerchio che gira, finche' c'e' un controllo in corso da far vedere."""
+        if self.pagina != "collegamenti" or self.isHidden() \
+                or all(e is not None for e in self.collegamenti.values()):
+            self._attesa.stop()
+        self.update()
 
     def _su_allunga(self, valore: Any) -> None:
         self._alto_pagina = float(valore)
@@ -2269,6 +2351,8 @@ class MenuImpostazioni(QWidget):
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, nome)
             if tipo == "parte":
                 self._interruttore(p, self.zona_interruttore(i), t, sopra)
+            elif tipo == "collegamento":
+                self._segno(p, self.zona_segno(i), self.collegamenti.get(chiave))
             else:
                 self._freccia(p, QPointF(rr.right() - margine - 3 * k, rr.center().y()), +1, alfa)
 
@@ -2311,16 +2395,83 @@ class MenuImpostazioni(QWidget):
         p.drawEllipse(QPointF(cx, z.center().y()), d / 2, d / 2)
         p.restore()
 
+    def _segno(self, p: QPainter, z: QRectF, esito: Esito | None) -> None:
+        """Lo stato di un collegamento: la spunta verde in un cerchio se
+        risponde, la x rossa se no, e un cerchio grigio con un arco che gira
+        mentre il controllo e' in corso."""
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        centro = z.center()
+        raggio = z.height() / 2 - 0.5
+        cerchio = QRectF(centro.x() - raggio, centro.y() - raggio, 2 * raggio, 2 * raggio)
+        penna = QPen()
+        penna.setWidthF(1.0)
+        penna.setCosmetic(True)
+        if esito is None:
+            penna.setColor(_bianco(50 / 255))
+            p.setPen(penna)
+            p.drawEllipse(cerchio)
+            penna.setColor(_bianco(190 / 255))
+            p.setPen(penna)
+            # Un giro ogni 0,9 s, in senso orario (Qt conta gli angoli al contrario).
+            inizio = -(time.monotonic() / 0.9 * 360.0) % 360.0
+            p.drawArc(cerchio, round(inizio * 16), 100 * 16)
+            p.restore()
+            return
+
+        colore = VERDE_COLLEGATO if esito.collegato else ROSSO_SCOLLEGATO
+        fondo = QColor(colore)
+        fondo.setAlpha(46)
+        penna.setColor(colore)
+        p.setPen(penna)
+        p.setBrush(fondo)
+        p.drawEllipse(cerchio)
+        segno = QPen(colore)
+        segno.setWidthF(max(1.4, 1.6 * self._k))
+        segno.setCapStyle(Qt.PenCapStyle.RoundCap)
+        segno.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(segno)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        x, y, r = centro.x(), centro.y(), raggio
+        if esito.collegato:
+            p.drawPolyline(QPolygonF([QPointF(x - 0.45 * r, y + 0.02 * r), QPointF(x - 0.12 * r, y + 0.36 * r),
+                                      QPointF(x + 0.47 * r, y - 0.34 * r)]))
+        else:
+            d = 0.36 * r
+            p.drawLine(QPointF(x - d, y - d), QPointF(x + d, y + d))
+            p.drawLine(QPointF(x - d, y + d), QPointF(x + d, y - d))
+        p.restore()
+
     # ------------------------------------------------------------- mouse
 
     def _segna_sopra(self, i: int) -> None:
         if i == self._sopra:
             return
         self._sopra = i
-        # La mano solo dove un clic fa qualcosa: la testata degli indici no.
-        cliccabile = i > 0 or (i == 0 and bool(self.pagina))
+        # La mano solo dove un clic fa qualcosa: la testata degli indici no,
+        # e i collegamenti nemmeno (si guardano, col perche' nel suggerimento).
+        cliccabile = (i > 0 and self.pagina != "collegamenti") or (i == 0 and bool(self.pagina))
         self.setCursor(Qt.CursorShape.PointingHandCursor if cliccabile else Qt.CursorShape.ArrowCursor)
+        if self.pagina == "collegamenti" and QToolTip.isVisible():
+            # Il suggerimento aperto e' di un'altra riga: si cambia con lei.
+            if i > 0:
+                QToolTip.showText(QCursor.pos(), self.perche_di(i - 1), self, self._riga_rect(i - 1).toRect())
+            else:
+                QToolTip.hideText()
         self.update()
+
+    def event(self, e: QEvent) -> bool:
+        """Il suggerimento di una riga di COLLEGAMENTI: perche' e' verde o rossa."""
+        if e.type() == QEvent.Type.ToolTip and isinstance(e, QHelpEvent):
+            i = self._riga_a(e.pos().y())
+            testo = self.perche_di(i - 1) if i > 0 else ""
+            if testo:
+                QToolTip.showText(e.globalPos(), testo, self, self._riga_rect(i - 1).toRect())
+            else:
+                QToolTip.hideText()
+                e.ignore()
+            return True
+        return super().event(e)
 
     def mouseMoveEvent(self, a0: QMouseEvent) -> None:
         if a0 is not None:
@@ -2346,7 +2497,7 @@ class MenuImpostazioni(QWidget):
             tipo, chiave, _ = righe[i - 1]
             if tipo == "indice":
                 self.apri_pagina(chiave)
-            else:
+            elif tipo == "parte":
                 self.cambia(chiave)
 
 

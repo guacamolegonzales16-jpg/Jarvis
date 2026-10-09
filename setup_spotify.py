@@ -10,10 +10,14 @@ Serve un Client ID gratuito:
   2. "Create app": nome e descrizione a piacere
   3. come Redirect URI metti ESATTAMENTE   http://127.0.0.1:8888/callback
   4. spunta "Web API", salva, e copia il Client ID
-  5. incollalo in config/api_keys.json come "spotify_client_id"
 
-Poi rilancia questo script: si apre il browser, autorizzi, e finisce lì.
-Il token viene salvato in config/spotify_token.json, che è escluso da git.
+Poi lancia questo script: chiede il Client ID (lo salva in
+config/api_keys.json come "spotify_client_id"), apre il browser, autorizzi,
+e finisce lì. Il token viene salvato in config/spotify_token.json, che è
+escluso da git.
+
+Dal 2026 l'app creata così (in "modalità sviluppo") funziona solo se chi
+l'ha creata ha Spotify Premium, e va autorizzata con lo stesso account.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import http.server
+import re
 import secrets
 import sys
 import threading
@@ -91,6 +96,15 @@ class _Callback(http.server.BaseHTTPRequestHandler):
         pass          # niente rumore nel terminale
 
 
+def _chiedi_client_id() -> str:
+    """Il Client ID incollato, o "" se non sembra uno: 32 cifre esadecimali."""
+    try:
+        testo = input("  Client ID: ").strip()
+    except EOFError:
+        return ""
+    return testo if re.fullmatch(r"[0-9a-fA-F]{32}", testo) else ""
+
+
 def main() -> int:
     print("=" * 64)
     print("  COLLEGAMENTO DI SPOTIFY A V.O.I.D.")
@@ -102,10 +116,16 @@ def main() -> int:
         print("  1. https://developer.spotify.com/dashboard  ->  Create app")
         print(f"  2. Redirect URI, esattamente:  {REDIRECT_URI}")
         print("  3. spunta 'Web API' e salva")
-        print("  4. copia il Client ID e mettilo in config/api_keys.json:\n")
-        print('       "spotify_client_id": "il-tuo-client-id",\n')
-        print("  Poi rilancia questo script.")
-        return 1
+        print("  4. copia il Client ID e incollalo qui sotto\n")
+        cid = _chiedi_client_id()
+        if not cid:
+            print("  Nessun Client ID valido: rilancia lo script quando ce l'hai.")
+            return 1
+        # Non e' un segreto (con PKCE il segreto non serve): sta fra le
+        # impostazioni, scritto come tutte le altre (config.salva_impostazioni).
+        from config import salva_impostazioni
+        salva_impostazioni({"spotify_client_id": cid})
+        print("  Salvato in config/api_keys.json.")
 
     verifier, challenge = _pkce()
     stato = secrets.token_urlsafe(16)
@@ -165,7 +185,10 @@ def main() -> int:
             timeout=15,
         ).json()
         nome = me.get("display_name") or me.get("id", "?")
-        prodotto = me.get("product", "?")
+        # Dal 2026 Spotify non dice piu' il tipo di account alle app in
+        # modalita' sviluppo: se il profilo risponde, chi ha creato l'app ha
+        # Premium (vedi spotify_control.tipo_account).
+        prodotto = me.get("product") or "premium"
         print(f"\n  ✅ Collegato come {nome} (account {prodotto}).")
         if prodotto != "premium":
             print("\n  Attenzione: senza Premium, Spotify non consente di")
