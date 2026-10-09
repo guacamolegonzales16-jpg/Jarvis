@@ -185,11 +185,47 @@ FILE_PROMPT = RADICE / "core" / "prompt.txt"
 # I nomi di Spotify dell'ultima volta: la prima connessione parte con questi
 # invece di aspettare la rete (vedi _vocabulary_hint).
 NOMI_SPOTIFY_PATH = RADICE / ".cache" / "nomi_spotify.json"
-# Dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il turno
-# subito dopo una tool_call e risponde in un turno nuovo: vedi
+# I modelli della voce, in ordine (la catena dal 2026-10-09). Ognuno ha la
+# sua quota: quando quello in uso la finisce, la Live API chiude con "1011
+# You exceeded your current quota", e prima V.O.I.D. restava muto finche'
+# non tornava. Ora la connessione dopo va al successivo (_scegli_modello).
+# Provati tutti e tre con la configurazione vera (tests/verifica_live_modelli.py):
+# rispondono a voce, chiamano gli strumenti e dopo lo strumento riparlano.
+# Fuori gemini-2.5-flash-native-audio-latest: si collega ma ai messaggi di
+# testo non risponde, e V.O.I.D. gliene manda (le notizie, la dashboard).
+MODELLI_LIVE = ("gemini-3.8-live", "gemini-3.1-flash-live-preview", "gemini-3.8-live-extended-thinking")
+# Il primo, dal 2026-09-23 (prima gemini-3.1-flash-live-preview). Chiude il
+# turno subito dopo una tool_call e risponde in un turno nuovo: vedi
 # _turno_fermo_sul_tool in _ricevi. Anche le immagini dello schermo
 # e della webcam le guarda questa sessione (actions/cattura.py scatta e basta).
-LIVE_MODEL = "gemini-3.8-live"
+LIVE_MODEL = MODELLI_LIVE[0]
+# Come dirli nell'HUD.
+NOMI_MODELLI_LIVE = {"gemini-3.8-live": "Gemini 3.8", "gemini-3.1-flash-live-preview": "Gemini 3.1",
+                     "gemini-3.8-live-extended-thinking": "Gemini 3.8 a ragionamento esteso"}
+# Quello che un modello vuole in piu' nella configurazione. L'extended
+# thinking rifiuta la connessione senza un livello di ragionamento ("1007
+# Thinking level must be specified"), e MINIMAL non lo accetta. Con LOW,
+# misurato: 2,1 s per dire "pronto", e sul giro con lo strumento ha
+# ricontrollato il risultato tre volte. E' l'ultimo della catena per questo.
+CONFIG_PER_MODELLO_LIVE: dict[str, dict[str, Any]] = {
+    "gemini-3.8-live-extended-thinking": {
+        "thinking_config": types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)},
+}
+# Quanto si lascia stare un modello che ha finito la quota, prima di
+# riprovarlo. Non si sa se era quella del minuto o del giorno (il 1011 non lo
+# dice): la prima volta poco, poi il doppio a ogni volta di fila, fino al
+# tetto. Si riprova a una riapertura, che a riposo arriva da sola ogni
+# RINNOVO_A_RIPOSO_S: il ritorno al primo succede in una pausa.
+PAUSA_QUOTA_LIVE_S = 300.0
+# Il tetto e' anche il tempo massimo su un modello peggiore dopo una giornata
+# in cui sono finiti tutti: tornata la quota, quelli in pausa si riprovano
+# solo a pausa scaduta.
+PAUSA_QUOTA_LIVE_MASSIMA_S = 3600.0
+# Quanto puo' essere vecchia la domanda da far rispondere dopo un cambio.
+DOMANDA_DA_RIPRENDERE_S = 180.0
+# Una connessione che dura almeno tanto senza finire la quota vuol dire che
+# il modello ce l'ha di nuovo: le sue volte di fila tornano a zero.
+QUOTA_LIVE_DI_NUOVO_S = 60.0
 # Il formato dell'audio della Live API: mono, PCM 16 bit, 16 kHz verso
 # Gemini e 24 kHz dalla sua voce.
 CANALI = 1
@@ -2002,6 +2038,12 @@ class VoidLive:
         # riprese di fila sono fallite (vedi _attesa_prima_di_riconnettersi).
         self._handle_ripresa: str | None = None
         self._riprese_fallite = 0
+        # Il modello della voce in uso, e quelli che hanno finito la quota:
+        # modello -> (fino a quando non riprovarlo, quante volte di fila).
+        # Vedi _scegli_modello.
+        self._modello_live = LIVE_MODEL
+        self._live_esauriti: dict[str, tuple[float, int]] = {}
+        self._riprendi_dopo_il_cambio = False
         # La caduta di prova (VOID_DEBUG_DROP_SECONDS): una volta sola per
         # processo, cosi' chi la usa non deve correre contro il timer.
         self._debug_drop_fatto = False
@@ -2733,6 +2775,8 @@ class VoidLive:
             # La voce di V.O.I.D. (config.VOICE_NAME, una delle trenta della Live API).
             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE_NAME))),
+            # Quello che vuole in piu' il modello della catena in uso.
+            **CONFIG_PER_MODELLO_LIVE.get(getattr(self, "_modello_live", LIVE_MODEL), {}),
         )
 
     # ── Le corsie ───────────────────────────────────────────────────
@@ -4745,6 +4789,88 @@ class VoidLive:
             return 0.0
         return getattr(self, "_conn_backoff", 3)
 
+    # ── La catena dei modelli della voce ────────────────────────────
+
+    def _modello_libero(self) -> tuple[str, bool]:
+        """(il modello da usare, se ha la quota): il primo della catena che non l'ha finita.
+
+        Se l'hanno finita tutti, quello che la ritrova prima, e False: allora
+        non si cambia subito, si aspetta come prima.
+        """
+        adesso = time.monotonic()
+        esauriti = getattr(self, "_live_esauriti", {})
+        for modello in MODELLI_LIVE:
+            if esauriti.get(modello, (0.0, 0))[0] <= adesso:
+                return modello, True
+        return min(MODELLI_LIVE, key=lambda m: esauriti[m][0]), False
+
+    def _scegli_modello(self) -> None:
+        """Prima di ogni connessione: con quale modello, e se e' un cambio.
+
+        Un cambio di modello riparte da una sessione nuova: l'handle della
+        ripresa e' di una sessione dell'altro modello. Il filo non si perde
+        del tutto: le ultime battute del diario sono nel prompt di ogni
+        connessione. Si torna al primo appena ha di nuovo la quota, alla
+        prima riapertura, che a riposo arriva da sola.
+        """
+        prima = getattr(self, "_modello_live", LIVE_MODEL)
+        modello, _ = self._modello_libero()
+        if modello == prima:
+            return
+        self._modello_live = modello
+        self._handle_ripresa = None
+        self._riprese_fallite = 0
+        print(f"[LIVE] modello della voce: {prima} -> {modello}")
+
+    def _quota_finita_per(self, modello: str, testo: str) -> bool:
+        """Segna che `modello` ha finito la quota. True se ce n'e' un altro libero a cui passare subito."""
+        if getattr(self, "_live_esauriti", None) is None:
+            self._live_esauriti = {}
+        _, volte = self._live_esauriti.get(modello, (0.0, 0))
+        volte += 1
+        pausa = min(PAUSA_QUOTA_LIVE_S * 2 ** (volte - 1), PAUSA_QUOTA_LIVE_MASSIMA_S)
+        if "perday" in testo.lower():
+            # La quota del giorno torna a mezzanotte del Pacifico, non fra cinque minuti.
+            from actions.riassunto import _rinnovo_quota
+
+            rinnovo = _rinnovo_quota()
+            if rinnovo is not None:
+                from datetime import datetime
+
+                pausa = max(pausa, (rinnovo - datetime.now().astimezone()).total_seconds())
+        self._live_esauriti[modello] = (time.monotonic() + pausa, volte)
+        print(f"[LIVE] {modello}: quota finita ({volte}a volta di fila), lo riprovo fra {pausa / 60:.0f} min")
+        prossimo, libero = self._modello_libero()
+        return libero and prossimo != modello
+
+    async def _riprendi_la_domanda(self) -> None:
+        """Dopo un cambio di modello: se l'ultima cosa detta e' dell'utente, la si fa rispondere.
+
+        La quota finita si scopre tardi: il server tace ~43 s dopo la domanda
+        e poi chiude. La domanda e' nel diario, e quindi nelle ultime battute
+        del prompt, ma il modello nuovo non parla da se'.
+        """
+        try:
+            ultime = diario().recenti(1)
+        except Exception as e:  # noqa: BLE001 — senza diario resta la riga nell'HUD
+            print(f"[LIVE] ⚠️  diario non disponibile dopo il cambio: {e}")
+            return
+        if not ultime or ultime[-1]["chi"] != "utente":
+            return
+        try:
+            from datetime import datetime
+
+            eta = (datetime.now() - datetime.fromisoformat(ultime[-1]["quando"][:19])).total_seconds()
+        except ValueError:
+            return
+        if eta > DOMANDA_DA_RIPRENDERE_S:
+            return              # una domanda vecchia non e' quella rimasta in sospeso
+        await self._manda_al_modello(
+            "[CAMBIO DI MODELLO] La connessione di prima si e' chiusa perche' il modello aveva finito la quota, "
+            "prima che rispondessi. L'ultima cosa che l'utente ti ha detto e': "
+            f"«{ultime[-1]['testo'][:300]}». Rispondigli adesso, senza parlare del cambio.",
+            "cambio-modello")
+
     async def run(self) -> None:
         """La vita di V.O.I.D. nel suo ciclo: prima quello che dura quanto il programma, poi le connessioni."""
         self._loop = asyncio.get_running_loop()
@@ -4808,9 +4934,12 @@ class VoidLive:
         tentativi = 0
         while True:
             tentativi += 1
+            # Prima di guardare l'handle: un cambio di modello lo butta.
+            self._scegli_modello()
             usava_handle = self._handle_ripresa is not None
             self._go_away = False
             self._connessa_da = None
+            self._fine_per_quota = False
             dopo = "aspetta"
             try:
                 await self._una_connessione(tentativi, usava_handle, silenziosa)
@@ -4825,6 +4954,10 @@ class VoidLive:
             finally:
                 self.session = None
                 self._chiudi_connessione()
+            durata = None if self._connessa_da is None else time.monotonic() - self._connessa_da
+            if not self._fine_per_quota and durata is not None and durata >= QUOTA_LIVE_DI_NUOVO_S:
+                # Ha retto un minuto senza finire la quota: ce l'ha di nuovo.
+                getattr(self, "_live_esauriti", {}).pop(getattr(self, "_modello_live", LIVE_MODEL), None)
             if dopo == "spento":
                 return
             if dopo == "fermo":
@@ -4832,9 +4965,8 @@ class VoidLive:
                 # V.O.I.D. non si ricollega piu', e l'HUD non deve dire «di' ok void».
                 self.ui.set_state("SLEEPING")
                 return
-            if dopo == "subito":
+            if dopo in ("subito", "cambio"):
                 continue
-            durata = None if self._connessa_da is None else time.monotonic() - self._connessa_da
             attesa = self._attesa_prima_di_riconnettersi(durata, usava_handle)
             # Una fine normale si riapre subito e l'utente non se ne deve
             # accorgere: niente DORMIENTE lampeggiante ogni tre minuti.
@@ -4858,11 +4990,15 @@ class VoidLive:
         configurazione = await asyncio.to_thread(self._configurazione_live)
         # Un client nuovo a ogni connessione: niente stato HTTP rimasto da quella prima.
         client = genai.Client(api_key=chiave_gemini())
-        async with client.aio.live.connect(model=LIVE_MODEL, config=configurazione) as sessione:
+        modello = getattr(self, "_modello_live", LIVE_MODEL)
+        async with client.aio.live.connect(model=modello, config=configurazione) as sessione:
             self.session = sessione
             self._connessa_da = time.monotonic()
             self._apri_connessione(usava_handle, silenziosa)
-            print(f"[LIVE] connesso{' (sessione ripresa)' if usava_handle else ''}")
+            print(f"[LIVE] connesso a {modello}{' (sessione ripresa)' if usava_handle else ''}")
+            if getattr(self, "_riprendi_dopo_il_cambio", False):
+                self._riprendi_dopo_il_cambio = False
+                in_sottofondo(self._riprendi_la_domanda(), "cambio-modello")
             await self._stato_alla_dashboard("active")
             async with asyncio.TaskGroup() as gruppo:
                 for lavoro in self._lavori_della_connessione(sessione):
@@ -4902,8 +5038,8 @@ class VoidLive:
 
     async def _dopo_un_errore(self, e: BaseException) -> str:
         """Dopo una connessione finita con un'eccezione: "spento" (si sta uscendo), "fermo" (riprovare
-        non serve), "subito" (si riprova senza aspettare) o "aspetta" (quanto dice
-        _attesa_prima_di_riconnettersi)."""
+        non serve), "subito" (si riprova senza aspettare), "cambio" (quota finita: subito, col
+        modello dopo della catena) o "aspetta" (quanto dice _attesa_prima_di_riconnettersi)."""
         if self._spegnendo:
             # Non e' un guasto: la sessione l'abbiamo chiusa noi
             # (spegni_ordinato). Chiuderla fa arrivare qui la fine normale
@@ -4923,8 +5059,22 @@ class VoidLive:
             print(f"[VOID] Errore della connessione ({type(e).__name__}): {testo}")
             traceback.print_exception(e)
         if _quota_finita(testo):
-            self.ui.write_log("SYS: Gemini ha finito la quota di questo minuto: "
-                              "riprendo da solo appena la rinnova.")
+            self._fine_per_quota = True
+            finito = getattr(self, "_modello_live", LIVE_MODEL)
+            if self._quota_finita_per(finito, testo):
+                # Un altro modello della catena ha la quota: ci si passa
+                # subito, invece di restare muti finche' questa torna.
+                prossimo, _ = self._modello_libero()
+                self.ui.write_log(f"SYS: {NOMI_MODELLI_LIVE.get(finito, finito)} ha finito la quota: "
+                                  f"continuo con {NOMI_MODELLI_LIVE.get(prossimo, prossimo)}.")
+                self._riprendi_dopo_il_cambio = True
+                return "cambio"
+            self.ui.write_log("SYS: Gemini ha finito la quota su tutti i modelli della voce: "
+                              "riprendo da solo appena torna.")
+            # Come per la rete: riprovare ogni 3 s consuma la quota delle
+            # connessioni, che finisce anche lei.
+            self._conn_backoff = min(2 * getattr(self, "_conn_backoff", 3), 60)
+            return "aspetta"
         if _chiave_rifiutata(testo):
             await self._chiedi_chiave_nuova()
             return "subito"

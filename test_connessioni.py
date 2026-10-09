@@ -469,5 +469,141 @@ check("un comando vuoto si salta", all(t for t, _ in concessi), str(concessi))
 check("senza connessione si aspetta quanto detto, e poi no", vuota is False and 0.15 < dura < 1.0, f"({dura:.2f} s)")
 check("con la connessione si', subito", piena is True)
 
+# ══════════════════════════════════════════════════════════════════════
+print("--- 9. la catena dei modelli della voce ---")
+# ══════════════════════════════════════════════════════════════════════
+PRIMO, SECONDO, TERZO = M.MODELLI_LIVE
+QUOTA = "1011 None. You exceeded your current quota, please check your plan and billing details."
+
+
+def quota_dopo(dopo: float = 0.05, handle: str | None = None) -> Callable[..., Any]:
+    """Una connessione che si apre e poi la chiude il server: quota finita."""
+
+    async def lavoro(v: Any, _s: Any) -> None:
+        if handle:
+            v._handle_ripresa = handle
+        await asyncio.sleep(dopo)
+        raise ConnectionError(QUOTA)
+
+    return lavoro
+
+
+def modelli() -> list[str]:
+    return [m for m, _ in _Client.aperte]
+
+
+v, _ = recita([quota_dopo(handle="h1"), finita_normalmente(0.2)])
+check("finita la quota del primo, la connessione dopo va al secondo", modelli()[:2] == [PRIMO, SECONDO], str(modelli()))
+check("  subito, senza attesa", v.attese[:1] == [0.0] and len(v.attese) == 1, str(v.attese))
+check("  da una sessione nuova: l'handle era del primo", v.aperture[1][0] is False, str(v.aperture))
+check("  e l'HUD lo dice", "SYS: Gemini 3.8 ha finito la quota: continuo con Gemini 3.1." in v.ui.righe,
+      str(v.ui.righe))
+check("  e resta sul secondo", modelli()[2] == SECONDO and v._modello_live == SECONDO)
+
+v, _ = recita([ConnectionError(QUOTA), ConnectionError(QUOTA), finita_normalmente(0.2)])
+check("anche quando la quota finisce già all'apertura, si scende di uno alla volta",
+      modelli()[:3] == [PRIMO, SECONDO, TERZO], str(modelli()))
+
+v, _ = recita([ConnectionError(QUOTA)] * 4)
+check("finita su tutti, non si gira a vuoto: si aspetta, e sempre di più",
+      modelli()[:3] == [PRIMO, SECONDO, TERZO] and v.attese[:2] == [6, 12], f"{modelli()} {v.attese}")
+check("  e l'HUD dice che è finita dappertutto", any("su tutti i modelli della voce" in r for r in v.ui.righe))
+check("  riprovando quello che la ritrova prima", modelli()[3] == PRIMO, str(modelli()))
+
+
+def sul_secondo_col_primo_tornato(v: Any) -> None:
+    v._modello_live, v._handle_ripresa = SECONDO, "h-secondo"
+    v._live_esauriti = {PRIMO: (M.time.monotonic() - 1, 1)}
+
+
+v, _ = recita([finita_normalmente(0.2)], prepara=sul_secondo_col_primo_tornato)
+check("scaduta la pausa, alla prima riapertura si torna al primo", modelli()[0] == PRIMO, str(modelli()))
+check("  da una sessione nuova", v.aperture[0][0] is False and v._modello_live == PRIMO, str(v.aperture))
+
+
+def sul_secondo_col_primo_in_pausa(v: Any) -> None:
+    v._modello_live, v._handle_ripresa = SECONDO, "h-secondo"
+    v._live_esauriti = {PRIMO: (M.time.monotonic() + 60, 1)}
+
+
+v, _ = recita([finita_normalmente(0.2)], prepara=sul_secondo_col_primo_in_pausa)
+check("finché il primo è in pausa si resta sul secondo, riprendendo la sua sessione",
+      modelli()[0] == SECONDO and v.aperture[0][0] is True, f"{modelli()} {v.aperture}")
+
+w = nuovo_void()
+w._live_esauriti = {}
+w._quota_finita_per(PRIMO, QUOTA)
+prima = w._live_esauriti[PRIMO][0] - M.time.monotonic()
+w._quota_finita_per(PRIMO, QUOTA)
+seconda = w._live_esauriti[PRIMO][0] - M.time.monotonic()
+check("la pausa raddoppia a ogni volta di fila", 290 < prima <= 300 and 590 < seconda <= 600, f"{prima:.0f} {seconda:.0f}")
+for _ in range(10):
+    w._quota_finita_per(PRIMO, QUOTA)
+resta = w._live_esauriti[PRIMO][0] - M.time.monotonic()
+check("  fino al tetto", resta <= M.PAUSA_QUOTA_LIVE_MASSIMA_S + 0.01, f"({resta:.3f} s)")
+
+_tetto_vero = M.QUOTA_LIVE_DI_NUOVO_S
+M.QUOTA_LIVE_DI_NUOVO_S = 0.1
+
+
+def primo_appena_tornato(v: Any) -> None:
+    v._live_esauriti = {PRIMO: (M.time.monotonic() - 1, 3), SECONDO: (M.time.monotonic() + 60, 1)}
+
+
+v, _ = recita([finita_normalmente(0.2)], prepara=primo_appena_tornato)
+check("una connessione che regge riazzera le volte del suo modello, non degli altri",
+      PRIMO not in v._live_esauriti and SECONDO in v._live_esauriti, str(v._live_esauriti))
+v, _ = recita([quota_dopo(0.2)], prepara=primo_appena_tornato)
+check("  ma non se è finita con la quota", v._live_esauriti.get(PRIMO, (0, 0))[1] == 4, str(v._live_esauriti))
+M.QUOTA_LIVE_DI_NUOVO_S = _tetto_vero
+
+# La domanda rimasta in sospeso: il modello nuovo la riceve, se e' recente e dell'utente.
+mandati: list[str] = []
+
+
+def registra_i_mandati(v: Any) -> None:
+    async def manda(testo: str, cosa: str, attesa_s: float = 20.0) -> bool:
+        mandati.append(testo)
+        return True
+
+    v._manda_al_modello = manda
+
+
+_diario._diario.annota("utente", "che ore sono a Tokyo?")
+v, _ = recita([quota_dopo(), finita_normalmente(0.3)], prepara=registra_i_mandati)
+check("dopo il cambio, il modello nuovo riceve la domanda rimasta senza risposta",
+      len(mandati) == 1 and "che ore sono a Tokyo?" in mandati[0] and "[CAMBIO DI MODELLO]" in mandati[0], str(mandati))
+mandati.clear()
+_diario._diario.annota("void", "A Tokyo sono le 19, signore.")
+recita([quota_dopo(), finita_normalmente(0.3)], prepara=registra_i_mandati)
+check("  ma non se V.O.I.D. le aveva già risposto", not mandati, str(mandati))
+with _diario._diario._lock:
+    _diario._diario._conn.execute("INSERT INTO scambi (quando, sessione, chi, testo) VALUES (?, ?, ?, ?)",
+                                  ("2026-01-01T10:00:00", "vecchia", "utente", "una domanda di gennaio"))
+    _diario._diario._conn.commit()
+recita([quota_dopo(), finita_normalmente(0.3)], prepara=registra_i_mandati)
+check("  né se la domanda è vecchia", not mandati, str(mandati))
+recita([finita_normalmente(0.1), finita_normalmente(0.3)], prepara=registra_i_mandati)
+check("  e una riapertura normale non manda niente", not mandati, str(mandati))
+
+
+class _PonteVuoto:
+    declarations: list = []
+
+
+def configurazione_di(modello: str) -> Any:
+    finto: Any = M.VoidLive.__new__(M.VoidLive)
+    finto._memory_bridge, finto._vocab_cache, finto._handle_ripresa = _PonteVuoto(), "", None
+    finto._modello_live = modello
+    return M.VoidLive._configurazione_live(finto)
+
+
+esteso = configurazione_di(TERZO).thinking_config
+check("il modello a ragionamento esteso si collega col livello basso (senza, rifiuta la connessione)",
+      esteso is not None and esteso.thinking_level == M.types.ThinkingLevel.LOW, str(esteso))
+check("  gli altri senza", configurazione_di(PRIMO).thinking_config is None
+      and configurazione_di(SECONDO).thinking_config is None)
+check("ogni modello della catena ha un nome per l'HUD", all(m in M.NOMI_MODELLI_LIVE for m in M.MODELLI_LIVE))
+
 print(f"\n{ok} superati, {fail} falliti")
 raise SystemExit(1 if fail else 0)

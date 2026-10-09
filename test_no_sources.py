@@ -157,9 +157,13 @@ import re  # noqa: E402
 # gemini-3-flash-preview ha fatto davvero i riassunti di prova.
 # gemini-3.8-live (la voce, dal 2026-09-23) e' nell'elenco dei modelli
 # Live della chiave, verificato quel giorno.
+# Il 2026-10-09, nell'elenco dei modelli della chiave e provati davvero: la catena
+# della voce (gemini-3.1-flash-live-preview e gemini-3.8-live-extended-thinking,
+# tests/verifica_live_modelli.py).
 ESISTENTI = {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.1-flash-lite",
              "gemini-3.8-live", "gemini-3.1-pro-preview",
-             "gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.5-flash"}
+             "gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.5-flash",
+             "gemini-3.1-flash-live-preview", "gemini-3.8-live-extended-thinking"}
 usati = set()
 for root, dirs, files in os.walk("."):
     dirs[:] = [d for d in dirs if d not in (".venv", "venv", "__pycache__", ".git")]
