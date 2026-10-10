@@ -109,6 +109,7 @@ from core import lezioni, ripasso, stato_collegamenti
 from core.background import in_sottofondo
 from core.console import assicura_utf8
 from core.diario import diario
+from core.segnali import Segnale, a_dormire, ti_sento
 from core.ascolto_continuo import SentinellaVoce, rms
 from core.wake_word import WakeWordDetector, WakeWordUnavailable
 from core.mic_preprocess import ATTESA_DOPO_RICHIAMO_S, AutoGain, PreRoll, inizio_comando
@@ -231,6 +232,9 @@ QUOTA_LIVE_DI_NUOVO_S = 60.0
 CANALI = 1
 HZ_MICROFONO = 16000
 HZ_VOCE = 24000
+# «Ti sento» e «torno a dormire» (core/segnali.py), pronti alla frequenza della voce.
+SEGNALE_TI_SENTO = ti_sento(HZ_VOCE)
+SEGNALE_A_DORMIRE = a_dormire(HZ_VOCE)
 # Quanto audio si raccoglie prima di mandarlo. E' latenza pura: finche'
 # il blocco non e' pieno, quello che hai detto non e' ancora partito.
 # 512 campioni a 16 kHz sono 32 millisecondi invece di 64.
@@ -3889,6 +3893,33 @@ class VoidLive:
             self.ui.wake_ack()
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
+            # Dopo il recupero, non subito: per decidere da dove comincia il
+            # comando si guarda se dopo "void" c'e' una pausa (inizio_comando),
+            # e con le casse invece della cuffia il microfono sentirebbe il
+            # segnale proprio li', dove deve esserci silenzio.
+            self._segnala(SEGNALE_TI_SENTO, max(0.0, self._recupero_fino - time.monotonic()))
+
+    def _segnala(self, segnale: Segnale, fra_s: float = 0.0) -> None:
+        """Un segnale alle casse del PC, se si puo' sentire senza disturbare. Dal ciclo asyncio.
+
+        Mai sopra la voce, ne' dietro una frase gia' in coda, dove arriverebbe
+        fuori tempo.
+        """
+        # Senza un'uscita aperta (una cuffia staccata, che si sta riaprendo)
+        # il segnale resterebbe in coda e suonerebbe dopo, fuori tempo; e
+        # intanto V.O.I.D. sembrerebbe occupato a parlare (_libero).
+        if not self._uscita_aperta:
+            return
+        if fra_s > 0:
+            asyncio.get_running_loop().call_later(fra_s, self._segnala, segnale)
+            return
+        if self.ui.muted:
+            return
+        with self._lucchetto_parla:
+            if self._sta_parlando:
+                return
+        if self.coda_voce.empty():
+            self.coda_voce.put_nowait(segnale)
 
     def _svegliato_dal_telefono(self) -> None:
         """Il tasto SVEGLIA della dashboard: la finestra d'ascolto si apre come dopo «ok void».
@@ -3935,8 +3966,8 @@ class VoidLive:
             loop.call_soon_threadsafe(self._enqueue_audio, pacchetto_audio(pcm))
         print(f"[VOID] 👂 Recuperati {len(blocchi) - da} blocchi dal richiamo")
 
-    def _disarm(self) -> None:
-        """Torna dormiente: da qui in poi il microfono non passa piu'.
+    def _disarm(self) -> bool:
+        """Torna dormiente: da qui in poi il microfono non passa piu'. Vero se era in ascolto.
 
         Pretendere di essere ancora armati era sbagliato: chi chiude la
         finestra la chiama proprio quando il tempo e' appena scaduto, e
@@ -3945,9 +3976,9 @@ class VoidLive:
         il riconoscitore non veniva mai ripulito.
         """
         if self._wake is None or self._umano:
-            return                 # senza richiamo l'ascolto e' sempre aperto
+            return False           # senza richiamo l'ascolto e' sempre aperto
         if not self._armed_until and not self._scambio_aperto:
-            return                 # gia' dormiente: non c'e' niente da chiudere
+            return False           # gia' dormiente: non c'e' niente da chiudere
         self._armed_until = 0.0
         self._scambio_aperto = False
         self._recupero_fino = 0.0
@@ -3957,6 +3988,7 @@ class VoidLive:
         print("[VOID] 💤 Dormiente — di' \"ok void\" per parlare")
         if not self.ui.muted:
             self.ui.set_state("DORMANT")
+        return True
 
     # Per quanto la finestra non scade, e perche' (vedi _tieni_aperto). Sono
     # tetti, non attese: di solito finiscono prima, al turn_complete.
@@ -3990,8 +4022,9 @@ class VoidLive:
                 continue
             if time.monotonic() < self._attesa_fino:
                 continue
-            if self._armed_until and not self._is_armed():
-                self._disarm()
+            if self._armed_until and not self._is_armed() and self._disarm():
+                # Da qui serve di nuovo il nome: chi non guarda l'HUD lo sente.
+                self._segnala(SEGNALE_A_DORMIRE)
 
     def _avvisa_se_gemini_tace(self) -> None:
         """L'utente ha finito di parlare e da Gemini non arriva niente: lo si dice."""
@@ -4068,6 +4101,11 @@ class VoidLive:
             self._mentre_void_parla(pcm, adesso)
         elif pcm:
             self._blocco_ascoltato(pcm, adesso)
+
+    # Vero finche' _riproduci tiene aperta l'uscita audio: i segnali (_segnala)
+    # partono solo allora. Di classe, perche' le prove costruiscono VoidLive
+    # senza __init__.
+    _uscita_aperta = False
 
     def _mentre_void_parla(self, pcm: bytes, adesso: float) -> None:
         # Mentre V.O.I.D. parla il microfono sente soprattutto V.O.I.D.:
@@ -4404,12 +4442,18 @@ class VoidLive:
         # blocco non perdona il minimo ritardo e si sentirebbe crepitare).
         scheda = sd.RawOutputStream(**formato_scheda(HZ_VOCE), latency=LATENZA_USCITA_S)
         scheda.start()
+        self._uscita_aperta = True
         try:
             while True:
                 pezzo = await self._prossimo_pezzo()
-                if pezzo is not None and not await self._suona(scheda, pezzo):
+                if isinstance(pezzo, Segnale):
+                    # Non e' la voce: niente SPEAKING, niente massa, niente chiamata.
+                    if not await self._suona_segnale(scheda, pezzo):
+                        return True
+                elif pezzo is not None and not await self._suona(scheda, pezzo):
                     return True     # l'esecutore si sta chiudendo: si esce
         finally:
+            self._uscita_aperta = False
             self.imposta_parla(False)
             self.ui.silence_voice()
             # Su una scheda gia' rotta anche chiudere puo' fallire: non deve
@@ -4445,6 +4489,14 @@ class VoidLive:
             # risposta puo' arrivare, o il sì cadrebbe a finestra chiusa.
             self._tieni_aperto(conferma.ATTESA_RISPOSTA_S)
 
+    async def _suona_segnale(self, scheda: Any, segnale: Segnale) -> bool:
+        """Un segnale (core/segnali.py) alle casse del PC, e basta. Falso se l'esecutore si sta chiudendo."""
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._uscita_audio, scheda.write, segnale)
+        except (RuntimeError, asyncio.CancelledError):
+            return False
+        return True
+
     async def _suona(self, scheda: Any, pezzo: bytes) -> bool:
         """Un blocco alla scheda. Falso se l'esecutore si sta chiudendo."""
         self.imposta_parla(True)
@@ -4466,6 +4518,14 @@ class VoidLive:
         di sentire la voce, a ogni accensione.
         """
         if not self.session:
+            return
+        if not await asyncio.to_thread(_e_da_salutare, datetime.now()):
+            # Riacceso dopo poco: il saluto l'hai gia' sentito. Basta un
+            # segnale che dica "sono acceso, chiamami" (dormiente, come dopo
+            # una risposta), senza un giro di Gemini e un pezzo di quota.
+            print("[VOID] Riacceso dopo poco: niente saluto")
+            self.ui.write_log("SYS: Riacceso dopo poco: niente saluto.")
+            self._segnala(SEGNALE_A_DORMIRE)
             return
         # La lingua salvata, e in mancanza l'italiano: senza indicazione il
         # modello saluta in inglese, che e' uno dei modi in cui il saluto
@@ -5221,6 +5281,31 @@ def _vita_di_void(ui: VoidUI, acceso: list[VoidLive]) -> None:
         asyncio.run(void.run())
     except KeyboardInterrupt:
         print("\n[VOID] Interrotto da tastiera: chiudo")
+
+
+# Dopo quanto silenzio V.O.I.D. riacceso saluta di nuovo con l'ora. In un mese
+# ha salutato 166 volte, fino a 23 in un giorno (il 2026-09-19), e il
+# 2026-10-07 due volte a un minuto di distanza: lo si riaccende spesso, anche
+# mentre ci si lavora. Il saluto resta per la prima accensione del giorno e
+# per chi torna dopo ore.
+PAUSA_PER_SALUTARE_S = 3 * 3600
+
+
+def _e_da_salutare(adesso: datetime) -> bool:
+    """Vero se l'ultima battuta del diario e' di un altro giorno o di piu' di PAUSA_PER_SALUTARE_S fa.
+
+    Il diario tiene anche i saluti, quindi conta pure l'ultima accensione.
+    Senza diario, o con una data che non torna, si saluta: meglio un
+    saluto di troppo che un'accensione muta.
+    """
+    ultime = diario().recenti(1)
+    if not ultime:
+        return True
+    try:
+        ultima = datetime.fromisoformat(str(ultime[0]["quando"]))
+    except (KeyError, TypeError, ValueError):
+        return True
+    return ultima.date() != adesso.date() or not 0 <= (adesso - ultima).total_seconds() < PAUSA_PER_SALUTARE_S
 
 
 def _lingua_salvata() -> str:
