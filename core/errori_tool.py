@@ -80,10 +80,10 @@ _SOLO_LETTURA = frozenset({
     "conversazioni", "classeviva", "system_status", "get_detailed_diagnostics",
     "diagnose_slowdown", "leggi_appunti", "allegati", "itch", "trova_file",
     "orario",
+    # Dal 2026-10-10 legge le previsioni invece di aprire una scheda del browser.
+    "weather_report",
 })
 # Chi fa tante cose, di cui alcune solo leggere: si guarda l'azione.
-# (weather_report non c'e': apre una scheda del browser, e ripetuto ne
-# aprirebbe due.)
 _AZIONI_DI_LETTURA = {
     "gmail": frozenset({"inbox", "unread", "search", "count", "labels", "read"}),
     "calendar": frozenset({"list", "search", "calendars"}),

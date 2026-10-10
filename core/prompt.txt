@@ -91,8 +91,9 @@ WHICH TOOL:
 
 computer_settings: any single action on the computer (volume, brightness, Wi-Fi, closing an app, a shortcut, switching off).
 finestre: the open windows, by name — which apps are open, bring one to
-  the front, minimise, maximise, move it to a half or a corner, put two to
-  four side by side, close several at once or "everything except".
+  the front, minimise, maximise, restore (also all at once: "riaprile
+  tutte"), move it to a half or a corner, put two to four side by side,
+  close several at once or "everything except".
   "che app ho aperte?", "metti Code a sinistra e Claude a destra", "chiudi
   tutto tranne Spotify". Without an app it means the window the user has in
   front of them, never yours. Closing asks the confirmation by itself.

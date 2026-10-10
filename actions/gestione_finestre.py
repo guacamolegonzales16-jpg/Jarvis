@@ -47,6 +47,20 @@ non deve fermare lo strumento. Poi si guarda se la finestra ci e' arrivata
 davvero, e se no lo si dice: un programma aperto come amministratore non
 si lascia toccare, e qualcuno non si stringe oltre una misura.
 
+RIMETTERE
+SW_RESTORE su una finestra ridotta a icona la rimette com'era prima, e se
+era ingrandita torna ingrandita: solo un secondo SW_RESTORE la fa normale.
+Misurato su questo PC il 2026-10-10. Quindi una ridotta e' rimessa quando
+non e' piu' ridotta, anche se e' ingrandita; e per spostarne una ridotta
+che era ingrandita servono due passi.
+«Riaprile tutte» (restore con all) rimette le finestre che V.O.I.D. ha
+ridotto a icona, non anche quelle che l'utente teneva ridotte da se':
+il 2026-10-09 l'utente ha fatto ridurre tutto, poi ha chiesto «riaprile
+tutte», e lo strumento non sapeva farlo. Le rimette dalla meno in vista,
+cosi' quella che era davanti torna davanti. Se V.O.I.D. non ne ha ridotta
+nessuna (e' stato riacceso, o le ha ridotte l'utente), «tutte» sono tutte
+quelle ridotte.
+
 CHIUDERE
 Non si disfa: core/azioni_irreversibili.py chiede un si' a voce con
 l'elenco delle app, e il si' vale per quelle finestre (`piano_chiusura`,
@@ -121,6 +135,11 @@ _SEPARATORI = re.compile(r"\s[-—–|]\s")
 Rett = tuple[int, int, int, int]      # sinistra, alto, destra, basso
 
 _DESCRIZIONI: dict[str, str] = {}
+
+# Le finestre che V.O.I.D. ha ridotto a icona, dalla piu' in vista quando le
+# ha ridotte, con quelle dell'ultima volta in testa. Per «riaprile tutte»;
+# vale finche' V.O.I.D. e' acceso, e conta solo chi e' ancora ridotta.
+_ridotte_da_me: list[int] = []
 
 # Un'istanza privata di user32/dwmapi, come in app_closer: le firme dichiarate
 # qui non devono cambiare quelle usate dal resto del progetto.
@@ -467,10 +486,15 @@ def riduci(p: dict[str, Any]) -> str:
     gia = [app for app, sue in gruppi if all(f.ridotta for f in sue)]
     gruppi = [(app, sue) for app, sue in gruppi if app not in gia]
     da_ridurre = [f for _, sue in gruppi for f in sue if not f.ridotta]
+    # Per «riaprile tutte»: l'ordine in cui si vedono, non quello dei nomi detti.
+    in_vista = {f.hwnd: i for i, f in enumerate(_app_finestre())}
+    da_ridurre.sort(key=lambda f: in_vista.get(f.hwnd, len(in_vista)))
     for f in da_ridurre:
         _mostra(f.hwnd, _SW_MINIMIZE)
     _aspetta(lambda: all(_ridotta(f.hwnd) for f in da_ridurre))
     restie = {f.hwnd for f in da_ridurre if not _ridotta(f.hwnd)}
+    nuove = [f.hwnd for f in da_ridurre if f.hwnd not in restie]
+    _ridotte_da_me[:] = nuove + [h for h in _ridotte_da_me if h not in nuove]
     ridotte = [app for app, sue in gruppi if not any(f.hwnd in restie for f in sue)]
     no = [app for app, sue in gruppi if any(f.hwnd in restie for f in sue)]
     frasi = []
@@ -500,17 +524,66 @@ def ingrandisci(p: dict[str, Any]) -> str:
     return f"Ho ingrandito {app}."
 
 
+def _rimessa(hwnd: int, era_ridotta: bool) -> bool:
+    """Una ridotta e' rimessa quando non e' piu' ridotta, anche se torna ingrandita; un'ingrandita quando non lo e' piu'."""
+    return not _ridotta(hwnd) if era_ridotta else not _ingrandita(hwnd)
+
+
+def _rimetti_tutte(p: dict[str, Any]) -> str:
+    """«Riaprile tutte»: le finestre ridotte da V.O.I.D., o tutte le ridotte se non ne ha ridotta nessuna."""
+    tenute = _tenute(_nomi(p.get("except")))
+    ridotte = [f for f in _app_finestre() if f.ridotta and f.hwnd not in tenute]
+    if not ridotte:
+        return ("Non c'è niente ridotto a icona da rimettere, a parte quello che mi hai detto di lasciare."
+                if tenute else "Non c'è niente ridotto a icona da rimettere.")
+    ordine = {h: i for i, h in enumerate(_ridotte_da_me)}
+    scelte = sorted((f for f in ridotte if f.hwnd in ordine), key=lambda f: ordine[f.hwnd])
+    altre = [f for f in ridotte if f.hwnd not in ordine]
+    if not scelte:
+        scelte, altre = ridotte, []
+    # Dalla meno in vista: ogni finestra rimessa finisce sopra quelle di prima.
+    for f in reversed(scelte):
+        _mostra(f.hwnd, _SW_RESTORE)
+        _aspetta(lambda f=f: not _ridotta(f.hwnd))
+    restie = {f.hwnd for f in scelte if _ridotta(f.hwnd)}
+    davanti = next((f for f in scelte if f.hwnd not in restie), None)
+    if davanti is not None:
+        _porta_davanti(davanti.hwnd)
+    rimesse_ora = {f.hwnd for f in scelte} - restie
+    _ridotte_da_me[:] = [h for h in _ridotte_da_me if h not in rimesse_ora]
+    gruppi = _gruppi(scelte)
+    rimesse = [app for app, sue in gruppi if not any(f.hwnd in restie for f in sue)]
+    no = [app for app, sue in gruppi if any(f.hwnd in restie for f in sue)]
+    frasi = []
+    if rimesse:
+        frasi.append(f"Ho rimesso {_elenca(rimesse)} com'{'erano' if len(rimesse) > 1 else 'era'}.")
+    if no:
+        frasi.append(f"{_elenca(no)} non si è lasciata rimettere: forse è aperta come amministratore.")
+    if altre:
+        lasciate = [app for app, _ in _gruppi(altre)]
+        if len(lasciate) == 1:
+            frasi.append(f"{lasciate[0]} resta ridotta a icona: non l'avevo ridotta io. Se vuoi rimetto anche quella.")
+        else:
+            frasi.append(f"{_elenca(lasciate)} restano ridotte a icona: non le avevo ridotte io. Se vuoi rimetto "
+                         f"anche quelle.")
+    return " ".join(frasi)
+
+
 def ripristina(p: dict[str, Any]) -> str:
-    """Rimette com'era una finestra ridotta a icona o ingrandita."""
+    """Rimette com'era una finestra ridotta a icona o ingrandita; con all, quelle ridotte."""
+    if _vero(p.get("all")):
+        return _rimetti_tutte(p)
     trovate, mancano, perche = _bersagli(p)
     if perche or not trovate:
         return perche or _non_aperte(mancano)
-    da_rimettere = [f for _, sue in trovate for f in sue if _ridotta(f.hwnd) or _ingrandita(f.hwnd)]
-    for f in da_rimettere:
+    da_rimettere = [(f, _ridotta(f.hwnd)) for _, sue in trovate for f in sue if _ridotta(f.hwnd) or _ingrandita(f.hwnd)]
+    for f, _ in da_rimettere:
         _mostra(f.hwnd, _SW_RESTORE)
-    _aspetta(lambda: not any(_ridotta(f.hwnd) or _ingrandita(f.hwnd) for f in da_rimettere))
+    _aspetta(lambda: all(_rimessa(f.hwnd, era) for f, era in da_rimettere))
     _porta_davanti(trovate[0][1][0].hwnd)
-    restie = {f.hwnd for f in da_rimettere if _ridotta(f.hwnd) or _ingrandita(f.hwnd)}
+    restie = {f.hwnd for f, era in da_rimettere if not _rimessa(f.hwnd, era)}
+    rimesse = {f.hwnd for f, _ in da_rimettere} - restie
+    _ridotte_da_me[:] = [h for h in _ridotte_da_me if h not in rimesse]
     app = _elenca([a for a, _ in trovate])
     if not da_rimettere:
         return (f"{app} non era né ridotta a icona né ingrandita: l'ho portata davanti. "
@@ -536,10 +609,14 @@ def _vicino(uno: Rett, altro: Rett) -> bool:
 def _metti(hwnd: int, posizione: str, area: Rett | None = None) -> bool:
     """Mette la finestra in una meta' o in un angolo. Vero se ci e' arrivata."""
     with _pixel_veri():
-        if _ridotta(hwnd) or _ingrandita(hwnd):
-            # Una finestra ingrandita non si sposta: prima torna normale.
+        # Una finestra ingrandita non si sposta: prima torna normale. Una
+        # ridotta che era ingrandita torna ingrandita, e serve un passo in piu'.
+        if _ridotta(hwnd):
             _mostra(hwnd, _SW_RESTORE)
-            _aspetta(lambda: not _ridotta(hwnd) and not _ingrandita(hwnd))
+            _aspetta(lambda: not _ridotta(hwnd))
+        if _ingrandita(hwnd):
+            _mostra(hwnd, _SW_RESTORE)
+            _aspetta(lambda: not _ingrandita(hwnd))
         voluto = _meta(area or _area_di_lavoro(hwnd), posizione)
         fuori, dentro = _rettangolo(hwnd), _visibile(hwnd)
         bordi = (dentro[0] - fuori[0], dentro[1] - fuori[1], fuori[2] - dentro[2], fuori[3] - dentro[3])

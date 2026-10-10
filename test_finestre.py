@@ -86,6 +86,7 @@ class Win:
                  chiede_salvare: bool = False, rifiuta: bool = False, larghezza_minima: int = 0) -> None:
         self.hwnd, self.processo, self.titolo, self.descrizione, self.classe = hwnd, processo, titolo, descrizione, classe
         self.in_barra, self.sempre_davanti, self.ridotta, self.ingrandita = in_barra, sempre_davanti, ridotta, False
+        self.era_ingrandita = False
         self.chiede_salvare, self.rifiuta, self.larghezza_minima = chiede_salvare, rifiuta, larghezza_minima
         self.esterno: tuple[int, int, int, int] = (100 - BORDI[0], 100, 900 + BORDI[2], 700 + BORDI[3])
 
@@ -116,6 +117,7 @@ def mondo() -> None:
     """Le finestre di ogni prova, dall'alto in basso; V.O.I.D. e' in primo piano, sopra a tutte."""
     global S
     S = Schermo()
+    G._ridotte_da_me.clear()
     S.finestre = [
         Win(10, "code.exe", "main.py - Mark-XLVIII-main - Visual Studio Code", "Visual Studio Code"),
         Win(20, "chrome.exe", "YouTube - Google Chrome", "Google Chrome"),
@@ -157,11 +159,15 @@ def _mostra(hwnd: int, comando: int) -> None:
     if w.rifiuta:
         return
     if comando == G._SW_MINIMIZE:
-        w.ridotta = True
+        w.era_ingrandita, w.ridotta, w.ingrandita = w.ingrandita, True, False
     elif comando == G._SW_MAXIMIZE:
         w.ridotta, w.ingrandita = False, True
     elif comando == G._SW_RESTORE:
-        w.ridotta = w.ingrandita = False
+        # Come Windows, misurato: una ridotta torna com'era prima di ridurla, anche ingrandita.
+        if w.ridotta:
+            w.ridotta, w.ingrandita = False, w.era_ingrandita
+        else:
+            w.ingrandita = False
 
 
 def _posiziona(hwnd: int, r: tuple[int, int, int, int]) -> None:
@@ -420,6 +426,67 @@ check("la rimette com'era", fai(action="restore", apps=["Code"]) == "Ho rimesso 
 check("una ridotta torna su", fai(action="restore", apps=["Obsidian"]) == "Ho rimesso Obsidian com'era."
       and not S.win(60).ridotta)
 check("una già normale lo dice", fai(action="restore", apps=["Discord"]).startswith("Discord non era né ridotta"))
+mondo()
+fai(action="maximize", apps=["Code"])
+fai(action="minimize", apps=["Code"])
+risposta = fai(action="restore", apps=["Code"])
+check("ingrandita e poi ridotta: torna ingrandita, ed è rimessa com'era", risposta == "Ho rimesso Visual Studio Code "
+      "com'era." and S.win(10).ingrandita and not S.win(10).ridotta, risposta)
+mondo()
+S.win(60).ridotta, S.win(60).era_ingrandita = True, True
+risposta = fai(action="move", apps=["Obsidian"], position="left")
+check("spostarne una ridotta che era ingrandita: due passi, e arriva", risposta == "Ho messo Obsidian a sinistra."
+      and not S.win(60).ingrandita and S.win(60).visibile() == (0, 0, 1280, 1392), risposta)
+
+
+# ══════════════════════════════════════════════════════════════════════
+print("\n7b. Rimettere tutto")
+# ══════════════════════════════════════════════════════════════════════
+mondo()                                    # Obsidian l'ha ridotta l'utente
+S.win(20).ingrandita = True
+fai(action="minimize", all=True)
+S.mostrate.clear()
+risposta = fai(action="restore", all=True)
+check("rimette quelle ridotte da V.O.I.D., e lo dice", risposta == "Ho rimesso Visual Studio Code, Google Chrome, "
+      "Discord, Spotify, Blocco note e Esplora file com'erano. Obsidian resta ridotta a icona: non l'avevo ridotta "
+      "io. Se vuoi rimetto anche quella.", risposta)
+check("  tutte su", not any(S.win(h).ridotta for h in (10, 20, 21, 22, 23, 30, 40, 50, 90)))
+check("  non quella che l'utente teneva ridotta", S.win(60).ridotta and all(h != 60 for h, _ in S.mostrate))
+check("  né l'overlay di NVIDIA", all(h != 70 for h, _ in S.mostrate))
+check("  dalla meno in vista, così quella che era davanti torna davanti",
+      [h for h, _ in S.mostrate] == [90, 50, 40, 30, 23, 22, 21, 20, 10] and S.davanti == 10, str(S.mostrate))
+check("  YouTube, che era ingrandita, torna ingrandita", S.win(20).ingrandita)
+risposta = fai(action="restore", all=True)
+check("di nuovo: V.O.I.D. non ne ha più ridotte, quindi «tutte» sono tutte", risposta == "Ho rimesso Obsidian com'era."
+      and not S.win(60).ridotta, risposta)
+check("e con niente ridotto lo dice", fai(action="restore", all=True) == "Non c'è niente ridotto a icona da rimettere.")
+
+mondo()
+fai(action="minimize", all=True)
+risposta = fai(action="restore", all=True, **{"except": ["Spotify"]})
+check("tutte tranne Spotify", S.win(40).ridotta and not S.win(10).ridotta and "Spotify" not in risposta.split(".")[0],
+      risposta)
+check("  e Spotify, ridotta da V.O.I.D., si rimette dopo", fai(action="restore", all=True).startswith(
+    "Ho rimesso Spotify com'era.") and not S.win(40).ridotta)
+
+mondo()
+fai(action="minimize", apps=["Chrome"])
+fai(action="minimize", apps=["Discord"])
+risposta = fai(action="restore", all=True)
+check("ridotte in due volte, si rimettono tutte, le ultime ridotte davanti",
+      risposta.startswith("Ho rimesso Discord e Google Chrome com'erano.") and S.davanti == 30, risposta)
+
+mondo()
+fai(action="minimize", all=True)
+S.win(30).rifiuta = True
+risposta = fai(action="restore", all=True)
+check("una che non si lascia rimettere lo dice", "Discord non si è lasciata rimettere" in risposta
+      and "Discord," not in risposta, risposta)
+check("  e resta da rimettere la prossima volta", G._ridotte_da_me == [30], str(G._ridotte_da_me))
+
+mondo()
+check("rimettere tutto non chiede conferma", AI.trova("finestre", {"action": "restore", "all": True}) is None)
+check("  e non si riprova da solo", not E.ripetibile("finestre", {"action": "restore", "all": True}))
 
 
 # ══════════════════════════════════════════════════════════════════════

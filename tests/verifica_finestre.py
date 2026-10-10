@@ -133,6 +133,22 @@ try:
     risposta = G.finestre({"action": "move", "apps": ["Zqxprova Uno"], "position": "right"})
     check("da ingrandita torna normale e va a destra", not G._ingrandita(uno), risposta)
 
+    print("--- rimettere tutto ---")
+    G._ridotte_da_me.clear()
+    G.finestre({"action": "maximize", "apps": ["Zqxprova Due"]})
+    risposta = G.finestre({"action": "minimize", "apps": ["Zqxprova Uno", "Zqxprova Due", "Zqxprova Tre"]})
+    check("tre ridotte", all(G._ridotta(h) for h in (uno, due, tre)), risposta)
+    # «Tutte» sono quelle ridotte da V.O.I.D.: qui solo le tre delle prove. Se
+    # non fosse cosi', rimetterebbe anche le finestre ridotte dell'utente.
+    if set(G._ridotte_da_me) != {uno, due, tre}:
+        raise SystemExit(f"Ridotte da V.O.I.D.: {G._ridotte_da_me}, non solo le tre delle prove. Mi fermo.")
+    risposta = G.finestre({"action": "restore", "all": True})
+    check("rimesse tutte e tre, e lo dice", not any(G._ridotta(h) for h in (uno, due, tre))
+          and risposta.startswith("Ho rimesso") and "non si è lasciata" not in risposta, risposta)
+    check("  Due, che era ingrandita, torna ingrandita", G._ingrandita(due))
+    risposta = G.finestre({"action": "move", "apps": ["Zqxprova Due"], "position": "left"})
+    check("  e da ingrandita va a sinistra", not G._ingrandita(due) and "non ci è arrivata" not in risposta, risposta)
+
     print("--- chiudere (senza conferma: le finestre sono delle prove) ---")
     for nome in ("Zqxprova Uno", "Zqxprova Due", "Zqxprova Tre"):
         nostre(nome)

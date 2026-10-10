@@ -1033,12 +1033,18 @@ TOOL_DECLARATIONS = [
     },
     {"name": "weather_report",
         "description": (
-            "Il meteo di una città: apre nel browser la pagina delle previsioni e l'utente le vede sullo schermo. "
-            "'Che tempo fa a Roma?', 'piove domani?'"
+            "Il meteo di una città, letto dalle previsioni: com'è adesso e fino a 7 giorni, con mattina, pomeriggio "
+            "e sera. 'Che tempo fa a Roma?', 'piove domani?', 'che tempo fa nel weekend a Napoli?'\n"
+            "Rispondi a quello che l'utente ha chiesto (piove? fa freddo?), in breve e con i numeri come sono, "
+            "senza leggere tutto l'elenco. Se il risultato dice che il posto non è in Italia o che la città non "
+            "si trova, chiedi all'utente di ripeterla."
         ),
         "parameters": {"type": "OBJECT", "required": ["city"], "properties": {
             "city": {"type": "STRING", "description": "La città ('Roma', 'San Donà di Piave')."},
-            "time": {"type": "STRING", "description": "Quando, se l'utente lo dice: 'domani', 'sabato'."},
+            "time": {"type": "STRING", "description": (
+                "Quando, come lo dice l'utente: 'oggi', 'domani', 'stasera', 'sabato', 'nel weekend', 'fra tre "
+                "giorni', '12 ottobre', 'questa settimana'. Vuoto = oggi e adesso."
+            )},
         }},
     },
     {"name": "send_message",
@@ -1432,9 +1438,9 @@ TOOL_DECLARATIONS = [
             "Le finestre aperte sul computer, chiamate per nome: quali app sono aperte, portarne una davanti, ridurla "
             "a icona, ingrandirla, rimetterla com'era, metterla in una metà o in un angolo dello schermo, affiancarne "
             "da due a quattro, chiuderne una o più insieme. 'che app ho aperte?', 'porta davanti Discord', "
-            "'minimizza Chrome', 'riduci tutto tranne Spotify', 'mostra il desktop', 'metti Obsidian in basso a "
-            "destra', 'metti Code a sinistra e Claude a destra', 'chiudi Discord e Spotify', 'chiudi tutto tranne "
-            "Chrome', 'chiudi questa'.\n"
+            "'minimizza Chrome', 'riduci tutto tranne Spotify', 'mostra il desktop', 'riaprile tutte', 'metti "
+            "Obsidian in basso a destra', 'metti Code a sinistra e Claude a destra', 'chiudi Discord e Spotify', "
+            "'chiudi tutto tranne Chrome', 'chiudi questa'.\n"
             "Senza app ('questa', 'la finestra') vale la finestra che l'utente ha davanti, mai quella di V.O.I.D.\n"
             "Chiudere chiede conferma da solo: chiama lo strumento senza chiederla tu, e di' la sua domanda così "
             "com'è. Riferisci esattamente quello che risponde: un'app può restare aperta perché chiede di salvare, o "
@@ -1447,9 +1453,9 @@ TOOL_DECLARATIONS = [
                 "list", "focus", "minimize", "maximize", "restore", "move", "side_by_side", "close",
             ], "description": (
                 "list: le app aperte. focus: portarla davanti. minimize: ridurla a icona (con all: tutte, 'mostra il "
-                "desktop'). maximize: ingrandirla. restore: rimetterla com'era. move: in una metà o in un angolo, "
-                "detto in position. side_by_side: da due a quattro app affiancate, nell'ordine di apps. close: "
-                "chiuderla (con all: tutte)."
+                "desktop'). maximize: ingrandirla. restore: rimetterla com'era (con all: rimette quelle ridotte a "
+                "icona, 'riaprile tutte', 'rimetti tutto'). move: in una metà o in un angolo, detto in position. "
+                "side_by_side: da due a quattro app affiancate, nell'ordine di apps. close: chiuderla (con all: tutte)."
             )},
             "apps": {"type": "ARRAY", "items": {"type": "STRING"}, "description": (
                 "Le app come le dice l'utente: 'Chrome', 'Discord', 'Esplora file', 'YouTube'. Per side_by_side "
@@ -1459,8 +1465,8 @@ TOOL_DECLARATIONS = [
                 "left", "right", "top_left", "top_right", "bottom_left", "bottom_right",
             ], "description": "Solo per move: dove metterla."},
             "all": {"type": "BOOLEAN", "description": (
-                "Per minimize e close: tutte le app ('riduci tutto', 'chiudi tutto'). Quelle da lasciare stare vanno "
-                "in except, non in apps."
+                "Per minimize, restore e close: tutte le app ('riduci tutto', 'riaprile tutte', 'chiudi tutto'). "
+                "Quelle da lasciare stare vanno in except, non in apps."
             )},
             "except": {"type": "ARRAY", "items": {"type": "STRING"}, "description": (
                 "Con all: le app da lasciare stare ('tranne Spotify')."

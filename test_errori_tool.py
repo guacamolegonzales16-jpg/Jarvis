@@ -179,7 +179,8 @@ ripetibili = {
     ("computer_control", '{"action": "click"}'): False,
     ("send_message", "{}"): False,
     ("open_app", "{}"): False,
-    ("weather_report", "{}"): False,
+    ("weather_report", "{}"): True,
+    ("apri_sito_web", "{}"): False,
     ("un_tool_nuovo", "{}"): False,
 }
 sbagliati_r = [k for k, atteso in ripetibili.items() if E.ripetibile(k[0], json.loads(k[1])) != atteso]
