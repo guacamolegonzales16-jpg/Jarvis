@@ -25,6 +25,20 @@ mai). Per guardare e spostare, se non basta, vale anche una parola del
 titolo: «porta davanti YouTube» e' la finestra di Chrome con YouTube. Per
 chiudere no: chiuderebbe anche le altre schede.
 
+V.O.I.D. STESSO
+La sua finestra non e' fra quelle che si elencano (`AC._finestre` salta il
+proprio processo: «riduci tutto» e «chiudi tutto» non la toccano mai), ma
+per nome si comanda come le altre: «metti Void in primo piano», «riduci
+Void», «ingrandiscila», «rimettila», «mettila a sinistra» (`_cerca`, con
+`_e_void`: «Void», «V.O.I.D.», «Void Abyss 7», «l'HUD»; non «Void Stranger»).
+Il 2026-10-11 rispondeva «non vedo la finestra di Void Abyss 7» con l'HUD
+aperto sotto le altre, e il 2026-10-12 «riduci Void» si rifiutava perche' il
+prompt, scritto il giorno prima, lo vietava: ridurla non e' distruttivo.
+Un'app vera con quel nome ha la precedenza, `app_closer.finestra_di_void`
+trova la finestra anche ridotta a icona, e «riaprile tutte» la rimette se
+l'ha ridotta V.O.I.D. Chiuderla NO (`piano_chiusura`): chiudere la finestra
+non e' spegnersi, e lo spegnimento e' ordinato (shutdown_void).
+
 "QUESTA"
 Senza nome vale la finestra che l'utente ha davanti
 (`app_closer.finestra_davanti`): se in primo piano c'e' V.O.I.D., perche'
@@ -131,6 +145,13 @@ _NOMI_NOTI = {"explorer.exe": "Esplora file", "steamwebhelper.exe": "Steam", "wh
 _SOPRANNOMI = {"vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "esplora risorse": "Esplora file", "explorer": "Esplora file", "file explorer": "Esplora file",
                "edge": "Microsoft Edge"}
 _SEPARATORI = re.compile(r"\s[-—–|]\s")
+# Come V.O.I.D. nomina la propria finestra: senza punti, che a fine frase raddoppiano («V.O.I.D..»).
+NOME_VOID = "Void"
+# Come si chiama V.O.I.D. a voce, trascritto: «V.O.I.D.» arriva anche come
+# «v o i d», e il nome della finestra e' «V.O.I.D. — ABYSS VII».
+_PAROLE_VOID = frozenset({"void", "v", "o", "i", "d", "abyss", "vii", "7", "settimo", "hud"})
+_VUOTE_VOID = frozenset({"la", "il", "lo", "l", "di", "del", "dell", "della", "finestra", "schermata", "app",
+                         "applicazione", "assistente"})
 
 Rett = tuple[int, int, int, int]      # sinistra, alto, destra, basso
 
@@ -302,6 +323,8 @@ def _nomi(valore: object) -> list[str]:
 
 def nome_app(f: Finestra) -> str:
     """Come si chiama l'app di una finestra, per dirlo a voce."""
+    if f.processo == "void":
+        return NOME_VOID                     # la finestra di V.O.I.D.: il suo processo e' python.exe
     if f.processo in _BROWSER and AC._e_finestra_di_navigazione(f):
         return _BROWSER[f.processo]
     if f.processo in AC._OSPITI:
@@ -365,6 +388,12 @@ def _cerca(nome: str) -> tuple[str, list[Finestra]]:
     Prima le regole di app_closer, poi una parola del nome dell'app o del
     titolo: «YouTube» e' la finestra di Chrome che lo mostra.
     """
+    # La finestra di V.O.I.D. non e' fra quelle che si elencano, ma «riduci Void» e
+    # «porta davanti Void» sono richieste normali: la si trova qui, se non c'e'
+    # un'app vera con quel nome. Chiuderla no (`piano_chiusura`).
+    if _e_void(nome) and not AC.finestre_di(nome)[1]:
+        hud = AC.finestra_di_void()
+        return NOME_VOID, [hud] if hud is not None else []
     tutte = _app_finestre()
     ordine = {f.hwnd: i for i, f in enumerate(tutte)}
     _, bersagli, _ = AC.finestre_di(nome)
@@ -414,7 +443,14 @@ def _bersagli(p: dict[str, Any]) -> tuple[list[tuple[str, list[Finestra]]], list
 def _non_aperte(mancano: list[str]) -> str:
     if not mancano:
         return ""
-    return f"Non vedo aperta {_elenca(mancano)}." if len(mancano) == 1 else f"Non vedo aperte {_elenca(mancano)}."
+    # L'HUD che non c'e' non e' «un'app non aperta»: e' V.O.I.D. senza finestra.
+    void = [n for n in mancano if _e_void(n)]
+    mancano = [n for n in mancano if n not in void]
+    frasi = ["La finestra di V.O.I.D. non c'è: l'HUD è chiuso."] if void else []
+    if mancano:
+        frasi.append(f"Non vedo aperta {_elenca(mancano)}." if len(mancano) == 1
+                     else f"Non vedo aperte {_elenca(mancano)}.")
+    return " ".join(frasi)
 
 
 def _aspetta(fatto: Callable[[], bool]) -> bool:
@@ -455,6 +491,19 @@ def elenco(_p: dict[str, Any] | None = None) -> str:
         righe.append(f"- {app}" + (f" ({', '.join(note)})" if note else "") + (f": {detti}" if detti else ""))
     quante = "1 app" if len(gruppi) == 1 else f"{len(gruppi)} app"
     return f"Aperte adesso, {quante}, dalla più in vista:\n" + "\n".join(righe)
+
+
+def _e_void(nome: str) -> bool:
+    """Il nome detto e' quello di V.O.I.D.: «Void», «V.O.I.D.», «Void Abyss 7», «l'HUD», «la finestra di Void».
+
+    Solo parole di questo elenco, e nient'altro: «Void Stranger» (un gioco)
+    non e' V.O.I.D. Il controllo piu' importante e' quello di chi chiama:
+    un'app vera con quel nome ha la precedenza.
+    """
+    parole = [w for w in AC._normalizza(nome).split() if w not in _VUOTE_VOID]
+    if not parole or any(w not in _PAROLE_VOID for w in parole):
+        return False
+    return bool({"void", "abyss", "hud"} & set(parole)) or "".join(parole) == "void"
 
 
 def porta_davanti(p: dict[str, Any]) -> str:
@@ -533,6 +582,11 @@ def _rimetti_tutte(p: dict[str, Any]) -> str:
     """«Riaprile tutte»: le finestre ridotte da V.O.I.D., o tutte le ridotte se non ne ha ridotta nessuna."""
     tenute = _tenute(_nomi(p.get("except")))
     ridotte = [f for f in _app_finestre() if f.ridotta and f.hwnd not in tenute]
+    # L'HUD non e' fra le finestre che si elencano: lo si rimette solo se e' stato
+    # V.O.I.D. a ridurlo («riduci Void»), mai nel conto delle «tutte le ridotte».
+    hud = AC.finestra_di_void()
+    if hud is not None and hud.ridotta and hud.hwnd in _ridotte_da_me and hud.hwnd not in tenute:
+        ridotte.append(hud)
     if not ridotte:
         return ("Non c'è niente ridotto a icona da rimettere, a parte quello che mi hai detto di lasciare."
                 if tenute else "Non c'è niente ridotto a icona da rimettere.")
@@ -732,6 +786,13 @@ def piano_chiusura(p: dict[str, Any]) -> PianoChiusura:
             # Le regole di app_closer e basta: una scheda del browser non si
             # chiude mai dal titolo, porterebbe con se' le altre.
             _, bersagli, _ = AC.finestre_di(nome)
+            if _e_void(nome) and not bersagli:
+                # Chiudere la finestra non e' spegnersi: lo spegnimento e' ordinato
+                # (shutdown_void: chiude Tailscale, la memoria, la sessione) e lo
+                # chiede l'utente. Qui non si chiude niente, nemmeno le altre app.
+                piano.errore = ("V.O.I.D. non si chiude da qui, e non ho chiuso niente. Per spegnermi dimmelo "
+                                "esplicitamente, per esempio «spegniti».")
+                return piano
             bersagli = [f for f in bersagli if f.hwnd not in viste]
             if not bersagli:
                 piano.mancano.append(nome)

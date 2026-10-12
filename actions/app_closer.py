@@ -384,6 +384,48 @@ def _pid_di(hwnd: int) -> int:
     return int(pid.value)
 
 
+def finestra_di_void() -> Finestra | None:
+    """La finestra dell'HUD di V.O.I.D., se c'e': l'unica delle sue che sta nella barra delle applicazioni.
+
+    `_finestre` non la da' mai (V.O.I.D. non chiude se stesso, e «riduci tutto»
+    non lo tocca), ma «metti Void in primo piano» deve poterla trovare: il
+    2026-10-11 rispondeva «non vedo la finestra di Void Abyss 7» con l'HUD
+    aperto sotto le altre. Anche ridotta a icona: e' ancora «visibile» per
+    Windows. Si guardano solo le finestre del proprio processo, senza
+    proprietaria e con un titolo, e fuori dalla barra restano la sfera
+    nell'angolo e i pannelli.
+    """
+    if not _WINDOWS:
+        return None
+    mio_pid = os.getpid()
+    trovate: list[Finestra] = []
+    testo = ctypes.create_unicode_buffer(512)
+    classe = ctypes.create_unicode_buffer(256)
+
+    def visita(hwnd, _):
+        if trovate or not hwnd or not _user32.IsWindowVisible(hwnd) or _user32.GetWindow(hwnd, _GW_OWNER):
+            return True
+        pid = _wt.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value != mio_pid:
+            return True
+        _user32.GetWindowTextW(hwnd, testo, 512)
+        if not testo.value.strip():
+            return True
+        _user32.GetClassNameW(hwnd, classe, 256)
+        stile = _user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+        in_barra = not stile & _WS_EX_NOACTIVATE and (not stile & _WS_EX_TOOLWINDOW
+                                                      or bool(stile & _WS_EX_APPWINDOW))
+        if in_barra:
+            trovate.append(Finestra(int(hwnd), testo.value, classe.value, mio_pid, "void",
+                                    in_barra=True, sempre_davanti=bool(stile & _WS_EX_TOPMOST),
+                                    ridotta=bool(_user32.IsIconic(hwnd))))
+        return True
+
+    _user32.EnumWindows(_ENUM_PROC(visita), 0)
+    return trovate[0] if trovate else None
+
+
 def finestra_davanti() -> Finestra | None:
     """La finestra dell'app che l'utente ha davanti: "chiudi questa", "minimizzala".
 

@@ -15,6 +15,10 @@ Qui si prova che:
   una sempre in primo piano), con il desktop davanti non e' niente; e
   close_app senza nome di computer_settings chiede e chiude quella, non
   V.O.I.D. (in logs/conferme.log, due volte, chiedeva di chiudere se stesso);
+- V.O.I.D. stesso: «metti Void in primo piano» (anche ridotto, anche con i
+  nomi detti in altri modi), ridurlo, ingrandirlo, rimetterlo e spostarlo come
+  le altre; «tutte» non lo include; «riaprile tutte» lo rimette se l'ha ridotto
+  lui; chiuderlo no, e nemmeno le altre nello stesso comando;
 - ridurre per nome, tutte tranne qualcuna, quelle gia' ridotte, e una
   finestra che non si lascia toccare lo dice;
 - spostare in una meta' o in un angolo allarga del bordo invisibile (la
@@ -105,8 +109,12 @@ class Schermo:
         self.davanti_chiamate: list[int] = []
         self.chiuse: list[int] = []
         self.mostrate: list[tuple[int, int]] = []
+        self.hud_chiuso = False         # l'HUD non c'e' (chiuso)
+        self.hud = Win(HUD, "void", "V.O.I.D. — ABYSS VII")     # mai in `finestre`: non si elenca
 
     def win(self, hwnd: int) -> Win:
+        if hwnd == HUD:
+            return self.hud
         return next(w for w in self.finestre if w.hwnd == hwnd)
 
 
@@ -178,14 +186,19 @@ def _posiziona(hwnd: int, r: tuple[int, int, int, int]) -> None:
     if w.larghezza_minima and (d - BORDI[2]) - (s + BORDI[0]) < w.larghezza_minima:
         d = s + BORDI[0] + w.larghezza_minima + BORDI[2]
     w.esterno = (s, a, d, b)
-    S.finestre.remove(w)
-    S.finestre.insert(0, w)        # HWND_TOP: sopra le altre
+    if w in S.finestre:
+        S.finestre.remove(w)
+        S.finestre.insert(0, w)    # HWND_TOP: sopra le altre
 
 
 def _porta_davanti(hwnd: int) -> bool:
     S.davanti_chiamate.append(hwnd)
     if hwnd in S.non_davanti:
         return False
+    if hwnd == HUD:
+        S.hud.ridotta = False
+        S.davanti = HUD
+        return True
     w = S.win(hwnd)
     S.finestre.remove(w)
     S.finestre.insert(0, w)
@@ -206,6 +219,8 @@ def _chiedi_chiusura(finestre: list[Finestra], attesa_s: float = 3.0) -> list[Fi
 
 
 AC._finestre = _finestre_finte
+AC.finestra_di_void = lambda: None if S.hud_chiuso else Finestra(
+    HUD, "V.O.I.D. — ABYSS VII", "Qt", MIO_PID, "void", ridotta=S.hud.ridotta)  # type: ignore[assignment]
 AC._hwnd_in_primo_piano = lambda: S.davanti
 AC._pid_di = lambda hwnd: MIO_PID if hwnd == HUD else hwnd * 10 if hwnd != DESKTOP else 4
 AC._voce_indice = lambda nome: INDICE.get(nome)
@@ -487,6 +502,111 @@ check("  e resta da rimettere la prossima volta", G._ridotte_da_me == [30], str(
 mondo()
 check("rimettere tutto non chiede conferma", AI.trova("finestre", {"action": "restore", "all": True}) is None)
 check("  e non si riprova da solo", not E.ripetibile("finestre", {"action": "restore", "all": True}))
+
+
+# ═══════════════════════════════════════════════════════
+print("\n7c. Portare davanti V.O.I.D. stesso")
+# ═══════════════════════════════════════════════════════
+# Il 2026-10-11: «metti la finestra di Void in primo piano» -> «non vedo la finestra di
+# Void Abyss 7», con l'HUD aperto sotto le altre. L'HUD non e' mai fra le finestre che si
+# cercano (non si chiude, non si riduce con «tutto»), ma portarlo davanti si puo'.
+mondo()
+S.davanti = 10
+check("«Void» porta davanti l'HUD", fai(action="focus", apps=["Void"]) == "Void è davanti."
+      and S.davanti == HUD and S.davanti_chiamate == [HUD], str(S.davanti_chiamate))
+for detto in ("V.O.I.D.", "Void Abyss 7", "void abyss vii", "Abyss VII", "l'HUD", "la finestra di Void", "v o i d"):
+    mondo()
+    S.davanti = 10
+    check(f"«{detto}» e' V.O.I.D.", fai(action="focus", apps=[detto]) == "Void è davanti." and S.davanti == HUD, detto)
+
+mondo()
+S.hud.ridotta = True
+check("ridotto a icona: lo porta davanti (e lo rimette su)", fai(action="focus", apps=["Void"]) == "Void è davanti."
+      and not S.hud.ridotta)
+
+mondo()
+S.hud_chiuso = True
+check("HUD chiuso: lo dice e non porta davanti altro", fai(action="focus", apps=["Void"])
+      == "La finestra di V.O.I.D. non c'è: l'HUD è chiuso." and S.davanti_chiamate == [])
+
+mondo()
+S.non_davanti = {HUD}
+check("se Windows non lo lascia, lo dice come per le altre",
+      fai(action="focus", apps=["Void"]).startswith("Windows non mi ha lasciato portare davanti Void"))
+
+mondo()
+check("«Void Stranger» non e' V.O.I.D.: non vedo aperta quell'app e l'HUD non si tocca",
+      fai(action="focus", apps=["Void Stranger"]) == "Non vedo aperta Void Stranger."
+      and HUD not in S.davanti_chiamate)
+
+mondo()
+for non_void in ("7", "D", "vii", "settimo", "la finestra"):
+    S.davanti_chiamate.clear()
+    fai(action="focus", apps=[non_void])
+    check(f"«{non_void}» da solo non e' V.O.I.D.", HUD not in S.davanti_chiamate, non_void)
+
+mondo()
+S.finestre.insert(0, Win(95, "void.exe", "Void Stranger", "Void Stranger"))
+check("un'app vera che si chiama Void ha la precedenza sull'HUD",
+      fai(action="focus", apps=["Void"]) == "Void Stranger è davanti." and S.davanti == 95
+      and HUD not in S.davanti_chiamate, str(S.davanti_chiamate))
+
+mondo()
+check("le altre app non cambiano: «Discord» porta davanti Discord e non l'HUD",
+      fai(action="focus", apps=["Discord"]) == "Discord è davanti." and HUD not in S.davanti_chiamate)
+check("e l'elenco non nomina mai V.O.I.D.", "V.O.I.D" not in fai(action="list") and "ABYSS" not in fai(action="list"))
+mondo()
+fai(action="minimize", all=True)
+check("«riduci tutto» non tocca l'HUD", HUD not in [h for h, _ in S.mostrate])
+
+
+# ═══════════════════════════════════════════════════════
+print("\n7d. V.O.I.D. come le altre finestre, tranne chiuderla")
+# ═══════════════════════════════════════════════════════
+# L'utente ha chiesto «riduci Void» e il modello ha risposto che e' progettato per restare sempre
+# aperto: lo diceva il prompt, scritto il giorno prima. Ridurla non e' distruttivo.
+mondo()
+r = fai(action="minimize", apps=["Void"])
+check("«riduci Void» riduce l'HUD", r == "Ho ridotto a icona Void." and S.hud.ridotta
+      and (HUD, G._SW_MINIMIZE) in S.mostrate, r + " " + str(S.mostrate))
+r = fai(action="restore", all=True)
+check("e «riaprile tutte» lo rimette su, perche' l'ha ridotto V.O.I.D.", not S.hud.ridotta, r)
+mondo()
+S.hud.ridotta = True
+r = fai(action="restore", apps=["Void"])
+check("«rimetti Void» lo rimette su", r == "Ho rimesso Void com'era." and not S.hud.ridotta, r)
+mondo()
+check("«ingrandisci Void»", fai(action="maximize", apps=["Void"]).startswith("Ho ingrandito Void") and S.hud.ingrandita)
+mondo()
+check("«metti Void a sinistra» lo sposta", fai(action="move", apps=["Void"], position="left").startswith("V.O.I.D. è a sinistra")
+      or "sinistra" in fai(action="move", apps=["Void"], position="left"))
+mondo()
+S.hud_chiuso = True
+check("HUD chiuso: «riduci Void» dice che l'HUD e' chiuso", fai(action="minimize", apps=["Void"])
+      == "La finestra di V.O.I.D. non c'è: l'HUD è chiuso.")
+
+# Il suo processo e' python.exe, la cui descrizione e' «Python»: il nome non deve venire da li'.
+_descr = G._descrizione
+G._descrizione = lambda pid: "Python" if pid == MIO_PID else _descr(pid)
+check("il nome dell'HUD non e' quello del suo processo",
+      G.nome_app(Finestra(HUD, "V.O.I.D. — ABYSS VII", "Qt", MIO_PID, "void")) == "Void")
+G._descrizione = _descr
+
+# «tutte» non lo include mai, e l'elenco non lo nomina
+mondo()
+fai(action="minimize", all=True)
+check("«riduci tutto» non tocca l'HUD", all(h != HUD for h, _ in S.mostrate))
+mondo()
+fai(action="minimize", all=True, **{"except": ["Void"]})
+check("«tutto tranne Void» non ha problemi col nome", all(h != HUD for h, _ in S.mostrate))
+
+# Chiuderla no: spegnersi e' un'altra cosa, ordinata, e la chiede l'utente.
+mondo()
+check("«chiudi Void» non chiude e non chiede un si'", fai(action="close", apps=["Void"]).startswith("V.O.I.D. non si chiude da qui")
+      and S.chiuse == [] and G.domanda_chiusura({"action": "close", "apps": ["Void"]}) is None)
+check("«chiudi Discord e Void» non chiude nemmeno Discord", fai(action="close", apps=["Discord", "Void"]).startswith(
+      "V.O.I.D. non si chiude da qui") and S.chiuse == [] and G.domanda_chiusura({"action": "close", "apps": ["Discord", "Void"]}) is None)
+check("«chiudi Discord» e' ancora una domanda", G.domanda_chiusura({"action": "close", "apps": ["Discord"]}) is not None)
 
 
 # ══════════════════════════════════════════════════════════════════════
