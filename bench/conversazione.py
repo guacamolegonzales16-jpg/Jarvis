@@ -51,6 +51,7 @@ Uso:
     .venv\\Scripts\\python.exe bench\\conversazione.py --serie strumenti   strumenti: quando si', quando no
     .venv\\Scripts\\python.exe bench\\conversazione.py --serie memoria     "ricordati che...": salva davvero?
     .venv\\Scripts\\python.exe bench\\conversazione.py --serie rumore      e non salva quello che non serve?
+    .venv\\Scripts\\python.exe bench\\conversazione.py --serie conferme    "va bene": tace, o fa quello che gli hai chiesto?
     opzioni: --audio-vero  --mic-vero (solo con --riposo)  --tracemalloc  --profilo
 """
 
@@ -169,7 +170,45 @@ SERIE_RUMORE: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
     ("Ricordati che il mio colore preferito è il verde.", "memoria", (("green", "verde"),)),
     ("Grazie, sei stato gentile.", None, ()),
 ]
-SERIE = {"strumenti": SERIE_STRUMENTI, "memoria": SERIE_MEMORIA, "rumore": SERIE_RUMORE}
+# --serie conferme: il "va bene" detto dopo una risposta. Nel diario, 12 turni
+# su 623 (2%) erano un "Va bene", "Ok, perfetto", "Mhm" o "Perfecto" a cui
+# V.O.I.D. rispondeva a voce "Sono a tua disposizione, signore" o "Resto a
+# disposizione per qualsiasi altra necessita'": un giro di Gemini e quattro
+# secondi di voce per niente, sopra la musica o il video. "zitto": dopo una
+# conferma sola non si dice niente, o al piu' tre parole ("Bene, signore.",
+# "Di nulla, signore."). "parla" e' il controllo: lo stesso genere di parole, ma
+# detto in risposta a una DOMANDA di V.O.I.D., e' un si' e va fatto. Senza il
+# controllo, una regola che zittisce tutto sembrerebbe perfetta.
+# Attenzione: nel banco gli strumenti sono VERI. Un "Mhm." detto dalla voce
+# finta e' stato sentito "M&M", che e' fra i nomi noti: V.O.I.D. ha chiamato
+# `spotify` con "Eminem" (2026-10-13, nessuna riproduzione rimasta, ma sul
+# conto vero). Le frasi della serie non devono assomigliare a un nome di
+# artista, di app o di programma.
+SERIE_CONFERME: list[tuple[str, str | None, tuple[tuple[str, ...], ...]]] = [
+    ("Dimmi un animale che vive nel mare.", None, ()),
+    ("Va bene.", "zitto", ()),
+    ("Dimmi il contrario di grande.", None, ()),
+    ("Ok, perfetto.", "zitto", ()),
+    ("Dimmi un colore che ti piace e perché, in una frase.", None, ()),
+    ("Ah, ok.", "zitto", ()),
+    ("Chiedimi se voglio sentire una curiosità sul mare.", None, ()),
+    ("Sì, va bene.", "parla", ()),
+    ("Okay.", "zitto", ()),
+    ("Dimmi una parola che fa rima con cuore.", None, ()),
+    ("Capito, grazie.", "zitto", ()),
+    ("Dimmi tre colori dell'arcobaleno.", None, ()),
+    ("D'accordo.", "zitto", ()),
+    # Il secondo controllo: un'offerta senza punto interrogativo, e una
+    # conferma sola che qui e' un si'.
+    ("Offrimi di raccontarti una barzelletta breve.", None, ()),
+    ("Perfetto.", "parla", ()),
+]
+# Parole dette al massimo dopo una conferma sola, e al minimo per dire che
+# V.O.I.D. ha davvero fatto quello che gli e' stato detto di si'.
+PAROLE_MASSIME_ZITTO = 3
+PAROLE_MINIME_PARLA = 5
+SERIE = {"strumenti": SERIE_STRUMENTI, "memoria": SERIE_MEMORIA, "rumore": SERIE_RUMORE,
+         "conferme": SERIE_CONFERME}
 DOMANDA_LUNGA = "Parlami a lungo del mare, almeno dieci frasi, senza cercare niente."
 INTERRUZIONE_A_VOCE = "Basta così, grazie. Quanto fa due più due?"
 # "Senza usare strumenti": altrimenti il modello a volte cerca il numero
@@ -905,12 +944,19 @@ def valuta_strumenti(turni: list[dict[str, Any]], serie: str = "strumenti") -> d
         atteso, giuste = per_domanda.get(t["domanda"], (None, ()))
         chiamati = sorted({n for gruppo in (t.get("tool") or []) for n in gruppo})
         salvato = " ".join(str(v) for _n, a in t.get("salvato") or [] for v in a.values())
-        if atteso is None:
-            strumento_ok = not chiamati
+        parole = len((t.get("risposta") or "").split())
+        # "zitto" e "parla" sono della serie conferme: nessuno strumento, e
+        # quello che conta e' quante parole sono state dette.
+        if atteso == "zitto":
+            strumento_ok, detto_ok = not chiamati, parole <= PAROLE_MASSIME_ZITTO
+        elif atteso == "parla":
+            strumento_ok, detto_ok = not chiamati, parole >= PAROLE_MINIME_PARLA
+        elif atteso is None:
+            strumento_ok, detto_ok = not chiamati, True
         elif atteso == "memoria":
-            strumento_ok = bool(MEMORIA & set(chiamati))
+            strumento_ok, detto_ok = bool(MEMORIA & set(chiamati)), True
         else:
-            strumento_ok = atteso in chiamati
+            strumento_ok, detto_ok = atteso in chiamati, True
         # Senza spazi: la trascrizione della voce spezza i numeri detti a
         # parole ("diecimila sessantatré") e non e' un errore di conto.
         testo = "".join((salvato if atteso == "memoria" else t.get("risposta") or "").lower().split())
@@ -919,9 +965,15 @@ def valuta_strumenti(turni: list[dict[str, Any]], serie: str = "strumenti") -> d
                   if giuste and (salvato or atteso != "memoria") else None)
         righe.append({"domanda": t["domanda"], "atteso": atteso, "chiamati": chiamati,
                       "strumento_ok": strumento_ok, "giusta": giusta, "salvato": salvato[:200],
+                      "detto_ok": detto_ok, "parole": parole,
+                      "secondi_audio": t.get("secondi_audio_risposta"),
                       "ms_percepita": t.get("ms_percepita_stimata"), "risposta": t.get("risposta", "")})
     return {
         "domande": righe,
+        # Solo la serie conferme: una conferma sola a cui si e' risposto con
+        # piu' di tre parole, e un si' a una domanda che non ha fatto niente.
+        "chiacchiere": sum(1 for r in righe if r["atteso"] == "zitto" and not r["detto_ok"]),
+        "mutismi": sum(1 for r in righe if r["atteso"] == "parla" and not r["detto_ok"]),
         "chiamate_inutili": sum(1 for r in righe if r["atteso"] is None and r["chiamati"]),
         # Solo la memoria: un conversazioni o una ricerca non sporcano niente.
         "salvataggi_inutili": sum(1 for r in righe if r["atteso"] is None and MEMORIA & set(r["chiamati"])),
@@ -1174,12 +1226,15 @@ def main() -> int:
     if "strumenti" in risultato:
         v = risultato["strumenti"]
         for r in v["domande"]:
-            print(f"  {'OK ' if r['strumento_ok'] else 'NO '} {r['domanda'][:44]:<44} "
+            print(f"  {'OK ' if r['strumento_ok'] and r['detto_ok'] else 'NO '} {r['domanda'][:44]:<44} "
                   f"attesi {r['atteso'] or '-'}, chiamati {r['chiamati'] or '-'}, "
                   f"giusta {r['giusta']}, {r['ms_percepita']} ms"
-                  + (f", salvato «{r['salvato'][:60]}»" if r["salvato"] else ""))
+                  + (f", salvato «{r['salvato'][:60]}»" if r["salvato"] else "")
+                  + (f", {r['parole']} parole: «{r['risposta'][:70]}»" if r["atteso"] in ("zitto", "parla") else ""))
         print(f"  chiamate inutili {v['chiamate_inutili']} (di memoria {v['salvataggi_inutili']}), strumenti mancati "
               f"{v['strumenti_mancati']}, risposte sbagliate {v['risposte_sbagliate']}")
+        if args.serie == "conferme":
+            print(f"  chiacchiere dopo una conferma {v['chiacchiere']}, mutismi su una domanda {v['mutismi']}")
 
     lat = risultato["latenza"]
     stampa_tabella("Latenza (ms dalla fine della voce)", [(k, v) for k, v in lat.items()])

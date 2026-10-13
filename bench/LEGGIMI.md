@@ -26,6 +26,7 @@ la stessa porta della dashboard.
 | Latenza di 8 domande vere | `.venv\Scripts\python.exe bench\conversazione.py` | 2 min | sì, 8 turni |
 | Interruzioni (Esc e a voce) | `.venv\Scripts\python.exe bench\conversazione.py --turni 0 --interruzioni` | 1 min | sì, 2 turni |
 | 5 minuti di conversazione | `.venv\Scripts\python.exe bench\conversazione.py --minuti 5 --senza-ricerca` | 6 min | sì, ~35 turni |
+| "Va bene": una parola sola, tace o fa quello che gli hai chiesto? | `.venv\Scripts\python.exe bench\conversazione.py --serie conferme --senza-ricerca` | 3 min | sì, 15 turni |
 | A riposo col microfono vero | `.venv\Scripts\python.exe bench\conversazione.py --riposo 120 --mic-vero` | 2 min | quasi niente |
 | Perdite di memoria (sessione finta) | `.venv\Scripts\python.exe bench\perdite.py --minuti 6` | 7 min | no |
 | Un tool lento: V.O.I.D. ascolta ancora? | `.venv\Scripts\python.exe bench\conversazione.py --tool-lento 70` | 2 min | sì, 2 turni |
@@ -48,6 +49,17 @@ Alla fine ogni script stampa una tabella e il percorso del file JSON.
   la memoria cresce.
 
 ## Cose da sapere
+
+- **Gli strumenti sono veri.** Memoria e diario sono una copia, ma `spotify`,
+  `finestre`, `send_message` e gli altri partono davvero, sull'account e sul
+  computer di chi lancia il banco; e il bot di Discord e il controllo di
+  Vinted si accendono come in V.O.I.D. (solo lettura, le offerte automatiche
+  restano spente). Le frasi di una serie non devono assomigliare a un nome
+  di artista, di app o di programma: il 2026-10-13 un "Mhm." della voce finta
+  e' stato sentito "M&M" e ha chiamato `spotify` con "Eminem".
+- Con l'uscita su file (`> file.txt`) la tabella finale non compare: il banco
+  esce con `os._exit` e il buffer non si svuota. I numeri stanno nel JSON di
+  `bench/risultati/` (o lancia con `python -u`).
 
 - `--senza-ricerca` finge che la ricerca web risponda "non disponibile": serve
   a misurare la voce senza i 20-30 s di una ricerca, e il JSON lo dichiara

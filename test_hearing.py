@@ -347,6 +347,24 @@ check("dice di non inventare varianti", "do not invent a variant" in prompt)
 check("per la musica manda a Spotify", "pass what you heard to the" in prompt)
 check("meglio chiedere che sbagliare", "worse than asking" in prompt)
 
+# Una conferma sola ("va bene", "ok") non e' una richiesta ne' un nome: nel
+# banco un "Mhm." sentito "M&M" ha chiamato spotify con "Eminem", e nel
+# diario una conferma su cinquanta riceveva un'offerta a voce. Il silenzio
+# non e' fra le risposte possibili: chiesto "Say nothing", il modello
+# pronuncia "Nessuna risposta richiesta" o tace senza chiudere il turno
+# (docs/gemini-live.md). Una regola che zittisce tutto, poi, mangerebbe il
+# "va bene" detto a una domanda: l'eccezione deve restare.
+_regola_conferma = ""
+for _riga in prompt.splitlines():
+    if _riga.startswith("Acknowledgement alone:"):
+        _regola_conferma = _riga
+check("il prompt ha la regola della conferma sola, che non e' un nome",
+      bool(_regola_conferma) and "it is not a name" in _regola_conferma)
+check("si chiude con due parole fisse, non col silenzio",
+      'exactly "Bene, signore."' in _regola_conferma and "Say nothing" not in _regola_conferma)
+check("e il 'va bene' a una domanda o a un'offerta e' ancora il si'",
+      "asked a question or made an offer" in _regola_conferma and "so do it" in _regola_conferma)
+
 print("--- 12. la latenza: dove si aspettava senza motivo ---")
 # Tre punti, tutti misurati. Insieme fanno circa quattro decimi di
 # secondo su OGNI scambio, che si sentono tutti.
