@@ -102,4 +102,4 @@ Restano sul computer, fuori da git: la memoria (`abyss_vii_memory.db`), il diari
 
 ---
 
-Tutti i diritti riservati.
+Licenza: MIT (vedi il file LICENSE)
